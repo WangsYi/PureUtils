@@ -93,7 +93,7 @@ func (a *App) ShowSettings(tabID string) {
 		MinWidth:       720,
 		MinHeight:      540,
 		StateKey:       "settings",
-		Vibrancy:       mygo.VibrancyTabbed,
+		Vibrancy:       mygo.VibrancyMica,
 		TitleBarStyle:  mygo.TitleBarHidden,
 		TitleBarHeight: 40,
 		Content:        ui.View(h.view),

@@ -20,6 +20,8 @@ import (
 	"pureutils/plugins/puremonitor/fps"
 )
 
+type monitorTabPill struct{}
+
 // Dashboard is the MyGo GPU-rendered hardware specs, live telemetry, sensors, and game FPS window.
 type Dashboard struct {
 	plugin *Plugin
@@ -68,13 +70,16 @@ func (d *Dashboard) Open() {
 	d.mu.Unlock()
 
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     i18n.S("PureMonitor — 硬件信息与系统监控", "PureMonitor — Hardware & System Monitor"),
-		Width:     920,
-		Height:    660,
-		MinWidth:  720,
-		MinHeight: 520,
-		StateKey:  "puremonitor-dashboard",
-		Content:   ui.View(d.View),
+		Title:          i18n.S("PureMonitor — 硬件信息与系统监控", "PureMonitor — Hardware & System Monitor"),
+		Width:          920,
+		Height:         660,
+		MinWidth:       720,
+		MinHeight:      520,
+		StateKey:       "puremonitor-dashboard",
+		Vibrancy:       mygo.VibrancyMica,
+		TitleBarStyle:  mygo.TitleBarHidden,
+		TitleBarHeight: 40,
+		Content:        ui.View(d.View),
 	})
 	_ = win.SetIcon(monitorIconPNG)
 	win.OnClose(func(_ *mygo.CloseEvent) {
@@ -133,36 +138,97 @@ func (d *Dashboard) View(c *ui.Context) {
 	snap := d.plugin.Snapshot()
 	inv := d.plugin.Inventory()
 
+	tabs := []struct {
+		id    string
+		label string
+	}{
+		{"overview", i18n.S("实时概览", "Overview")},
+		{"hardware", i18n.S("硬件配置", "Hardware")},
+		{"sensors", i18n.S("传感器", "Sensors")},
+		{"games", i18n.S("进程与游戏", "Processes & FPS")},
+	}
+	activeIdx := d.tabIdx
+	if activeIdx < 0 || activeIdx >= len(tabs) {
+		activeIdx = 0
+	}
+	activeTab := tabs[activeIdx]
+
+	pillCol := pal.Accent
+	if pal.Dark {
+		pillCol = pal.AccentHover
+	}
+
 	ui.Column(c).Fill().Background(pal.Bg).Children(func() {
-		// Top navigation header
-		ui.Row(c).Padding(12, 18).Gap(10).AlignItems(ui.Center).Background(pal.BgElevated).Children(func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-				ui.Box(c).Size(32, 32).Radius(9).Gradient(pal.Accent, pal.AccentEnd, 135).Center().Shrink(0).Children(func() {
-					ui.Icon(c, pureui.IconActivity).Size(17, 17).TextColor(pal.AccentText)
-				})
-				ui.Column(c).Gap(1).MinWidth(0).Children(func() {
-					ui.Text(c, "PureMonitor").FontSize(14).FontWeight(700).SingleLine().TextColor(pal.Text)
-					ui.Text(c, invSubtitle(inv, snap)).FontSize(11).SingleLine().TextColor(pal.TextMuted)
-				})
+		pureui.WindowTitleBar(c, pal, pureui.IconActivity, pal.Accent, pal.AccentEnd,
+			i18n.S("PureMonitor — 硬件监控", "PureMonitor — Hardware Monitor"), "", 40, nil)
+
+		// Translucent Mica header & Fluent 2 animated tab navigation row
+		ui.Row(c).Padding(4, 18, 10, 18).Gap(12).AlignItems(ui.Center).FillWidth().Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, activeTab.label).FontSize(20).FontWeight(600).SingleLine().TextColor(pal.Text).ContentTransition(ui.ContentTransition{})
+				ui.Text(c, invSubtitle(inv, snap)).FontSize(11.5).SingleLine().TextColor(pal.TextMuted)
 			})
-			ui.Segmented(c, &d.tabIdx,
-				i18n.S("实时概览", "Overview"),
-				i18n.S("硬件配置", "Hardware"),
-				i18n.S("传感器", "Sensors"),
-				i18n.S("进程与游戏", "Processes & FPS"),
-			).Label(i18n.S("监控视图切换", "Monitor section")).Shrink(0)
-			pureui.IconButton(c, pureui.IconSettings, i18n.S("设置", "Settings"), i18n.S("打开 PureMonitor 高级设置", "Open PureMonitor Settings"), false, false, pal).OnClick(func() {
-				if d.host != nil {
-					d.host.OpenSettings(PluginID)
-				}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Row(c).Padding(3).Gap(2).Radius(9).Background(pal.SidebarBg).
+					Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+					AlignItems(ui.Center).Children(func() {
+					for i, t := range tabs {
+						i := i
+						t := t
+						active := activeIdx == i
+						btn := ui.ButtonBase(c.Key(t.id)).Height(30).Padding(0, 11).Radius(7).Center().
+							Label(t.label).Shrink(0).Transition(pureui.HoverTransition)
+
+						bg := ui.Transparent
+						fg := pal.TextSecondary
+						weight := 500
+						switch {
+						case active:
+							bg = pal.CardHover
+							fg = pal.Text
+							weight = 600
+							if btn.Pressed() {
+								bg = pal.CardActive
+							}
+						case btn.Pressed():
+							bg = pal.CardActive
+							fg = pal.Text
+						case btn.Hovered():
+							bg = pal.CardBg
+							fg = pal.Text
+						}
+						btn.Background(bg)
+						btn.Children(func() {
+							ui.Column(c).Center().Gap(2).Children(func() {
+								ui.Text(c, t.label).FontSize(12).FontWeight(weight).SingleLine().TextColor(fg)
+								ui.Box(c).Size(16, 2.5).Center().Children(func() {
+									if active {
+										ui.Box(c.Key("monitor-tab-pill")).Size(16, 2.5).Radius(1.25).Background(pillCol).
+											Transition(ui.ElementTransition{Match: monitorTabPill{}, Animation: &pureui.NavPillSpring})
+									}
+								})
+							})
+						})
+						btn.OnClick(func() {
+							d.tabIdx = i
+						})
+					}
+				})
+				pureui.FramedIconButton(c, pureui.IconSettings, i18n.S("设置", "Settings"), i18n.S("打开 PureMonitor 高级设置", "Open PureMonitor Settings"), false, false, 34, pal).OnClick(func() {
+					if d.host != nil {
+						d.host.OpenSettings(PluginID)
+					}
+				})
 			})
 		})
-		ui.Divider(c)
+		if !pal.Vibrant {
+			ui.Box(c).Height(1).FillWidth().Background(pal.Border)
+		}
 
-		// Main scrollable area
+		// Main scrollable area with Fluent 2 page entrance motion
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Padding(16, 18).Gap(12).FillWidth().Children(func() {
-				switch d.tabIdx {
+			ui.Column(c.Key(activeTab.id)).Padding(8, 18, 18, 18).Gap(12).FillWidth().Transition(pureui.PageEnterTransition).Children(func() {
+				switch activeIdx {
 				case 0:
 					d.renderOverview(c, pal, cfg, snap, inv)
 				case 1:
@@ -305,7 +371,7 @@ func (d *Dashboard) renderOverview(c *ui.Context, pal pureui.Palette, cfg config
 }
 
 func (d *Dashboard) renderMetricSummaryCard(c *ui.Context, pal pureui.Palette, icon *ui.SVG, title, value, subtitle string, progress float64, accent ui.Color, samples []float64, fixedMax float64) {
-	card := ui.Column(c).Padding(14).Gap(8).Radius(12).Background(pal.CardBg).Border(1, pal.Border)
+	card := ui.Column(c).Padding(14).Gap(8).Radius(12).Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
 	if !pal.Dark {
 		card.Shadow(0, 1, 4, 0, ui.RGBA(15, 23, 42, 0.045))
 	}
@@ -326,8 +392,13 @@ func (d *Dashboard) renderMetricSummaryCard(c *ui.Context, pal pureui.Palette, i
 }
 
 func renderSparklineBox(c *ui.Context, pal pureui.Palette, lineCol ui.Color, samples []float64, fixedMax float64) {
-	ui.Box(c).Height(38).FillWidth().Radius(7).Background(pal.BgInset).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
-		if len(samples) < 2 || r.W <= 4 || r.H <= 4 {
+	ui.Box(c).Height(38).FillWidth().Radius(7).Background(pal.BgInset).Border(1, pal.Border).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
+		if r.W <= 4 || r.H <= 4 {
+			return
+		}
+		p.Line(r.X, r.Y+r.H*0.33, r.X+r.W, r.Y+r.H*0.33, 1, pal.Border)
+		p.Line(r.X, r.Y+r.H*0.66, r.X+r.W, r.Y+r.H*0.66, 1, pal.Border)
+		if len(samples) < 2 {
 			return
 		}
 		maxV := fixedMax
@@ -347,6 +418,19 @@ func renderSparklineBox(c *ui.Context, pal pureui.Palette, lineCol ui.Color, sam
 			y := r.Y + r.H - pad - norm*(r.H-2*pad)
 			pts[i] = [2]float32{x, y}
 		}
+		var area ui.Path
+		baseY := r.Y + r.H - 1
+		area.MoveTo(pts[0][0], baseY)
+		for _, pt := range pts {
+			area.LineTo(pt[0], pt[1])
+		}
+		area.LineTo(pts[len(pts)-1][0], baseY)
+		area.Close()
+		p.FillPathGradient(&area, ui.LinearGradient{
+			From:  lineCol.Alpha(0.24),
+			To:    lineCol.Alpha(0.0),
+			Angle: 180,
+		})
 		p.StrokePolyline(pts, 1.8, lineCol)
 	})
 }
@@ -371,7 +455,7 @@ func (d *Dashboard) renderHardware(c *ui.Context, pal pureui.Palette, inv collec
 			d.status = i18n.S("已刷新硬件信息", "Hardware inventory refreshed")
 		}).Border(0, ui.Transparent)
 		if d.status != "" {
-			ui.Text(c, d.status).FontSize(11.5).TextColor(pal.Success)
+			ui.Text(c, d.status).FontSize(11.5).TextColor(pal.Success).ContentTransition(ui.ContentTransition{})
 		}
 	})
 

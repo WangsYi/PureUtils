@@ -793,3 +793,80 @@ func TestExternalToggleSyncsSettingsTab(t *testing.T) {
 		t.Fatalf("expected unsaved fontSize edit preserved (fontSize=%v dirty=%v)", sv.fontSize, sv.Dirty())
 	}
 }
+
+func TestPureMonitorVibrantAndTitleBarRender(t *testing.T) {
+	prevPref, prevLang := i18n.Preference(), i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+	i18n.SetPreference(i18n.PrefEN)
+	i18n.Set(i18n.LangEN)
+
+	h := newMockMonitorHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+
+	inv := sampleTestInventory()
+	snap := sampleTestSnapshot()
+	for i := 0; i < 12; i++ {
+		s := snap
+		s.CPUPercent = float64(25 + (i%5)*10)
+		s.NetDownBps = float64((i%4 + 1) * 2 * 1024 * 1024)
+		p.SetSyntheticData(inv, s)
+	}
+
+	dash := p.Dashboard()
+	tt := ui.NewTester(dash.View, 920, 660)
+	tt.SetVibrancy(true)
+	tt.SetTitleBar(ui.TitleBar{Height: 40, Right: 138})
+
+	for _, dark := range []bool{true, false} {
+		dash.SetTab(0)
+		tt.SetDark(dark)
+		tt.Frame()
+		assertNonBlankFrame(t, tt.Image(), "puremonitor_vibrant")
+		if r, ok := tt.Find("PureMonitor — Hardware Monitor"); !ok || r.X+r.W > 920-138 {
+			t.Fatalf("vibrant dark=%v titlebar overlapped caption buttons: ok=%v rect=%+v", dark, ok, r)
+		}
+		if !tt.HasText("Quick Display Toggles") {
+			t.Fatalf("vibrant dark=%v missing overview card heading: %v", dark, tt.Texts())
+		}
+	}
+
+	// Verify interactive Fluent 2 tab buttons switch views properly.
+	tt.SetDark(true)
+	dash.SetTab(0)
+	tt.Frame()
+	if err := tt.Click("Hardware"); err != nil {
+		t.Fatalf("click Hardware tab: %v", err)
+	}
+	tt.Frame()
+	if dash.tabIdx != 1 || !tt.HasText("Copy Hardware Spec") {
+		t.Fatalf("expected Hardware tab active (idx=%d), texts=%v", dash.tabIdx, tt.Texts())
+	}
+	if err := tt.Click("Sensors"); err != nil {
+		t.Fatalf("click Sensors tab: %v", err)
+	}
+	tt.Frame()
+	if dash.tabIdx != 2 || !tt.HasText("Live Hardware Sensors") {
+		t.Fatalf("expected Sensors tab active (idx=%d), texts=%v", dash.tabIdx, tt.Texts())
+	}
+	if err := tt.Click("Processes & FPS"); err != nil {
+		t.Fatalf("click Processes & FPS tab: %v", err)
+	}
+	tt.Frame()
+	if dash.tabIdx != 3 || !tt.HasText("Game FPS & Auto-Detection Status") {
+		t.Fatalf("expected Games tab active (idx=%d), texts=%v", dash.tabIdx, tt.Texts())
+	}
+	if err := tt.Click("Overview"); err != nil {
+		t.Fatalf("click Overview tab: %v", err)
+	}
+	tt.Frame()
+	if dash.tabIdx != 0 || !tt.HasText("Quick Display Toggles") {
+		t.Fatalf("expected Overview tab active (idx=%d), texts=%v", dash.tabIdx, tt.Texts())
+	}
+}

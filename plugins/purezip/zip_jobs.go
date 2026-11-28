@@ -428,6 +428,7 @@ func (j *zipJob) createWindow() {
 		DisableResize:     true,
 		DisableMaximize:   true,
 		DisableFullScreen: true,
+		Vibrancy:          mygo.VibrancyMica,
 		Content:           ui.View(j.view),
 	})
 	j.plugin.applyZipWindowIdentity(win)

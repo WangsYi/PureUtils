@@ -550,7 +550,7 @@ func (p *Plugin) OpenZipManager(path string) {
 		MinHeight:      460,
 		Hidden:         true,
 		StateKey:       "zip",
-		Vibrancy:       mygo.VibrancyTabbed,
+		Vibrancy:       mygo.VibrancyMica,
 		TitleBarStyle:  mygo.TitleBarHidden,
 		TitleBarHeight: 38,
 		Content:        zipViewContent(v),

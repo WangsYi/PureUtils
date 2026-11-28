@@ -4,11 +4,15 @@ package puremonitor
 
 import (
 	"bytes"
+	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -65,6 +69,7 @@ func TestGeneratePureMonitorScreenshots(t *testing.T) {
 	tt := ui.NewTester(dash.View, 920, 620)
 	tt.SetDark(true)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 
 	out := filepath.Join("..", "..", "docs", "screenshots", "monitor.png")
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
@@ -77,4 +82,53 @@ func TestGeneratePureMonitorScreenshots(t *testing.T) {
 	if err := os.WriteFile(out, buf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
+
+	if prevDir := os.Getenv("PUREUTILS_PM_PREVIEW_DIR"); prevDir != "" {
+		vt := ui.NewTester(dash.View, 920, 660)
+		vt.SetVibrancy(true)
+		vt.SetTitleBar(ui.TitleBar{Height: 40, Right: 138})
+		for _, spec := range []struct {
+			dark bool
+			name string
+		}{
+			{true, "preview_puremonitor_fluent_dark.png"},
+			{false, "preview_puremonitor_fluent_light.png"},
+		} {
+			vt.SetDark(spec.dark)
+			vt.Frame()
+			vt.Advance(500 * time.Millisecond)
+			comp := compositeOverMicaBackdrop(vt.Image(), spec.dark)
+			var pbuf bytes.Buffer
+			if err := png.Encode(&pbuf, comp); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(prevDir, spec.name), pbuf.Bytes(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func compositeOverMicaBackdrop(fg *image.RGBA, dark bool) *image.RGBA {
+	b := fg.Bounds()
+	out := image.NewRGBA(b)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		ty := float64(y-b.Min.Y) / float64(max(1, b.Dy()-1))
+		for x := b.Min.X; x < b.Max.X; x++ {
+			tx := float64(x-b.Min.X) / float64(max(1, b.Dx()-1))
+			if dark {
+				r := uint8(24 + 14*tx + 6*ty)
+				g := uint8(28 + 16*tx + 8*ty)
+				bl := uint8(38 + 24*tx + 12*ty)
+				out.SetRGBA(x, y, color.RGBA{R: r, G: g, B: bl, A: 255})
+			} else {
+				r := uint8(232 + 12*(1-tx) + 6*(1-ty))
+				g := uint8(238 + 10*(1-tx) + 6*(1-ty))
+				bl := uint8(248 + 6*(1-tx))
+				out.SetRGBA(x, y, color.RGBA{R: r, G: g, B: bl, A: 255})
+			}
+		}
+	}
+	draw.Draw(out, b, fg, b.Min, draw.Over)
+	return out
 }
