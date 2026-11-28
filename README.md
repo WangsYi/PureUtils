@@ -163,4 +163,5 @@ docs/                         宣传主页（GitHub Pages）、中英文架构�
 
 - 本项目由作者个人维护，**不接受外部 Pull Request 或代码贡献**（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）；欢迎通过 Issues 反馈问题，安全漏洞请参见 [SECURITY.md](SECURITY.md)。
 - 行为准则见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)，第三方开源依赖与可选动态库说明详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 隐私政策见 [PRIVACY.md](PRIVACY.md)，代码签名政策与发布溯源说明见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)。
 - 本项目依据 [**GNU Affero General Public License v3.0 (AGPL-3.0)**](LICENSE) 开源发布。

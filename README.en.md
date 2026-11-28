@@ -163,4 +163,5 @@ See [**docs/ARCHITECTURE.en.md**](docs/ARCHITECTURE.en.md) ([中文版](docs/ARC
 
 - **PureUtils** is maintained personally by the author and **does not accept external Pull Requests or code contributions** (see [CONTRIBUTING.md](CONTRIBUTING.md)). You are still welcome to file bug reports via GitHub Issues; please review [SECURITY.md](SECURITY.md) for vulnerability reports.
 - See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and third-party notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- See [PRIVACY.md](PRIVACY.md) for our privacy policy and [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for code signing & release provenance details.
 - Licensed under the [**GNU Affero General Public License v3.0 (AGPL-3.0)**](LICENSE).
