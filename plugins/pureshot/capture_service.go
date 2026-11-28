@@ -56,6 +56,13 @@ func (c *CaptureService) CaptureMonitor(m platform.Monitor, includeCursor bool) 
 	return platform.CaptureMonitor(m, includeCursor)
 }
 
+// CaptureRect freezes an arbitrary physical desktop rectangle (e.g. virtual screen).
+func (c *CaptureService) CaptureRect(bounds core.RectI, includeCursor bool) (*image.RGBA, error) {
+	trace := core.BeginPerf()
+	defer core.EndPerf("capture.rect", trace)
+	return platform.CaptureRect(bounds, includeCursor)
+}
+
 // Complete bakes the crop with annotations, stores it in PureShot's blob store,
 // optionally saves and copies it via host.Clipboard(), and records the shot in shots.db.
 // target is "copy", "save", "pin", or "done".

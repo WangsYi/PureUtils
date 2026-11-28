@@ -46,11 +46,12 @@ const (
 )
 
 type captureSession struct {
-	plugin  *Plugin
-	win     *mygo.Window
-	frame   *image.RGBA
-	monitor platform.Monitor
-	display mygo.Display
+	plugin   *Plugin
+	win      *mygo.Window
+	frame    *image.RGBA
+	monitor  platform.Monitor
+	monitors []platform.Monitor
+	display  mygo.Display
 
 	shotBitmap     *ui.Bitmap
 	magnifier      *ui.Bitmap
@@ -94,8 +95,8 @@ type captureSession struct {
 	closed       bool
 }
 
-// StartRegionCapture freezes the display under the cursor and opens the
-// full-screen selection/annotation overlay.
+// StartRegionCapture freezes the virtual desktop across all displays and
+// opens the full-screen selection/annotation overlay.
 func (a *Plugin) StartRegionCapture() {
 	if a.overlay != nil {
 		if a.overlay.win != nil {
@@ -104,35 +105,59 @@ func (a *Plugin) StartRegionCapture() {
 		return
 	}
 	_ = platform.EnsurePerMonitorV2()
-	mon, err := platform.MonitorAtCursor()
-	if err != nil {
-		if a.log() != nil { a.log().Errorf("区域截图：找不到显示器: %v", err) }
-		return
+	monitors, monErr := platform.Monitors()
+	if monErr != nil || len(monitors) == 0 {
+		mon, err := platform.MonitorAtCursor()
+		if err != nil {
+			if a.log() != nil {
+				a.log().Errorf("区域截图：找不到显示器: %v", err)
+			}
+			return
+		}
+		monitors = []platform.Monitor{mon}
 	}
-	display := a.displayForMonitor(mon)
-	frame, err := a.capture.CaptureMonitor(mon, false)
+	virtualBounds := platform.VirtualBounds()
+	if virtualBounds.Empty() {
+		virtualBounds = unionMonitorBounds(monitors)
+	}
+	curPos, curErr := platform.CursorPosition()
+	activeMon := pickActiveMonitor(monitors, curPos, curErr == nil)
+	if curErr != nil || !virtualBounds.Contains(image.Pt(int(curPos.X), int(curPos.Y))) {
+		curPos = core.Point{
+			X: float64(activeMon.Bounds.X) + float64(activeMon.Bounds.W)/2,
+			Y: float64(activeMon.Bounds.Y) + float64(activeMon.Bounds.H)/2,
+		}
+	}
+	display := a.displayForMonitor(activeMon)
+	frame, err := a.capture.CaptureRect(virtualBounds, false)
 	if err != nil {
-		if a.log() != nil { a.log().Errorf("区域截图：冻结屏幕失败: %v", err) }
+		if a.log() != nil {
+			a.log().Errorf("区域截图：冻结屏幕失败: %v", err)
+		}
 		a.notify(i18n.S("截图失败", "Capture Failed"), err.Error())
 		return
 	}
-	curPos, curErr := platform.CursorPosition()
-	if curErr != nil || !mon.Bounds.Contains(image.Pt(int(curPos.X), int(curPos.Y))) {
-		curPos = core.Point{
-			X: float64(mon.Bounds.X) + float64(mon.Bounds.W)/2,
-			Y: float64(mon.Bounds.Y) + float64(mon.Bounds.H)/2,
-		}
+	windows := platform.VisibleWindowRects(virtualBounds)
+	scale := activeMon.Scale
+	if scale <= 0 {
+		scale = 1
 	}
-	windows := platform.VisibleWindowRects(mon.Bounds)
+	initX := int(math.Round(float64(virtualBounds.X) / scale))
+	initY := int(math.Round(float64(virtualBounds.Y) / scale))
+	initW := max(1, int(math.Round(float64(virtualBounds.W)/scale)))
+	initH := max(1, int(math.Round(float64(virtualBounds.H)/scale)))
+
+	virtualMon := activeMon
+	virtualMon.Bounds = virtualBounds
 	s := &captureSession{
-		plugin: a, frame: frame, monitor: mon, display: display,
+		plugin: a, frame: frame, monitor: virtualMon, monitors: monitors, display: display,
 		tool: annotate.ToolRect, color: core.DefaultStrokeColor,
 		thickness:   core.DefaultThickness,
 		fontSize:    core.DefaultFontSize,
 		mosaicBlock: core.DefaultMosaicBlock,
 		cursor:      curPos,
-		contentW:    float64(display.Bounds.Width),
-		contentH:    float64(display.Bounds.Height),
+		contentW:    float64(initW),
+		contentH:    float64(initH),
 		windows:     windows,
 	}
 	s.hoveredWindow = s.hitWindow(curPos)
@@ -144,16 +169,15 @@ func (a *Plugin) StartRegionCapture() {
 
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:             i18n.S("截图", "Capture"),
-		Width:             display.Bounds.Width,
-		Height:            display.Bounds.Height,
-		X:                 display.Bounds.X,
-		Y:                 display.Bounds.Y,
+		Width:             initW,
+		Height:            initH,
+		X:                 initX,
+		Y:                 initY,
 		Hidden:            true,
 		Frameless:         true,
 		AlwaysOnTop:       true,
 		SkipTaskbar:       true,
 		DisableResize:     true,
-		DisableMove:       true,
 		DisableMinimize:   true,
 		DisableMaximize:   true,
 		DisableFullScreen: true,
@@ -178,15 +202,50 @@ func (a *Plugin) StartRegionCapture() {
 	if a.host != nil {
 		a.host.SetGlobalHookSuppressed("pureshot:overlay", true)
 	}
-	win.SetBounds(mygo.Rectangle{
-		X: display.Bounds.X, Y: display.Bounds.Y,
-		Width: display.Bounds.Width, Height: display.Bounds.Height,
-	})
-	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), mon.Bounds, true)
+	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
 	win.Show()
+	// Re-apply physical virtual bounds after Show() in case WM_DPICHANGED
+	// resized the window across mixed-DPI monitors.
+	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
 	win.Focus()
 	win.SetAlwaysOnTop(true)
 	win.SetIgnoreMouseEvents(false)
+}
+
+func unionMonitorBounds(monitors []platform.Monitor) core.RectI {
+	var out core.RectI
+	for _, m := range monitors {
+		if m.Bounds.Empty() {
+			continue
+		}
+		if out.Empty() {
+			out = m.Bounds
+			continue
+		}
+		x0 := min(out.X, m.Bounds.X)
+		y0 := min(out.Y, m.Bounds.Y)
+		x1 := max(out.X+out.W, m.Bounds.X+m.Bounds.W)
+		y1 := max(out.Y+out.H, m.Bounds.Y+m.Bounds.H)
+		out = core.RectI{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+	}
+	return out
+}
+
+func pickActiveMonitor(monitors []platform.Monitor, p core.Point, hasCursor bool) platform.Monitor {
+	if hasCursor {
+		pt := image.Pt(int(math.Round(p.X)), int(math.Round(p.Y)))
+		for _, m := range monitors {
+			if m.Bounds.Contains(pt) {
+				return m
+			}
+		}
+	}
+	for _, m := range monitors {
+		if m.Primary {
+			return m
+		}
+	}
+	return monitors[0]
 }
 
 func (a *Plugin) displayForMonitor(m platform.Monitor) mygo.Display {
@@ -286,7 +345,11 @@ func (s *captureSession) view(c *ui.Context) {
 }
 
 func (s *captureSession) guidePill(c *ui.Context, pal pureui.Palette) {
-	ui.Row(c).Absolute().Top(16).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
+	mon := s.monitorDIPRect(s.monitorBoundsAt(s.cursor))
+	if mon.W < 260 {
+		return
+	}
+	ui.Row(c).Absolute().Top(mon.Y + 16).Left(mon.X).Width(mon.W).Justify(ui.Center).PassThrough().Children(func() {
 		ui.Row(c).Padding(7, 14).Gap(8).Radius(999).AlignItems(ui.Center).
 			Material(glass.Glass{Tint: pal.HudTint}).
 			Border(1, pal.HudBorder).
@@ -402,6 +465,81 @@ func (s *captureSession) rectToDIP(rect core.RectI) ui.Rect {
 
 func (s *captureSession) selectionDIP() ui.Rect {
 	return s.rectToDIP(s.selection)
+}
+
+func (s *captureSession) allMonitors() []platform.Monitor {
+	if len(s.monitors) > 0 {
+		return s.monitors
+	}
+	return []platform.Monitor{{Bounds: s.monitor.Bounds}}
+}
+
+func (s *captureSession) monitorBoundsAt(p core.Point) core.RectI {
+	ms := s.allMonitors()
+	pt := image.Pt(int(math.Round(p.X)), int(math.Round(p.Y)))
+	for _, m := range ms {
+		if !m.Bounds.Empty() && m.Bounds.Contains(pt) {
+			return m.Bounds
+		}
+	}
+	best := s.monitor.Bounds
+	bestDist := math.Inf(1)
+	for _, m := range ms {
+		if m.Bounds.Empty() {
+			continue
+		}
+		cx := float64(clampInt(pt.X, m.Bounds.X, m.Bounds.X+m.Bounds.W-1))
+		cy := float64(clampInt(pt.Y, m.Bounds.Y, m.Bounds.Y+m.Bounds.H-1))
+		d := (cx-p.X)*(cx-p.X) + (cy-p.Y)*(cy-p.Y)
+		if d < bestDist {
+			bestDist = d
+			best = m.Bounds
+		}
+	}
+	return best
+}
+
+func (s *captureSession) monitorBoundsForRect(r core.RectI) core.RectI {
+	if r.Empty() {
+		return s.monitorBoundsAt(s.cursor)
+	}
+	ms := s.allMonitors()
+	bottomCenter := image.Pt(r.X+r.W/2, r.Y+r.H-1)
+	var best core.RectI
+	bestArea := -1
+	bestHasBottom := false
+	for _, m := range ms {
+		if m.Bounds.Empty() {
+			continue
+		}
+		inter := r.Intersect(m.Bounds)
+		if inter.Empty() {
+			continue
+		}
+		area := inter.W * inter.H
+		hasBottom := m.Bounds.Contains(bottomCenter)
+		if area > bestArea || (area == bestArea && hasBottom && !bestHasBottom) {
+			best = m.Bounds
+			bestArea = area
+			bestHasBottom = hasBottom
+		}
+	}
+	if !best.Empty() {
+		return best
+	}
+	return s.monitorBoundsAt(core.Point{X: float64(r.X) + float64(r.W)/2, Y: float64(r.Y) + float64(r.H)/2})
+}
+
+func (s *captureSession) monitorDIPRect(phys core.RectI) ui.Rect {
+	if phys.Empty() {
+		return ui.Rect{X: 0, Y: 0, W: float32(s.contentW), H: float32(s.contentH)}
+	}
+	r := s.rectToDIP(phys)
+	x0 := clampf(r.X, 0, float32(s.contentW))
+	y0 := clampf(r.Y, 0, float32(s.contentH))
+	x1 := clampf(r.X+r.W, x0, float32(s.contentW))
+	y1 := clampf(r.Y+r.H, y0, float32(s.contentH))
+	return ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 }
 
 func (s *captureSession) rel(p core.Point) core.Point {
@@ -531,8 +669,9 @@ func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
 		s.drawMagnifier(p)
 	}
 	if s.status != "" {
+		mon := s.monitorDIPRect(s.monitorBoundsAt(s.cursor))
 		w, h := p.MeasureText(0, ui.Span{Text: s.status, Size: 12})
-		pill := ui.Rect{X: r.X + 16, Y: r.Y + 16, W: w + 34, H: h + 14}
+		pill := ui.Rect{X: mon.X + 16, Y: mon.Y + 16, W: w + 34, H: h + 14}
 		p.Shadow(pill, 9, 0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.42))
 		p.Fill(pill, ui.RGBA(14, 17, 24, 0.92), 9)
 		p.Stroke(pill, ui.RGBA(255, 255, 255, 0.16), 9, 1)
@@ -543,20 +682,17 @@ func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
 }
 
 func (s *captureSession) drawRuler(p *ui.Painter, sel ui.Rect, phys core.RectI) {
+	mon := s.monitorDIPRect(s.monitorBoundsAt(core.Point{X: float64(phys.X), Y: float64(phys.Y)}))
 	text := fmt.Sprintf("%d × %d px", phys.W, phys.H)
 	w, h := p.MeasureText(0, ui.Span{Text: text, Size: 11})
 	pw, ph := w+26, h+10
 	x := sel.X
 	y := sel.Y - ph - 8
-	if y < 6 {
+	if y < mon.Y+6 {
 		y = sel.Y + 8
 	}
-	if float64(x+pw+6) > s.contentW {
-		x = float32(s.contentW) - pw - 6
-	}
-	if x < 6 {
-		x = 6
-	}
+	x = clampf(x, mon.X+6, maxf(mon.X+6, mon.X+mon.W-pw-6))
+	y = clampf(y, mon.Y+6, maxf(mon.Y+6, mon.Y+mon.H-ph-6))
 	pill := ui.Rect{X: x, Y: y, W: pw, H: ph}
 	p.Shadow(pill, 8, 0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.40))
 	p.Fill(pill, ui.RGBA(14, 17, 24, 0.90), 8)
@@ -570,24 +706,21 @@ func (s *captureSession) drawMagnifier(p *ui.Painter) {
 	if s.magnifier == nil {
 		return
 	}
+	mon := s.monitorDIPRect(s.monitorBoundsAt(s.cursor))
 	cx, cy := s.toDIP(s.cursor.X, s.cursor.Y)
 	const panelW = float32(168)
 	const panelH = float32(214)
 	const imgSize = float32(152)
 
 	x, y := cx+18, cy+18
-	if float64(x+panelW+10) > s.contentW {
+	if x+panelW+10 > mon.X+mon.W {
 		x = cx - panelW - 18
 	}
-	if float64(y+panelH+10) > s.contentH {
+	if y+panelH+10 > mon.Y+mon.H {
 		y = cy - panelH - 18
 	}
-	if x < 8 {
-		x = 8
-	}
-	if y < 8 {
-		y = 8
-	}
+	x = clampf(x, mon.X+8, maxf(mon.X+8, mon.X+mon.W-panelW-8))
+	y = clampf(y, mon.Y+8, maxf(mon.Y+8, mon.Y+mon.H-panelH-8))
 
 	card := ui.Rect{X: x, Y: y, W: panelW, H: panelH}
 	p.Shadow(card, 12, 0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.50))
@@ -739,12 +872,16 @@ func (s *captureSession) drawItem(p *ui.Painter, it *annotate.Item) {
 				}
 				var sr, sg, sb, n int
 				for py := yy; py < by1; py++ {
+					fy := py - s.monitor.Bounds.Y
+					if fy < s.frame.Bounds().Min.Y || fy >= s.frame.Bounds().Max.Y {
+						continue
+					}
 					for px := xx; px < bx1; px++ {
-						if px < s.frame.Bounds().Min.X || px >= s.frame.Bounds().Max.X ||
-							py < s.frame.Bounds().Min.Y || py >= s.frame.Bounds().Max.Y {
+						fx := px - s.monitor.Bounds.X
+						if fx < s.frame.Bounds().Min.X || fx >= s.frame.Bounds().Max.X {
 							continue
 						}
-						c := s.frame.RGBAAt(px, py)
+						c := s.frame.RGBAAt(fx, fy)
 						sr, sg, sb, n = sr+int(c.R), sg+int(c.G), sb+int(c.B), n+1
 					}
 				}
@@ -1030,7 +1167,7 @@ func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 }
 
 func (s *captureSession) snapAxis(v, thresh float64, candidates func(func(float64))) float64 {
-	if !s.plugin.Config().Capture.SnapToWindows || len(s.windows) == 0 {
+	if s.plugin != nil && !s.plugin.Config().Capture.SnapToWindows {
 		return v
 	}
 	if thresh < 8.0 {
@@ -1052,8 +1189,10 @@ func (s *captureSession) snapAxis(v, thresh float64, candidates func(func(float6
 
 func (s *captureSession) snapX(x float64) float64 {
 	return s.snapAxis(x, 8.0/s.scaleX(), func(add func(float64)) {
-		add(float64(s.monitor.Bounds.X))
-		add(float64(s.monitor.Bounds.X + s.monitor.Bounds.W))
+		for _, m := range s.allMonitors() {
+			add(float64(m.Bounds.X))
+			add(float64(m.Bounds.X + m.Bounds.W))
+		}
 		for _, w := range s.windows {
 			add(float64(w.X))
 			add(float64(w.X + w.W))
@@ -1063,8 +1202,10 @@ func (s *captureSession) snapX(x float64) float64 {
 
 func (s *captureSession) snapY(y float64) float64 {
 	return s.snapAxis(y, 8.0/s.scaleY(), func(add func(float64)) {
-		add(float64(s.monitor.Bounds.Y))
-		add(float64(s.monitor.Bounds.Y + s.monitor.Bounds.H))
+		for _, m := range s.allMonitors() {
+			add(float64(m.Bounds.Y))
+			add(float64(m.Bounds.Y + m.Bounds.H))
+		}
 		for _, w := range s.windows {
 			add(float64(w.Y))
 			add(float64(w.Y + w.H))
@@ -1189,7 +1330,7 @@ func (s *captureSession) updateMagnifier(p core.Point) {
 	if s.magnifier == nil || s.frame == nil {
 		return
 	}
-	cx, cy := int(p.X), int(p.Y)
+	cx, cy := int(math.Round(p.X))-s.monitor.Bounds.X, int(math.Round(p.Y))-s.monitor.Bounds.Y
 	s.magnifierColor = color.RGBA{}
 	if cx >= s.frame.Bounds().Min.X && cx < s.frame.Bounds().Max.X &&
 		cy >= s.frame.Bounds().Min.Y && cy < s.frame.Bounds().Max.Y {
@@ -1219,30 +1360,30 @@ func (s *captureSession) copyMagnifierColor() {
 }
 
 func (s *captureSession) toolbarPosition(dockW, dockH float32) (left, top float32) {
-	cw := maxf(float32(s.contentW), 260)
-	ch := maxf(float32(s.contentH), 200)
+	mon := s.monitorDIPRect(s.monitorBoundsForRect(s.selection))
 	const margin = float32(12)
 	sel := s.selectionDIP()
 
 	left = sel.X + (sel.W-dockW)/2
-	left = clampf(left, margin, maxf(margin, cw-dockW-margin))
+	left = clampf(left, mon.X+margin, maxf(mon.X+margin, mon.X+mon.W-dockW-margin))
 
 	below := sel.Y + sel.H + margin
 	above := sel.Y - dockH - margin
 	switch {
-	case below+dockH <= ch-margin:
+	case below+dockH <= mon.Y+mon.H-margin:
 		top = below
-	case above >= margin:
+	case above >= mon.Y+margin:
 		top = above
 	default:
-		top = maxf(margin, ch-dockH-16)
+		top = maxf(mon.Y+margin, mon.Y+mon.H-dockH-16)
 	}
-	top = clampf(top, margin, maxf(margin, ch-dockH-margin))
+	top = clampf(top, mon.Y+margin, maxf(mon.Y+margin, mon.Y+mon.H-dockH-margin))
 	return left, top
 }
 
 func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
-	maxDockW := minf(860, maxf(240, float32(s.contentW)-24))
+	mon := s.monitorDIPRect(s.monitorBoundsForRect(s.selection))
+	maxDockW := minf(860, maxf(240, mon.W-24))
 	estW := s.dockW
 	if estW <= 0 || estW > maxDockW {
 		estW = minf(800, maxDockW)
@@ -1484,11 +1625,12 @@ func (s *captureSession) optionChip(c *ui.Context, label string, on bool, pal pu
 }
 
 func (s *captureSession) textEditor(c *ui.Context, pal pureui.Palette) {
+	mon := s.monitorDIPRect(s.monitorBoundsAt(s.textOrigin))
 	x, y := s.toDIP(s.textOrigin.X, s.textOrigin.Y)
 	const w = float32(308)
 	const h = float32(128)
-	x = clampf(x, 8, maxf(8, float32(s.contentW)-w-8))
-	y = clampf(y+14, 8, maxf(8, float32(s.contentH)-h-8))
+	x = clampf(x, mon.X+8, maxf(mon.X+8, mon.X+mon.W-w-8))
+	y = clampf(y+14, mon.Y+8, maxf(mon.Y+8, mon.Y+mon.H-h-8))
 	colUI := ui.RGBA(s.color.R(), s.color.G(), s.color.B(), 1)
 	borderCol := ui.RGBA(s.color.R(), s.color.G(), s.color.B(), 0.85)
 	ui.Column(c).Absolute().Left(x).Top(y).Width(w).Padding(11).Gap(9).Radius(12).

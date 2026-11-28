@@ -17,6 +17,7 @@ import (
 	"pureutils/pkg/purekit/clipboard"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
+	"pureutils/pkg/purekit/platform"
 	"pureutils/pkg/purekit/storage"
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/pureshot/annotate"
@@ -378,5 +379,94 @@ func TestPureShotSettingsTabPersistence(t *testing.T) {
 	sv.ResetDefaults()
 	if !sv.Dirty() {
 		t.Fatal("expected Dirty=true after ResetDefaults")
+	}
+}
+
+func TestPureShotCrossMonitorSelectionAndHUDClamping(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	mLeft := platform.Monitor{Bounds: core.RectI{X: -1920, Y: 0, W: 1920, H: 1080}, Scale: 1}
+	mRight := platform.Monitor{Bounds: core.RectI{X: 0, Y: 0, W: 2560, H: 1440}, Scale: 1, Primary: true}
+	virtual := core.RectI{X: -1920, Y: 0, W: 4480, H: 1440}
+
+	frame := image.NewRGBA(image.Rect(0, 0, virtual.W, virtual.H))
+	blue := color.RGBA{R: 10, G: 80, B: 220, A: 255}
+	green := color.RGBA{R: 20, G: 190, B: 90, A: 255}
+	for y := 0; y < virtual.H; y++ {
+		for x := 0; x < virtual.W; x++ {
+			if x < mLeft.Bounds.W {
+				frame.SetRGBA(x, y, blue)
+			} else {
+				frame.SetRGBA(x, y, green)
+			}
+		}
+	}
+
+	sess := &captureSession{
+		plugin:     p,
+		frame:      frame,
+		monitor:    platform.Monitor{Bounds: virtual, Scale: 1},
+		monitors:   []platform.Monitor{mLeft, mRight},
+		tool:       annotate.ToolRect,
+		color:      core.DefaultStrokeColor,
+		thickness:  4,
+		contentW:   float64(virtual.W),
+		contentH:   float64(virtual.H),
+		shotBitmap: ui.NewBitmap(frame),
+		magnifier:  ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 120, 120))),
+	}
+
+	// 1. Magnifier must read left monitor blue color at negative physical coordinates.
+	sess.updateMagnifier(core.Point{X: -500, Y: 300})
+	if sess.magnifierColor != blue {
+		t.Fatalf("magnifierColor at (-500,300) = %+v, want %+v", sess.magnifierColor, blue)
+	}
+
+	// 2. Monitor bezel snapX near X=0 must snap to X=0.
+	if got := sess.snapX(3); got != 0 {
+		t.Fatalf("snapX(3) = %.1f, want 0", got)
+	}
+
+	// 3. Cross-monitor drag selection from X=-400 to X=600 must succeed and bake accurately.
+	sess.pressRaw = core.Point{X: -400, Y: 200}
+	sess.dragStart = core.Point{X: -400, Y: 200}
+	sess.dragCurrent = core.Point{X: 600, Y: 900}
+	sess.finalizeSelection(core.Point{X: 600, Y: 900})
+	wantSel := core.RectI{X: -400, Y: 200, W: 1000, H: 700}
+	if sess.selection != wantSel {
+		t.Fatalf("cross-monitor selection = %+v, want %+v", sess.selection, wantSel)
+	}
+	sess.finish("copy")
+	cur, err := h.clip.Read()
+	if err != nil || cur == nil || len(cur.ImagePNG) == 0 {
+		t.Fatalf("expected baked cross-monitor PNG in clipboard, err=%v", err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(cur.ImagePNG))
+	if err != nil {
+		t.Fatalf("decode cross-monitor PNG: %v", err)
+	}
+	if decoded.Bounds().Dx() != 1000 || decoded.Bounds().Dy() != 700 {
+		t.Fatalf("decoded size = %v, want 1000x700", decoded.Bounds())
+	}
+	if got := color.RGBAModel.Convert(decoded.At(100, 100)).(color.RGBA); got != blue {
+		t.Fatalf("left side pixel = %+v, want %+v", got, blue)
+	}
+	if got := color.RGBAModel.Convert(decoded.At(600, 100)).(color.RGBA); got != green {
+		t.Fatalf("right side pixel = %+v, want %+v", got, green)
+	}
+
+	// 4. Toolbar near bottom of shorter left monitor (H=1080) must clamp above 1080 and stay inside [0..1920].
+	sess.selection = core.RectI{X: -1200, Y: 900, W: 800, H: 160}
+	left, top := sess.toolbarPosition(500, 92)
+	if left < 0 || left+500 > float32(mLeft.Bounds.W) {
+		t.Fatalf("toolbar left=%.1f out of left monitor [0..%d]", left, mLeft.Bounds.W)
+	}
+	if top < 12 || top+92 > float32(mLeft.Bounds.H-12) {
+		t.Fatalf("toolbar top=%.1f escaped shorter left monitor dead-zone (H=%d)", top, mLeft.Bounds.H)
 	}
 }
