@@ -2,13 +2,13 @@ package main
 
 import (
 	"bytes"
+	"embed"
 	"encoding/binary"
 	"flag"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,7 +19,56 @@ import (
 	xdraw "golang.org/x/image/draw"
 )
 
+//go:embed assets/*.png
+var iconAssets embed.FS
+
 var iconSizes = []int{16, 24, 32, 48, 64, 128, 256}
+
+type iconTarget struct {
+	name      string
+	extraPNGs []string
+}
+
+var iconTargets = []iconTarget{
+	{
+		name: "icon",
+		extraPNGs: []string{
+			filepath.Join("internal", "host", "icon.png"),
+			filepath.Join("docs", "assets", "icon.png"),
+		},
+	},
+	{
+		name: "setup",
+	},
+	{
+		name: "image",
+		extraPNGs: []string{
+			filepath.Join("plugins", "pureimage", "icon.png"),
+			filepath.Join("docs", "assets", "image.png"),
+		},
+	},
+	{
+		name: "video",
+		extraPNGs: []string{
+			filepath.Join("plugins", "purevideo", "video.png"),
+			filepath.Join("docs", "assets", "video.png"),
+		},
+	},
+	{
+		name: "zip",
+		extraPNGs: []string{
+			filepath.Join("plugins", "purezip", "zip.png"),
+			filepath.Join("docs", "assets", "zip.png"),
+		},
+	},
+	{
+		name: "monitor",
+		extraPNGs: []string{
+			filepath.Join("plugins", "puremonitor", "monitor.png"),
+			filepath.Join("docs", "assets", "monitor.png"),
+		},
+	},
+}
 
 func main() {
 	videoOnly := flag.Bool("video-only", false, "generate only PureVideo icon assets without touching .syso")
@@ -33,45 +82,21 @@ func main() {
 
 func run(videoOnly, monitorOnly bool) error {
 	if videoOnly {
-		return generateVideoIcons()
+		return runSingleTarget("video")
 	}
 	if monitorOnly {
-		return generateMonitorIcons()
+		return runSingleTarget("monitor")
 	}
 
-	appMaster := renderAppIcon(1024)
-	appPNGs, err := buildScaledPNGs(appMaster, iconSizes)
-	if err != nil {
-		return fmt.Errorf("scale app icon: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join("resources", "icon.png"), appPNGs[256], 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join("internal", "host", "icon.png"), appPNGs[256], 0o644); err != nil {
-		return err
-	}
-	if err := writeICO(filepath.Join("resources", "icon.ico"), iconSizes, appPNGs); err != nil {
-		return err
-	}
-
-	setupMaster := renderSetupIcon(1024)
-	setupPNGs, err := buildScaledPNGs(setupMaster, iconSizes)
-	if err != nil {
-		return fmt.Errorf("scale setup icon: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join("resources", "setup.png"), setupPNGs[256], 0o644); err != nil {
-		return err
-	}
-	if err := writeICO(filepath.Join("resources", "setup.ico"), iconSizes, setupPNGs); err != nil {
-		return err
-	}
-
-	if err := generateVideoIcons(); err != nil {
-		return err
-	}
-
-	if err := generateMonitorIcons(); err != nil {
-		return err
+	var appPNGs map[int][]byte
+	for _, tgt := range iconTargets {
+		scaled, err := generateIconSet(tgt.name, tgt.extraPNGs...)
+		if err != nil {
+			return err
+		}
+		if tgt.name == "icon" {
+			appPNGs = scaled
+		}
 	}
 
 	if err := generateButtonArt(); err != nil {
@@ -85,8 +110,59 @@ func run(videoOnly, monitorOnly bool) error {
 	if err := os.WriteFile("rsrc_windows_amd64.syso", syso, 0o644); err != nil {
 		return err
 	}
-	fmt.Println("Generated resources/icon.{png,ico}, internal/host/icon.png, resources/setup.{png,ico}, resources/video.{png,ico}, resources/monitor.{png,ico}, plugins/purevideo/video.png, plugins/puremonitor/monitor.png, resources/btn-primary.png, rsrc_windows_amd64.syso")
+	fmt.Println("Generated resources/{icon,setup,image,video,zip,monitor}.{png,ico}, plugin & docs PNG assets, resources/btn-primary.png, rsrc_windows_amd64.syso")
 	return nil
+}
+
+func runSingleTarget(name string) error {
+	for _, tgt := range iconTargets {
+		if tgt.name == name {
+			if _, err := generateIconSet(tgt.name, tgt.extraPNGs...); err != nil {
+				return err
+			}
+			fmt.Printf("Generated resources/%s.{png,ico} and %v\n", name, tgt.extraPNGs)
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown icon target %q", name)
+}
+
+func loadMasterPNG(name string) (*image.RGBA, error) {
+	f, err := iconAssets.Open("assets/" + name + ".png")
+	if err != nil {
+		return nil, fmt.Errorf("open embedded icon master %q: %w", name, err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		return nil, fmt.Errorf("decode embedded icon master %q: %w", name, err)
+	}
+	return imageToRGBA(img), nil
+}
+
+func generateIconSet(name string, extraPNGs ...string) (map[int][]byte, error) {
+	master, err := loadMasterPNG(name)
+	if err != nil {
+		return nil, err
+	}
+	scaled, err := buildScaledPNGs(master, iconSizes)
+	if err != nil {
+		return nil, fmt.Errorf("scale %s icon: %w", name, err)
+	}
+	png256 := scaled[256]
+	allPNGs := append([]string{filepath.Join("resources", name+".png")}, extraPNGs...)
+	for _, p := range allPNGs {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(p, png256, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	if err := writeICO(filepath.Join("resources", name+".ico"), iconSizes, scaled); err != nil {
+		return nil, err
+	}
+	return scaled, nil
 }
 
 func generateButtonArt() error {
@@ -122,414 +198,6 @@ func generateButtonArt() error {
 		return err
 	}
 	return os.WriteFile(filepath.Join("resources", "btn-primary.png"), buf.Bytes(), 0o644)
-}
-
-func generateVideoIcons() error {
-	videoMaster := renderVideoIcon(1024)
-	videoPNGs, err := buildScaledPNGs(videoMaster, iconSizes)
-	if err != nil {
-		return fmt.Errorf("scale video icon: %w", err)
-	}
-	if err := os.MkdirAll("resources", 0o755); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Join("plugins", "purevideo"), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join("resources", "video.png"), videoPNGs[256], 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join("plugins", "purevideo", "video.png"), videoPNGs[256], 0o644); err != nil {
-		return err
-	}
-	if err := writeICO(filepath.Join("resources", "video.ico"), iconSizes, videoPNGs); err != nil {
-		return err
-	}
-	fmt.Println("Generated resources/video.{png,ico} and plugins/purevideo/video.png")
-	return nil
-}
-
-func generateMonitorIcons() error {
-	monMaster := renderMonitorIcon(1024)
-	monPNGs, err := buildScaledPNGs(monMaster, iconSizes)
-	if err != nil {
-		return fmt.Errorf("scale monitor icon: %w", err)
-	}
-	if err := os.MkdirAll("resources", 0o755); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Join("plugins", "puremonitor"), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join("resources", "monitor.png"), monPNGs[256], 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join("plugins", "puremonitor", "monitor.png"), monPNGs[256], 0o644); err != nil {
-		return err
-	}
-	if err := writeICO(filepath.Join("resources", "monitor.ico"), iconSizes, monPNGs); err != nil {
-		return err
-	}
-	fmt.Println("Generated resources/monitor.{png,ico} and plugins/puremonitor/monitor.png")
-	return nil
-}
-
-func renderMonitorIcon(size int) *image.RGBA {
-	dc := gg.NewContext(size, size)
-	s := float64(size)
-	dc.Push()
-
-	radius := s * 0.22
-	dc.DrawRoundedRectangle(0, 0, s, s, radius)
-	dc.Clip()
-
-	// Emerald-Teal to Slate-Navy telemetry gradient using NRGBA stops.
-	bg := gg.NewLinearGradient(0, 0, s, s)
-	bg.AddColorStop(0.0, color.NRGBA{R: 15, G: 23, B: 42, A: 255})   // #0F172A
-	bg.AddColorStop(0.5, color.NRGBA{R: 13, G: 148, B: 136, A: 255}) // #0D9488
-	bg.AddColorStop(1.0, color.NRGBA{R: 16, G: 185, B: 129, A: 255}) // #10B981
-	dc.SetFillStyle(bg)
-	dc.DrawRectangle(0, 0, s, s)
-	dc.Fill()
-
-	glow := gg.NewRadialGradient(s*0.24, s*0.22, 0, s*0.24, s*0.22, s*0.66)
-	glow.AddColorStop(0.0, color.NRGBA{R: 255, G: 255, B: 255, A: 58})
-	glow.AddColorStop(1.0, color.NRGBA{R: 255, G: 255, B: 255, A: 0})
-	dc.SetFillStyle(glow)
-	dc.DrawRectangle(0, 0, s, s)
-	dc.Fill()
-
-	dc.SetRGBA255(255, 255, 255, 42)
-	dc.SetLineWidth(s * 0.014)
-	dc.DrawRoundedRectangle(s*0.007, s*0.007, s-s*0.014, s-s*0.014, radius-s*0.007)
-	dc.Stroke()
-
-	// Outer telemetry frame
-	fx, fy, fw, fh := s*0.17, s*0.22, s*0.66, s*0.56
-	dc.SetRGBA255(255, 255, 255, 46)
-	dc.SetLineWidth(s * 0.032)
-	dc.DrawRoundedRectangle(fx, fy, fw, fh, s*0.095)
-	dc.Stroke()
-
-	// Pulse waveform shadow + luminous stroke
-	pts := [][2]float64{
-		{s * 0.24, s * 0.54},
-		{s * 0.36, s * 0.54},
-		{s * 0.43, s * 0.34},
-		{s * 0.52, s * 0.68},
-		{s * 0.61, s * 0.40},
-		{s * 0.67, s * 0.54},
-		{s * 0.76, s * 0.54},
-	}
-	dc.SetLineCap(gg.LineCapRound)
-	dc.SetLineJoin(gg.LineJoinRound)
-	dc.SetRGBA255(15, 23, 42, 72)
-	dc.SetLineWidth(s * 0.056)
-	for i, pt := range pts {
-		if i == 0 {
-			dc.MoveTo(pt[0], pt[1]+s*0.022)
-		} else {
-			dc.LineTo(pt[0], pt[1]+s*0.022)
-		}
-	}
-	dc.Stroke()
-
-	waveGrad := gg.NewLinearGradient(s*0.24, s*0.34, s*0.76, s*0.68)
-	waveGrad.AddColorStop(0.0, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-	waveGrad.AddColorStop(1.0, color.NRGBA{R: 209, G: 250, B: 229, A: 255})
-	dc.SetStrokeStyle(waveGrad)
-	dc.SetLineWidth(s * 0.050)
-	for i, pt := range pts {
-		if i == 0 {
-			dc.MoveTo(pt[0], pt[1])
-		} else {
-			dc.LineTo(pt[0], pt[1])
-		}
-	}
-	dc.Stroke()
-
-	dc.Pop()
-	return imageToRGBA(dc.Image())
-}
-
-func renderVideoIcon(size int) *image.RGBA {
-	dc := gg.NewContext(size, size)
-	s := float64(size)
-	dc.Push()
-
-	radius := s * 0.22
-	dc.DrawRoundedRectangle(0, 0, s, s, radius)
-	dc.Clip()
-
-	// Cool obsidian-indigo to sapphire gradient tailored for PureVideo.
-	bg := gg.NewLinearGradient(0, 0, s, s)
-	bg.AddColorStop(0.0, color.RGBA{R: 30, G: 41, B: 59, A: 255})   // #1E293B
-	bg.AddColorStop(0.45, color.RGBA{R: 67, G: 56, B: 202, A: 255}) // #4338CA
-	bg.AddColorStop(1.0, color.RGBA{R: 14, G: 165, B: 233, A: 255}) // #0EA5E9
-	dc.SetFillStyle(bg)
-	dc.DrawRectangle(0, 0, s, s)
-	dc.Fill()
-
-	// Specular glow at top-left
-	glow := gg.NewRadialGradient(s*0.26, s*0.22, 0, s*0.26, s*0.22, s*0.66)
-	glow.AddColorStop(0.0, color.RGBA{R: 255, G: 255, B: 255, A: 62})
-	glow.AddColorStop(1.0, color.RGBA{R: 255, G: 255, B: 255, A: 0})
-	dc.SetFillStyle(glow)
-	dc.DrawRectangle(0, 0, s, s)
-	dc.Fill()
-
-	// Subtle inner rim highlight
-	dc.SetRGBA255(255, 255, 255, 44)
-	dc.SetLineWidth(s * 0.014)
-	dc.DrawRoundedRectangle(s*0.007, s*0.007, s-s*0.014, s-s*0.014, radius-s*0.007)
-	dc.Stroke()
-
-	// Translucent outer cinema frame
-	fx, fy, fw, fh := s*0.18, s*0.23, s*0.64, s*0.54
-	dc.SetRGBA255(255, 255, 255, 48)
-	dc.SetLineWidth(s * 0.032)
-	dc.DrawRoundedRectangle(fx, fy, fw, fh, s*0.095)
-	dc.Stroke()
-
-	// Subtle film sprocket accents on left and right edges inside frame
-	dc.SetRGBA255(224, 231, 255, 110)
-	dotW, dotH := s*0.042, s*0.056
-	for _, dy := range []float64{s * 0.31, s * 0.472, s * 0.634} {
-		dc.DrawRoundedRectangle(fx+s*0.045, dy, dotW, dotH, s*0.014)
-		dc.Fill()
-		dc.DrawRoundedRectangle(fx+fw-s*0.045-dotW, dy, dotW, dotH, s*0.014)
-		dc.Fill()
-	}
-
-	// Play triangle soft drop shadow
-	cx, cy := s*0.515, s*0.50
-	triR := s * 0.165
-	x0, y0 := cx-triR*0.62, cy-triR*0.88
-	x1, y1 := cx-triR*0.62, cy+triR*0.88
-	x2, y2 := cx+triR*0.95, cy
-	_ = math.Pi
-
-	dc.SetRGBA255(15, 23, 42, 72)
-	dc.MoveTo(x0, y0+s*0.025)
-	dc.LineTo(x1, y1+s*0.025)
-	dc.LineTo(x2, y2+s*0.025)
-	dc.ClosePath()
-	dc.SetLineWidth(s * 0.048)
-	dc.SetLineJoin(gg.LineJoinRound)
-	dc.FillPreserve()
-	dc.Stroke()
-
-	// Crisp luminous white play triangle
-	triGrad := gg.NewLinearGradient(x0, y0, x2, y1)
-	triGrad.AddColorStop(0.0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
-	triGrad.AddColorStop(1.0, color.RGBA{R: 224, G: 242, B: 254, A: 255}) // #E0F2FE
-	dc.SetFillStyle(triGrad)
-	dc.SetStrokeStyle(triGrad)
-	dc.MoveTo(x0, y0)
-	dc.LineTo(x1, y1)
-	dc.LineTo(x2, y2)
-	dc.ClosePath()
-	dc.SetLineWidth(s * 0.044)
-	dc.SetLineJoin(gg.LineJoinRound)
-	dc.FillPreserve()
-	dc.Stroke()
-
-	dc.Pop()
-	return imageToRGBA(dc.Image())
-}
-
-func drawRoundedTile(dc *gg.Context, x, y, w, h, r float64) {
-	dc.DrawRoundedRectangle(x, y, w, h, r)
-}
-
-func drawAppBase(dc *gg.Context, s float64) {
-	radius := s * 0.22
-	dc.DrawRoundedRectangle(0, 0, s, s, radius)
-	dc.Clip()
-
-	// Deep Royal Indigo -> Violet diagonal gradient
-	bg := gg.NewLinearGradient(0, 0, s, s)
-	bg.AddColorStop(0.0, color.RGBA{R: 99, G: 102, B: 241, A: 255})  // #6366F1
-	bg.AddColorStop(0.52, color.RGBA{R: 79, G: 70, B: 229, A: 255})  // #4F46E5
-	bg.AddColorStop(1.0, color.RGBA{R: 124, G: 58, B: 237, A: 255})  // #7C3AED
-	dc.SetFillStyle(bg)
-	dc.DrawRectangle(0, 0, s, s)
-	dc.Fill()
-
-	// Subtle top-left specular glow
-	glow := gg.NewRadialGradient(s*0.24, s*0.20, 0, s*0.24, s*0.20, s*0.68)
-	glow.AddColorStop(0.0, color.RGBA{R: 255, G: 255, B: 255, A: 58})
-	glow.AddColorStop(1.0, color.RGBA{R: 255, G: 255, B: 255, A: 0})
-	dc.SetFillStyle(glow)
-	dc.DrawRectangle(0, 0, s, s)
-	dc.Fill()
-
-	// Subtle inner rim highlight
-	dc.SetRGBA255(255, 255, 255, 42)
-	dc.SetLineWidth(s * 0.014)
-	dc.DrawRoundedRectangle(s*0.007, s*0.007, s-s*0.014, s-s*0.014, radius-s*0.007)
-	dc.Stroke()
-}
-
-func drawFourModuleEmblem(dc *gg.Context, s, scale, offsetX, offsetY float64) {
-	dc.Push()
-	dc.Translate(offsetX, offsetY)
-	dc.Scale(scale, scale)
-
-	m := s * 0.20
-	t := s * 0.255
-	g := s * 0.090
-	tr := s * 0.068
-
-	// Soft layered drop shadow for the 4 modular tiles
-	for _, sh := range []struct {
-		dy    float64
-		alpha uint8
-	}{
-		{s * 0.022, 46},
-		{s * 0.040, 26},
-	} {
-		dc.SetRGBA255(20, 12, 64, int(sh.alpha))
-		drawRoundedTile(dc, m, m+sh.dy, t, t, tr)
-		dc.Fill()
-		drawRoundedTile(dc, m, m+t+g+sh.dy, t, t, tr)
-		dc.Fill()
-		drawRoundedTile(dc, m+t+g, m+t+g+sh.dy, t, t, tr)
-		dc.Fill()
-
-		dc.Push()
-		cx, cy := s*0.686, s*0.314+sh.dy
-		dt := s * 0.235
-		dc.RotateAbout(gg.Radians(45), cx, cy)
-		drawRoundedTile(dc, cx-dt/2, cy-dt/2, dt, dt, s*0.056)
-		dc.Fill()
-		dc.Pop()
-	}
-
-	// Standard 3 rounded white tiles (top-left, bottom-left, bottom-right)
-	tilePositions := [][2]float64{
-		{m, m},
-		{m, m + t + g},
-		{m + t + g, m + t + g},
-	}
-	for _, pos := range tilePositions {
-		grad := gg.NewLinearGradient(pos[0], pos[1], pos[0], pos[1]+t)
-		grad.AddColorStop(0.0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
-		grad.AddColorStop(1.0, color.RGBA{R: 224, G: 231, B: 255, A: 255}) // #E0E7FF
-		dc.SetFillStyle(grad)
-		drawRoundedTile(dc, pos[0], pos[1], t, t, tr)
-		dc.Fill()
-	}
-
-	// Elevated 4th rotated diamond tile ("Pure Spark")
-	dc.Push()
-	cx, cy := s*0.686, s*0.314
-	dt := s * 0.235
-	dc.RotateAbout(gg.Radians(45), cx, cy)
-	sparkGrad := gg.NewLinearGradient(cx-dt/2, cy-dt/2, cx+dt/2, cy+dt/2)
-	sparkGrad.AddColorStop(0.0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
-	sparkGrad.AddColorStop(1.0, color.RGBA{R: 186, G: 230, B: 253, A: 255}) // #BAE6FD
-	dc.SetFillStyle(sparkGrad)
-	drawRoundedTile(dc, cx-dt/2, cy-dt/2, dt, dt, s*0.056)
-	dc.Fill()
-	dc.Pop()
-
-	dc.Pop()
-}
-
-func renderAppIcon(size int) *image.RGBA {
-	dc := gg.NewContext(size, size)
-	s := float64(size)
-	dc.Push()
-	drawAppBase(dc, s)
-	drawFourModuleEmblem(dc, s, 1.0, 0, 0)
-	dc.Pop()
-	return imageToRGBA(dc.Image())
-}
-
-func renderSetupIcon(size int) *image.RGBA {
-	dc := gg.NewContext(size, size)
-	s := float64(size)
-
-	// Draw main PureUtils app squircle slightly smaller at top-left so the
-	// emerald install badge has confident prominence without looking cramped.
-	appScale := 0.90
-	appS := s * appScale
-	dc.Push()
-	dc.Push()
-	dc.DrawRoundedRectangle(0, 0, appS, appS, appS*0.22)
-	dc.Clip()
-
-	bg := gg.NewLinearGradient(0, 0, appS, appS)
-	bg.AddColorStop(0.0, color.RGBA{R: 99, G: 102, B: 241, A: 255})
-	bg.AddColorStop(0.52, color.RGBA{R: 79, G: 70, B: 229, A: 255})
-	bg.AddColorStop(1.0, color.RGBA{R: 124, G: 58, B: 237, A: 255})
-	dc.SetFillStyle(bg)
-	dc.DrawRectangle(0, 0, appS, appS)
-	dc.Fill()
-
-	glow := gg.NewRadialGradient(appS*0.24, appS*0.20, 0, appS*0.24, appS*0.20, appS*0.68)
-	glow.AddColorStop(0.0, color.RGBA{R: 255, G: 255, B: 255, A: 58})
-	glow.AddColorStop(1.0, color.RGBA{R: 255, G: 255, B: 255, A: 0})
-	dc.SetFillStyle(glow)
-	dc.DrawRectangle(0, 0, appS, appS)
-	dc.Fill()
-
-	dc.SetRGBA255(255, 255, 255, 42)
-	dc.SetLineWidth(appS * 0.015)
-	dc.DrawRoundedRectangle(appS*0.0075, appS*0.0075, appS-appS*0.015, appS-appS*0.015, appS*0.22-appS*0.0075)
-	dc.Stroke()
-
-	drawFourModuleEmblem(dc, s, appScale, 0, 0)
-	dc.Pop()
-	dc.Pop()
-
-	// Bottom-right emerald installer badge
-	bx, by := s*0.73, s*0.73
-	outerR := s * 0.255
-	innerR := s * 0.212
-
-	// Subtle badge drop shadow
-	dc.SetRGBA255(15, 23, 42, 65)
-	dc.DrawCircle(bx, by+s*0.018, outerR)
-	dc.Fill()
-
-	// Pure white rim separating badge from squircle
-	dc.SetRGBA255(255, 255, 255, 255)
-	dc.DrawCircle(bx, by, outerR)
-	dc.Fill()
-
-	// Emerald circle fill
-	badgeGrad := gg.NewLinearGradient(bx, by-innerR, bx, by+innerR)
-	badgeGrad.AddColorStop(0.0, color.RGBA{R: 52, G: 211, B: 153, A: 255}) // #34D399
-	badgeGrad.AddColorStop(1.0, color.RGBA{R: 5, G: 150, B: 105, A: 255})   // #059669
-	dc.SetFillStyle(badgeGrad)
-	dc.DrawCircle(bx, by, innerR)
-	dc.Fill()
-
-	// Crisp white download arrow inside badge
-	dc.SetRGBA255(255, 255, 255, 255)
-	dc.SetLineCap(gg.LineCapRound)
-	dc.SetLineJoin(gg.LineJoinRound)
-	dc.SetLineWidth(s * 0.044)
-
-	// Vertical shaft
-	dc.MoveTo(bx, by-s*0.095)
-	dc.LineTo(bx, by+s*0.040)
-	dc.Stroke()
-
-	// Chevron head
-	dc.MoveTo(bx-s*0.072, by-s*0.015)
-	dc.LineTo(bx, by+s*0.056)
-	dc.LineTo(bx+s*0.072, by-s*0.015)
-	dc.Stroke()
-
-	// Bottom tray bar
-	dc.MoveTo(bx-s*0.082, by+s*0.102)
-	dc.LineTo(bx+s*0.082, by+s*0.102)
-	dc.Stroke()
-
-	return imageToRGBA(dc.Image())
 }
 
 func imageToRGBA(src image.Image) *image.RGBA {
