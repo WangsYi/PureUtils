@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"pureutils/pkg/purekit/clipboard"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
+	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
 	"pureutils/pkg/purekit/storage"
 	pureui "pureutils/pkg/purekit/ui"
@@ -667,5 +669,178 @@ func TestCaptureSessionMagnifierCaching(t *testing.T) {
 	s.resetSelection()
 	if s.magnifierPX != math.MinInt || s.magnifierPY != math.MinInt {
 		t.Fatalf("resetSelection should invalidate magnifier cache")
+	}
+}
+
+func TestShotMatcherDoesNotDecodeOnMatch(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	// Even with dummy invalid bytes, Match should inspect only extension + os.Stat without decoding.
+	dummyPNG := filepath.Join(t.TempDir(), "large-photo.png")
+	if err := os.WriteFile(dummyPNG, []byte("not-decoded-during-match"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := shotMatcher{plugin: p}
+	res := m.Match(purekit.MatchContext{SelectedFiles: []string{dummyPNG}})
+	if len(res) != 1 || res[0].FeatureID != "pureshot.pin_file" {
+		t.Fatalf("expected pureshot.pin_file match without decoding, got %+v", res)
+	}
+	// Non-image file should not match.
+	txt := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(txt, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if resTxt := m.Match(purekit.MatchContext{SelectedFiles: []string{txt}}); len(resTxt) != 0 {
+		t.Fatalf("expected no match for .txt, got %+v", resTxt)
+	}
+}
+
+func TestCaptureSessionMagnifierHiddenAfterSelectionAndDirectLoop(t *testing.T) {
+	p := NewPlugin()
+	cfg := config.DefaultPureShotConfig()
+	cfg.Capture.ShowMagnifier = true
+	_ = p.ApplyConfig(cfg)
+
+	frame := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	frame.SetRGBA(0, 0, color.RGBA{R: 11, G: 22, B: 33, A: 255})
+	frame.SetRGBA(20, 22, color.RGBA{R: 12, G: 34, B: 56, A: 255})
+	frame.SetRGBA(21, 22, color.RGBA{R: 200, G: 210, B: 220, A: 255})
+	magBuf := image.NewRGBA(image.Rect(0, 0, 120, 120))
+	s := &captureSession{
+		plugin:       p,
+		frame:        frame,
+		monitor:      platform.Monitor{Bounds: core.RectI{W: 64, H: 64}},
+		magnifier:    ui.NewBitmap(magBuf),
+		magnifierBuf: magBuf,
+		magnifierPX:  math.MinInt,
+		magnifierPY:  math.MinInt,
+	}
+
+	if !s.magnifierVisible() {
+		t.Fatal("magnifier should be visible while hovering with no selection")
+	}
+	// Center cell for dx,dy=59: 59*31/120 = 15 => sx=cx, sy=cy.
+	s.updateMagnifier(core.Point{X: 20, Y: 22})
+	if got := magBuf.RGBAAt(59, 59); got != (color.RGBA{R: 12, G: 34, B: 56, A: 255}) {
+		t.Fatalf("center magnifier pixel = %+v, want {12 34 56 255}", got)
+	}
+	// Next source pixel to the right: sx=cx+1 when dx*31/120 == 16 (dx=62 -> 62*31/120=16).
+	if got := magBuf.RGBAAt(62, 59); got != (color.RGBA{R: 200, G: 210, B: 220, A: 255}) {
+		t.Fatalf("right neighbor magnifier pixel = %+v, want {200 210 220 255}", got)
+	}
+
+	// Edge clamping at (0,0): out-of-bounds pixels clear to zero while center hits (0,0).
+	s.updateMagnifier(core.Point{X: 0, Y: 0})
+	if got := magBuf.RGBAAt(0, 0); got != (color.RGBA{}) {
+		t.Fatalf("out-of-bounds edge magnifier pixel = %+v, want zero", got)
+	}
+	if got := magBuf.RGBAAt(59, 59); got != (color.RGBA{R: 11, G: 22, B: 33, A: 255}) {
+		t.Fatalf("edge-centered magnifier pixel = %+v, want {11 22 33 255}", got)
+	}
+
+	// Once selection is finished (modeNone + hasSelection), magnifier hides to skip tracking work.
+	s.selection = core.RectI{X: 10, Y: 10, W: 40, H: 30}
+	s.mode = modeNone
+	if s.magnifierVisible() {
+		t.Fatal("magnifier should be hidden when selection already exists in modeNone")
+	}
+	s.mode = modeResize
+	if !s.magnifierVisible() {
+		t.Fatal("magnifier should reappear during modeResize")
+	}
+}
+
+func TestCaptureSessionEnsureDimmedBitmapAndReducedRender(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	const w, hPx = 800, 600
+	frame := image.NewRGBA(image.Rect(0, 0, w, hPx))
+	for i := 0; i < len(frame.Pix); i += 4 {
+		frame.Pix[i] = 200
+		frame.Pix[i+1] = 210
+		frame.Pix[i+2] = 220
+		frame.Pix[i+3] = 255
+	}
+	magBuf := image.NewRGBA(image.Rect(0, 0, 120, 120))
+	sess := &captureSession{
+		plugin:        p,
+		frame:         frame,
+		monitor:       platform.Monitor{Bounds: core.RectI{W: w, H: hPx}},
+		contentW:      w,
+		contentH:      hPx,
+		hoveredWindow: core.RectI{X: 100, Y: 100, W: 220, H: 160},
+		cursor:        core.Point{X: 210, Y: 180},
+		tool:          annotate.ToolRect,
+		color:         core.DefaultStrokeColor,
+		thickness:     4,
+		shotBitmap:    ui.NewBitmap(frame),
+		magnifier:     ui.NewBitmap(magBuf),
+		magnifierBuf:  magBuf,
+		magnifierPX:   math.MinInt,
+		magnifierPY:   math.MinInt,
+	}
+	sess.magnifier.Pixelated()
+
+	// Parallel threshold path: verify caching & dimensions.
+	dim1 := sess.ensureDimmedBitmap()
+	dim2 := sess.ensureDimmedBitmap()
+	if dim1 == nil || dim1 != dim2 {
+		t.Fatalf("expected cached non-nil dimmedBitmap, got %v / %v", dim1, dim2)
+	}
+	if dw, dh := dim1.Size(); dw != w || dh != hPx {
+		t.Fatalf("dimmedBitmap size = (%d,%d), want (%d,%d)", dw, dh, w, hPx)
+	}
+
+	// Render idle hover mode (reticle + cutout + magnifier).
+	tt := ui.NewTester(sess.view, w, hPx)
+	tt.SetVibrancy(false)
+	tt.SetDark(true)
+	tt.Frame()
+	hoverImg := tt.Image()
+	if hoverImg == nil || hoverImg.Bounds().Dx() != w {
+		t.Fatalf("invalid hover render image: %v", hoverImg)
+	}
+	insideHover := hoverImg.RGBAAt(150, 140)
+	outsideHover := hoverImg.RGBAAt(20, 20)
+	if insideHover.R <= 160 || outsideHover.R >= 120 {
+		t.Fatalf("hover cutout contrast failed: inside=%+v outside=%+v", insideHover, outsideHover)
+	}
+
+	// Select region -> magnifier hides, bright cutout & toolbar render cleanly.
+	sess.selection = core.RectI{X: 140, Y: 110, W: 440, H: 260}
+	sess.mode = modeNone
+	if sess.magnifierVisible() {
+		t.Fatal("expected magnifier hidden once selection is complete")
+	}
+	tt.SetDark(false)
+	tt.Frame()
+	selImg := tt.Image()
+	insideSel := selImg.RGBAAt(260, 200)
+	outsideSel := selImg.RGBAAt(20, 20)
+	if insideSel.R <= 160 || outsideSel.R >= 120 {
+		t.Fatalf("selection cutout contrast failed: inside=%+v outside=%+v", insideSel, outsideSel)
+	}
+	if !tt.HasText(i18n.S("完成", "Done")) {
+		t.Fatalf("expected capture toolbar Done button rendered")
+	}
+
+	// Also exercise >=1M pixel parallel blend path on ensureDimmedBitmap.
+	bigFrame := image.NewRGBA(image.Rect(0, 0, 1280, 900))
+	for i := 0; i < len(bigFrame.Pix); i += 4 {
+		bigFrame.Pix[i], bigFrame.Pix[i+1], bigFrame.Pix[i+2], bigFrame.Pix[i+3] = 200, 210, 220, 255
+	}
+	bigSess := &captureSession{frame: bigFrame}
+	if bigDim := bigSess.ensureDimmedBitmap(); bigDim == nil {
+		t.Fatal("expected large parallel ensureDimmedBitmap to succeed")
 	}
 }

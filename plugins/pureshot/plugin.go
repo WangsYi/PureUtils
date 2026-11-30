@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -530,39 +531,49 @@ type shotMatcher struct {
 func (m shotMatcher) ID() string    { return "pureshot.matcher" }
 func (m shotMatcher) Title() string { return i18n.S("PureShot 贴图匹配", "PureShot Pin Match") }
 
+func isPinImagePath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".bmp", ".gif", ".webp", ".tif", ".tiff", ".ico":
+		return true
+	}
+	return false
+}
+
 func (m shotMatcher) Match(ctx purekit.MatchContext) []purekit.MatchResult {
 	var results []purekit.MatchResult
 
 	for _, f := range ctx.SelectedFiles {
 		raw := strings.TrimSpace(strings.Trim(f, `"`))
-		if raw == "" {
+		if raw == "" || !isPinImagePath(raw) {
 			continue
 		}
 		if st, err := os.Stat(raw); err == nil && !st.IsDir() {
-			if res, ok := resolvePinFromContent(&core.ClipboardContent{Files: []string{raw}}); ok && res.img != nil {
-				img := res.img
-				results = append(results, purekit.MatchResult{
-					FeatureID: "pureshot.pin_file",
-					PluginID:  PluginID,
-					Title:     i18n.S("用 PureShot 贴图显示", "Pin with PureShot"),
-					Subtitle:  raw,
-					Score:     74,
-					Badge:     "PureShot",
-					Icon:      pureui.IconPin,
-					Input:     purekit.ActionInput{Files: []string{raw}, Source: "matcher"},
-					Execute: func(_ context.Context) error {
+			path := raw
+			results = append(results, purekit.MatchResult{
+				FeatureID: "pureshot.pin_file",
+				PluginID:  PluginID,
+				Title:     i18n.S("用 PureShot 贴图显示", "Pin with PureShot"),
+				Subtitle:  path,
+				Score:     74,
+				Badge:     "PureShot",
+				Icon:      pureui.IconPin,
+				Input:     purekit.ActionInput{Files: []string{path}, Source: "matcher"},
+				Execute: func(_ context.Context) error {
+					if img, err := decodeImageFile(path); err == nil && img != nil {
 						m.plugin.ShowPinImage(img)
-						return nil
-					},
-				})
-				break
-			}
+					}
+					return nil
+				},
+			})
+			break
 		}
 	}
 
 	if ctx.Clipboard != nil && !ctx.Clipboard.IsEmpty() && matchesPinKeywords(ctx.Query) {
-		if res, ok := resolvePinFromContent(ctx.Clipboard); ok {
-			sub := core.PreviewOf(ctx.Clipboard)
+		clip := ctx.Clipboard
+		if len(clip.ImagePNG) > 0 || len(clip.Files) > 0 ||
+			strings.TrimSpace(clip.Text) != "" || clip.HTML != "" || clip.RTF != "" {
+			sub := core.PreviewOf(clip)
 			results = append(results, purekit.MatchResult{
 				FeatureID: "pureshot.pin",
 				PluginID:  PluginID,
@@ -571,12 +582,14 @@ func (m shotMatcher) Match(ctx purekit.MatchContext) []purekit.MatchResult {
 				Score:     78,
 				Badge:     "PureShot",
 				Icon:      pureui.IconPin,
-				Input:     purekit.ActionInput{Clipboard: ctx.Clipboard, Source: "matcher"},
+				Input:     purekit.ActionInput{Clipboard: clip, Source: "matcher"},
 				Execute: func(_ context.Context) error {
-					if res.img != nil {
-						m.plugin.ShowPinImage(res.img)
-					} else {
-						m.plugin.ShowPinText(res.text)
+					if res, ok := resolvePinFromContent(clip); ok {
+						if res.img != nil {
+							m.plugin.ShowPinImage(res.img)
+						} else {
+							m.plugin.ShowPinText(res.text)
+						}
 					}
 					return nil
 				},

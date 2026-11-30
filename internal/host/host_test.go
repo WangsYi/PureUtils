@@ -883,3 +883,93 @@ func TestSettingsHotToggleModules(t *testing.T) {
 		t.Fatal("active modules must not become empty")
 	}
 }
+
+type routeSpyPlugin struct {
+	id           string
+	featureID    string
+	cmd          core.Command
+	matchCount   int
+	executedPath string
+}
+
+func (p *routeSpyPlugin) ID() string    { return p.id }
+func (p *routeSpyPlugin) Title() string { return p.id }
+func (p *routeSpyPlugin) Info() purekit.PluginInfo {
+	return purekit.PluginInfo{ID: p.id, Name: p.id, ModuleID: core.ModuleCapture}
+}
+func (p *routeSpyPlugin) Init(purekit.Host) error           { return nil }
+func (p *routeSpyPlugin) Start() error                      { return nil }
+func (p *routeSpyPlugin) Stop() error                       { return nil }
+func (p *routeSpyPlugin) SettingsTab() *purekit.SettingsTab { return nil }
+func (p *routeSpyPlugin) Hotkeys() []purekit.HotkeySpec     { return nil }
+func (p *routeSpyPlugin) TrayItems() []purekit.TrayItemSpec { return nil }
+func (p *routeSpyPlugin) CLICommands() []purekit.CLICommandSpec {
+	if p.cmd == "" {
+		return nil
+	}
+	return []purekit.CLICommandSpec{{
+		Command: p.cmd,
+		Execute: func(paths []string) {
+			if len(paths) > 0 {
+				p.executedPath = paths[0]
+			}
+		},
+	}}
+}
+func (p *routeSpyPlugin) HasOpenWindows() bool       { return false }
+func (p *routeSpyPlugin) ShouldStayInTray() bool     { return true }
+func (p *routeSpyPlugin) IsBusyForGlobalHooks() bool { return false }
+func (p *routeSpyPlugin) Features() []purekit.Feature {
+	return nil
+}
+func (p *routeSpyPlugin) Matchers() []purekit.Matcher { return []purekit.Matcher{p} }
+func (p *routeSpyPlugin) Match(ctx purekit.MatchContext) []purekit.MatchResult {
+	p.matchCount++
+	if p.featureID == "" || len(ctx.SelectedFiles) == 0 {
+		return nil
+	}
+	ext := strings.ToLower(filepath.Ext(ctx.SelectedFiles[0]))
+	if (p.id == "purezip" && ext == ".zip") || (p.id == "purevideo" && ext == ".mp4") {
+		return []purekit.MatchResult{{FeatureID: p.featureID, PluginID: p.id}}
+	}
+	return nil
+}
+
+func TestRouteLaunchSkipsUnrelatedPluginMatchers(t *testing.T) {
+	paths := testHostPaths(t)
+	shotSpy := &routeSpyPlugin{id: "pureshot"}
+	imgSpy := &routeSpyPlugin{id: "pureimage", cmd: core.CmdOpenViewer}
+	zipSpy := &routeSpyPlugin{id: "purezip", featureID: "purezip.open", cmd: core.CmdOpenZip}
+	vidSpy := &routeSpyPlugin{id: "purevideo", featureID: "purevideo.open", cmd: core.CmdOpenVideo}
+
+	app, err := NewApp(Options{
+		Paths:    paths,
+		Config:   config.Load(paths.Settings),
+		Headless: true,
+		Plugins:  []purekit.Plugin{shotSpy, imgSpy, zipSpy, vidSpy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown()
+
+	imgPath := filepath.Join(t.TempDir(), "sample.png")
+	if !app.routeLaunch(core.LaunchRequest{HasCommand: true, Command: core.CmdOpenViewer, Paths: []string{imgPath}}) {
+		t.Fatal("expected routeLaunch to handle CmdOpenViewer")
+	}
+	if imgSpy.executedPath != imgPath {
+		t.Fatalf("expected pureimage executed %q, got %q", imgPath, imgSpy.executedPath)
+	}
+	if shotSpy.matchCount != 0 {
+		t.Fatalf("expected pureshot matcher skipped when opening image, got %d calls", shotSpy.matchCount)
+	}
+	if zipSpy.matchCount != 1 || vidSpy.matchCount != 1 {
+		t.Fatalf("expected only purezip and purevideo matchers checked once each, got zip=%d vid=%d", zipSpy.matchCount, vidSpy.matchCount)
+	}
+
+	zipPath := filepath.Join(t.TempDir(), "archive.zip")
+	_ = app.routeLaunch(core.LaunchRequest{HasCommand: true, Command: core.CmdOpenViewer, Paths: []string{zipPath}})
+	if zipSpy.executedPath != zipPath || shotSpy.matchCount != 0 {
+		t.Fatalf("expected archive routed to purezip without touching pureshot, zipExecuted=%q shotMatch=%d", zipSpy.executedPath, shotSpy.matchCount)
+	}
+}

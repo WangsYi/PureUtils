@@ -95,6 +95,12 @@ func (p *Plugin) Init(host purekit.Host) error {
 		OnAllClosed: func() {
 			host.NotifyWindowClosed()
 		},
+		KeepWindowOnClose: func() bool {
+			return !host.Headless() && (p.ShouldStayInTray() ||
+				host.ModuleEnabled(core.ModuleCapture) ||
+				host.ModuleEnabled(core.ModuleHistory) ||
+				host.ModuleEnabled(core.ModuleMonitor))
+		},
 		ShouldIgnoreSpace: func() bool {
 			return host.IsGlobalHookSuppressed()
 		},

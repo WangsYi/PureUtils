@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"pureutils/pkg/purekit/core"
@@ -169,6 +170,35 @@ func bgraToRGBABytes(src, dst []byte) {
 		n = len(dst)
 	}
 	n -= n % 4
+	if n <= 0 {
+		return
+	}
+	const parallelThreshold = 1 << 20 // 256K pixels = 1 MB
+	workers := min(runtime.GOMAXPROCS(0), 4)
+	if n < parallelThreshold || workers <= 1 {
+		bgraToRGBAChunk(src[:n], dst[:n])
+		return
+	}
+	totalPixels := n / 4
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		startPx := (w * totalPixels) / workers
+		endPx := ((w + 1) * totalPixels) / workers
+		s, e := startPx*4, endPx*4
+		if s >= e {
+			continue
+		}
+		wg.Add(1)
+		go func(sSlice, dSlice []byte) {
+			defer wg.Done()
+			bgraToRGBAChunk(sSlice, dSlice)
+		}(src[s:e], dst[s:e])
+	}
+	wg.Wait()
+}
+
+func bgraToRGBAChunk(src, dst []byte) {
+	n := len(src)
 	_ = src[:n]
 	_ = dst[:n]
 	for i := 0; i < n; i += 4 {

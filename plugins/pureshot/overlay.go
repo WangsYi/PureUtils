@@ -6,11 +6,13 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	xdraw "golang.org/x/image/draw"
 
 	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/config"
@@ -62,6 +64,7 @@ type captureSession struct {
 	display  mygo.Display
 
 	shotBitmap     *ui.Bitmap
+	dimmedBitmap   *ui.Bitmap
 	magnifier      *ui.Bitmap
 	magnifierBuf   *image.RGBA
 	magnifierPX    int
@@ -145,7 +148,18 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 		}
 	}
 	display := a.displayForMonitor(activeMon)
+	captureStart := time.Now()
+	var (
+		windows []core.RectI
+		winWG   sync.WaitGroup
+	)
+	winWG.Add(1)
+	go func() {
+		defer winWG.Done()
+		windows = platform.VisibleWindowRects(virtualBounds)
+	}()
 	frame, err := a.capture.CaptureRect(virtualBounds, false)
+	winWG.Wait()
 	if err != nil {
 		if a.log() != nil {
 			a.log().Errorf("区域截图：冻结屏幕失败: %v", err)
@@ -153,7 +167,6 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 		a.notify(i18n.S("截图失败", "Capture Failed"), err.Error())
 		return
 	}
-	windows := platform.VisibleWindowRects(virtualBounds)
 	scale := activeMon.Scale
 	if scale <= 0 {
 		scale = 1
@@ -208,6 +221,11 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 	s.win = win
 	win.OnClose(func(_ *mygo.CloseEvent) {
 		s.closed = true
+		s.frame = nil
+		s.shotBitmap = nil
+		s.dimmedBitmap = nil
+		s.magnifier = nil
+		s.magnifierBuf = nil
 		if a.overlay == s {
 			a.overlay = nil
 			a.overlayActive.Store(false)
@@ -224,12 +242,17 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 	}
 	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
 	win.Show()
-	// Re-apply physical virtual bounds after Show() in case WM_DPICHANGED
-	// resized the window across mixed-DPI monitors.
-	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
+	// Re-apply physical virtual bounds after Show() only if WM_DPICHANGED altered them.
+	if got, ok := platform.WindowRectPhysical(platform.HWND(win.NativeHandle())); !ok || got != virtualBounds {
+		platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
+	}
 	win.Focus()
 	win.SetAlwaysOnTop(true)
 	win.SetIgnoreMouseEvents(false)
+	if a.log() != nil {
+		a.log().Infof("pureshot overlay ready in %v (bounds=%dx%d, windows=%d)",
+			time.Since(captureStart).Round(time.Millisecond), virtualBounds.W, virtualBounds.H, len(windows))
+	}
 }
 
 func unionMonitorBounds(monitors []platform.Monitor) core.RectI {
@@ -384,12 +407,14 @@ func (s *captureSession) guidePill(c *ui.Context, pal pureui.Palette) {
 		guideText = i18n.S("拖拽或单击选中要滚动长截图的区域", "Drag or click a region to start scrolling capture")
 	}
 	ui.Row(c).Absolute().Top(mon.Y + 16).Left(mon.X).Width(mon.W).Justify(ui.Center).PassThrough().Children(func() {
-		ui.Row(c).Padding(7, 14).Gap(8).Radius(999).AlignItems(ui.Center).
+		pillRow := ui.Row(c).Padding(7, 14).Gap(8).Radius(999).AlignItems(ui.Center).
 			Material(pureui.HudGlass(pal.HudTint)).
 			Border(1, pal.HudBorder).
-			InsetShadow(0, 1, 0, 0, pal.HudHighlight).
-			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.42)).
-			Children(func() {
+			InsetShadow(0, 1, 0, 0, pal.HudHighlight)
+		if !pureui.UseReducedEffects() {
+			pillRow.Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.42))
+		}
+		pillRow.Children(func() {
 				ui.Box(c).Size(20, 20).Radius(10).Gradient(pal.Accent, pal.AccentEnd, 135).Center().Children(func() {
 					ui.Icon(c, icon).Size(11, 11).TextColor(pal.AccentText)
 				})
@@ -591,24 +616,117 @@ func drawCornerBrackets(p *ui.Painter, sel ui.Rect, arm, width float32, col ui.C
 	p.Line(sel.X+sel.W, sel.Y+sel.H-arm, sel.X+sel.W, sel.Y+sel.H, width, col)
 }
 
+func (s *captureSession) ensureDimmedBitmap() *ui.Bitmap {
+	if s.dimmedBitmap != nil {
+		return s.dimmedBitmap
+	}
+	if s.frame == nil {
+		return nil
+	}
+	b := s.frame.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	srcPix := s.frame.Pix
+	dstPix := dst.Pix
+	dstStride := dst.Stride
+	const (
+		invA = uint32(112)
+		addR = uint32(1008) // 7 * 144
+		addG = uint32(1296) // 9 * 144
+		addB = uint32(2016) // 14 * 144
+	)
+	fillRows := func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			si := s.frame.PixOffset(b.Min.X, b.Min.Y+y)
+			di := y * dstStride
+			for x := 0; x < w; x++ {
+				dstPix[di+0] = byte((uint32(srcPix[si+0])*invA + addR + 128) >> 8)
+				dstPix[di+1] = byte((uint32(srcPix[si+1])*invA + addG + 128) >> 8)
+				dstPix[di+2] = byte((uint32(srcPix[si+2])*invA + addB + 128) >> 8)
+				dstPix[di+3] = 255
+				si += 4
+				di += 4
+			}
+		}
+	}
+	if w*h >= 1<<20 {
+		workers := min(runtime.GOMAXPROCS(0), 4)
+		if workers > 1 && h >= workers {
+			var wg sync.WaitGroup
+			for i := 0; i < workers; i++ {
+				y0 := i * h / workers
+				y1 := (i + 1) * h / workers
+				wg.Add(1)
+				go func(start, end int) {
+					defer wg.Done()
+					fillRows(start, end)
+				}(y0, y1)
+			}
+			wg.Wait()
+			s.dimmedBitmap = ui.NewBitmap(dst)
+			return s.dimmedBitmap
+		}
+	}
+	fillRows(0, h)
+	s.dimmedBitmap = ui.NewBitmap(dst)
+	return s.dimmedBitmap
+}
+
+func (s *captureSession) drawBrightCutout(p *ui.Painter, phys core.RectI, dst ui.Rect) {
+	if s.shotBitmap == nil || phys.W <= 0 || phys.H <= 0 {
+		return
+	}
+	bw, bh := s.shotBitmap.Size()
+	if bw <= 0 || bh <= 0 || s.monitor.Bounds.W <= 0 || s.monitor.Bounds.H <= 0 {
+		return
+	}
+	kx := float32(bw) / float32(s.monitor.Bounds.W)
+	ky := float32(bh) / float32(s.monitor.Bounds.H)
+	src := ui.Rect{
+		X: float32(phys.X-s.monitor.Bounds.X) * kx,
+		Y: float32(phys.Y-s.monitor.Bounds.Y) * ky,
+		W: float32(phys.W) * kx,
+		H: float32(phys.H) * ky,
+	}
+	p.ImageRegion(s.shotBitmap, src, dst, ui.ImageOptions{})
+}
+
 func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
-	p.Image(s.shotBitmap, r, ui.FillBox)
+	reduced := !p.Accelerated() || pureui.UseReducedEffects()
 	dim := ui.RGBA(7, 9, 14, 0.56)
+	usedStaticDim := false
+	if reduced {
+		if dimBmp := s.ensureDimmedBitmap(); dimBmp != nil {
+			p.Image(dimBmp, r, ui.FillBox)
+			usedStaticDim = true
+		} else {
+			p.Image(s.shotBitmap, r, ui.FillBox)
+		}
+	} else {
+		p.Image(s.shotBitmap, r, ui.FillBox)
+	}
 
 	live := s.displaySelection()
 	if live.W >= 2 && live.H >= 2 {
 		sel := s.rectToDIP(live)
-		if sel.Y > r.Y {
-			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: sel.Y - r.Y}, dim, 0)
-		}
-		if sel.Y+sel.H < r.Y+r.H {
-			p.Fill(ui.Rect{X: r.X, Y: sel.Y + sel.H, W: r.W, H: r.Y + r.H - (sel.Y + sel.H)}, dim, 0)
-		}
-		if sel.X > r.X {
-			p.Fill(ui.Rect{X: r.X, Y: sel.Y, W: sel.X - r.X, H: sel.H}, dim, 0)
-		}
-		if sel.X+sel.W < r.X+r.W {
-			p.Fill(ui.Rect{X: sel.X + sel.W, Y: sel.Y, W: r.X + r.W - (sel.X + sel.W), H: sel.H}, dim, 0)
+		if usedStaticDim {
+			s.drawBrightCutout(p, live, sel)
+		} else {
+			if sel.Y > r.Y {
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: sel.Y - r.Y}, dim, 0)
+			}
+			if sel.Y+sel.H < r.Y+r.H {
+				p.Fill(ui.Rect{X: r.X, Y: sel.Y + sel.H, W: r.W, H: r.Y + r.H - (sel.Y + sel.H)}, dim, 0)
+			}
+			if sel.X > r.X {
+				p.Fill(ui.Rect{X: r.X, Y: sel.Y, W: sel.X - r.X, H: sel.H}, dim, 0)
+			}
+			if sel.X+sel.W < r.X+r.W {
+				p.Fill(ui.Rect{X: sel.X + sel.W, Y: sel.Y, W: r.X + r.W - (sel.X + sel.W), H: sel.H}, dim, 0)
+			}
 		}
 
 		if s.hasSelection() {
@@ -622,7 +740,7 @@ func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
 			}
 		}
 
-		if (s.mode == modeSelect || s.mode == modeResize || s.mode == modeMove) && sel.W >= 60 && sel.H >= 60 {
+		if !reduced && (s.mode == modeSelect || s.mode == modeResize || s.mode == modeMove) && sel.W >= 60 && sel.H >= 60 {
 			gridCol := ui.RGBA(255, 255, 255, 0.20)
 			p.Line(sel.X+sel.W/3, sel.Y, sel.X+sel.W/3, sel.Y+sel.H, 1, gridCol)
 			p.Line(sel.X+2*sel.W/3, sel.Y, sel.X+2*sel.W/3, sel.Y+sel.H, 1, gridCol)
@@ -659,7 +777,7 @@ func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
 					strokeW = 2
 				}
 				dot := ui.Rect{X: item.x - hd/2, Y: item.y - hd/2, W: hd, H: hd}
-				if p.Accelerated() {
+				if p.Accelerated() && !pureui.UseReducedEffects() {
 					p.Shadow(dot, hd/2, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.45))
 				}
 				p.Fill(dot, fillCol, hd/2)
@@ -672,17 +790,21 @@ func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
 	} else {
 		if s.hoveredWindow.W >= 8 && s.hoveredWindow.H >= 8 {
 			hw := s.rectToDIP(s.hoveredWindow)
-			if hw.Y > r.Y {
-				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: hw.Y - r.Y}, dim, 0)
-			}
-			if hw.Y+hw.H < r.Y+r.H {
-				p.Fill(ui.Rect{X: r.X, Y: hw.Y + hw.H, W: r.W, H: r.Y + r.H - (hw.Y + hw.H)}, dim, 0)
-			}
-			if hw.X > r.X {
-				p.Fill(ui.Rect{X: r.X, Y: hw.Y, W: hw.X - r.X, H: hw.H}, dim, 0)
-			}
-			if hw.X+hw.W < r.X+r.W {
-				p.Fill(ui.Rect{X: hw.X + hw.W, Y: hw.Y, W: r.X + r.W - (hw.X + hw.W), H: hw.H}, dim, 0)
+			if usedStaticDim {
+				s.drawBrightCutout(p, s.hoveredWindow, hw)
+			} else {
+				if hw.Y > r.Y {
+					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: hw.Y - r.Y}, dim, 0)
+				}
+				if hw.Y+hw.H < r.Y+r.H {
+					p.Fill(ui.Rect{X: r.X, Y: hw.Y + hw.H, W: r.W, H: r.Y + r.H - (hw.Y + hw.H)}, dim, 0)
+				}
+				if hw.X > r.X {
+					p.Fill(ui.Rect{X: r.X, Y: hw.Y, W: hw.X - r.X, H: hw.H}, dim, 0)
+				}
+				if hw.X+hw.W < r.X+r.W {
+					p.Fill(ui.Rect{X: hw.X + hw.W, Y: hw.Y, W: r.X + r.W - (hw.X + hw.W), H: hw.H}, dim, 0)
+				}
 			}
 			p.Stroke(hw, ui.RGBA(59, 130, 246, 0.35), 0, 4)
 			p.Stroke(hw, ui.Hex("#60A5FA"), 0, 2)
@@ -690,24 +812,52 @@ func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
 				drawCornerBrackets(p, hw, minf(12, minf(hw.W, hw.H)/4), 2, ui.RGBA(255, 255, 255, 0.90))
 			}
 			s.drawRuler(p, hw, s.hoveredWindow)
-		} else {
+		} else if !usedStaticDim {
 			p.Fill(r, dim, 0)
 		}
 		cx, cy := s.toDIP(s.cursor.X, s.cursor.Y)
-		p.Fill(ui.Rect{X: cx + 1, Y: r.Y, W: 1, H: r.H}, ui.RGBA(0, 0, 0, 0.35), 0)
-		p.Fill(ui.Rect{X: r.X, Y: cy + 1, W: r.W, H: 1}, ui.RGBA(0, 0, 0, 0.35), 0)
-		p.Fill(ui.Rect{X: cx, Y: r.Y, W: 1, H: r.H}, ui.RGBA(255, 255, 255, 0.38), 0)
-		p.Fill(ui.Rect{X: r.X, Y: cy, W: r.W, H: 1}, ui.RGBA(255, 255, 255, 0.38), 0)
+		if reduced {
+			const armLen = float32(24)
+			const gap = float32(2.5)
+			l0, l1 := maxf(r.X, cx-armLen), minf(r.X+r.W, cx-gap)
+			r0, r1 := maxf(r.X, cx+gap), minf(r.X+r.W, cx+armLen)
+			t0, t1 := maxf(r.Y, cy-armLen), minf(r.Y+r.H, cy-gap)
+			b0, b1 := maxf(r.Y, cy+gap), minf(r.Y+r.H, cy+armLen)
+			shadowCol := ui.RGBA(0, 0, 0, 0.35)
+			lineCol := ui.RGBA(255, 255, 255, 0.52)
+			if l1 > l0 {
+				p.Fill(ui.Rect{X: l0, Y: cy + 1, W: l1 - l0, H: 1}, shadowCol, 0)
+				p.Fill(ui.Rect{X: l0, Y: cy, W: l1 - l0, H: 1}, lineCol, 0)
+			}
+			if r1 > r0 {
+				p.Fill(ui.Rect{X: r0, Y: cy + 1, W: r1 - r0, H: 1}, shadowCol, 0)
+				p.Fill(ui.Rect{X: r0, Y: cy, W: r1 - r0, H: 1}, lineCol, 0)
+			}
+			if t1 > t0 {
+				p.Fill(ui.Rect{X: cx + 1, Y: t0, W: 1, H: t1 - t0}, shadowCol, 0)
+				p.Fill(ui.Rect{X: cx, Y: t0, W: 1, H: t1 - t0}, lineCol, 0)
+			}
+			if b1 > b0 {
+				p.Fill(ui.Rect{X: cx + 1, Y: b0, W: 1, H: b1 - b0}, shadowCol, 0)
+				p.Fill(ui.Rect{X: cx, Y: b0, W: 1, H: b1 - b0}, lineCol, 0)
+			}
+		} else {
+			p.Fill(ui.Rect{X: cx + 1, Y: r.Y, W: 1, H: r.H}, ui.RGBA(0, 0, 0, 0.35), 0)
+			p.Fill(ui.Rect{X: r.X, Y: cy + 1, W: r.W, H: 1}, ui.RGBA(0, 0, 0, 0.35), 0)
+			p.Fill(ui.Rect{X: cx, Y: r.Y, W: 1, H: r.H}, ui.RGBA(255, 255, 255, 0.38), 0)
+			p.Fill(ui.Rect{X: r.X, Y: cy, W: r.W, H: 1}, ui.RGBA(255, 255, 255, 0.38), 0)
+		}
 	}
 
 	if s.magnifierVisible() {
+		s.updateMagnifier(s.cursor)
 		s.drawMagnifier(p)
 	}
 	if s.status != "" {
 		mon := s.monitorDIPRect(s.monitorBoundsAt(s.cursor))
 		w, h := p.MeasureText(0, ui.Span{Text: s.status, Size: 12})
 		pill := ui.Rect{X: mon.X + 16, Y: mon.Y + 16, W: w + 34, H: h + 14}
-		if p.Accelerated() {
+		if p.Accelerated() && !pureui.UseReducedEffects() {
 			p.Shadow(pill, 9, 0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.42))
 		}
 		p.Fill(pill, ui.RGBA(14, 17, 24, 0.92), 9)
@@ -731,7 +881,7 @@ func (s *captureSession) drawRuler(p *ui.Painter, sel ui.Rect, phys core.RectI) 
 	x = clampf(x, mon.X+6, maxf(mon.X+6, mon.X+mon.W-pw-6))
 	y = clampf(y, mon.Y+6, maxf(mon.Y+6, mon.Y+mon.H-ph-6))
 	pill := ui.Rect{X: x, Y: y, W: pw, H: ph}
-	if p.Accelerated() {
+	if p.Accelerated() && !pureui.UseReducedEffects() {
 		p.Shadow(pill, 8, 0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.40))
 	}
 	p.Fill(pill, ui.RGBA(14, 17, 24, 0.90), 8)
@@ -762,7 +912,7 @@ func (s *captureSession) drawMagnifier(p *ui.Painter) {
 	y = clampf(y, mon.Y+8, maxf(mon.Y+8, mon.Y+mon.H-panelH-8))
 
 	card := ui.Rect{X: x, Y: y, W: panelW, H: panelH}
-	if p.Accelerated() {
+	if p.Accelerated() && !pureui.UseReducedEffects() {
 		p.Shadow(card, 12, 0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.50))
 	}
 	p.Fill(card, ui.RGBA(14, 17, 24, 0.92), 12)
@@ -1064,7 +1214,6 @@ func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 		p := s.toPhysical(ev.X, ev.Y)
 		s.cursor = p
 		magVis := s.magnifierVisible()
-		s.updateMagnifier(p)
 		switch s.mode {
 		case modeSelect:
 			if !s.isClickMove(p) {
@@ -1434,7 +1583,7 @@ func (s *captureSession) finalizeDraft(p core.Point) {
 
 func (s *captureSession) magnifierVisible() bool {
 	return s.plugin != nil && s.plugin.Config().Capture.ShowMagnifier && !s.textEditing &&
-		(s.mode == modeNone || s.mode == modeSelect || s.mode == modeResize)
+		((s.mode == modeNone && !s.hasSelection()) || s.mode == modeSelect || s.mode == modeResize)
 }
 
 func (s *captureSession) updateMagnifier(p core.Point) {
@@ -1446,22 +1595,57 @@ func (s *captureSession) updateMagnifier(p core.Point) {
 		return
 	}
 	s.magnifierPX, s.magnifierPY = cx, cy
+	b := s.frame.Bounds()
 	s.magnifierColor = color.RGBA{}
-	if cx >= s.frame.Bounds().Min.X && cx < s.frame.Bounds().Max.X &&
-		cy >= s.frame.Bounds().Min.Y && cy < s.frame.Bounds().Max.Y {
-		s.magnifierColor = s.frame.RGBAAt(cx, cy)
+	if cx >= b.Min.X && cx < b.Max.X && cy >= b.Min.Y && cy < b.Max.Y {
+		si := s.frame.PixOffset(cx, cy)
+		pix := s.frame.Pix
+		s.magnifierColor = color.RGBA{R: pix[si], G: pix[si+1], B: pix[si+2], A: pix[si+3]}
 	}
-	src := image.Rect(cx-15, cy-15, cx+16, cy+16).Intersect(s.frame.Bounds())
-	if src.Empty() {
+	if cx-15 >= b.Max.X || cx+15 < b.Min.X || cy-15 >= b.Max.Y || cy+15 < b.Min.Y {
 		return
 	}
 	if s.magnifierBuf == nil {
 		s.magnifierBuf = image.NewRGBA(image.Rect(0, 0, 120, 120))
 	}
-	if src.Dx() < 31 || src.Dy() < 31 {
-		clear(s.magnifierBuf.Pix)
+	const magDim = 120
+	var sxLUT [magDim]int
+	for dx := 0; dx < magDim; dx++ {
+		sxLUT[dx] = cx - 15 + (dx*31)/magDim
 	}
-	xdraw.NearestNeighbor.Scale(s.magnifierBuf, s.magnifierBuf.Bounds(), s.frame, src, xdraw.Src, nil)
+	srcPix := s.frame.Pix
+	dstPix := s.magnifierBuf.Pix
+	dstStride := s.magnifierBuf.Stride
+	prevSY := b.Min.Y - 1000
+	for dy := 0; dy < magDim; dy++ {
+		sy := cy - 15 + (dy*31)/magDim
+		dstOff := dy * dstStride
+		if dy > 0 && sy == prevSY {
+			copy(dstPix[dstOff:dstOff+magDim*4], dstPix[(dy-1)*dstStride:(dy-1)*dstStride+magDim*4])
+			continue
+		}
+		prevSY = sy
+		if sy < b.Min.Y || sy >= b.Max.Y {
+			clear(dstPix[dstOff : dstOff+magDim*4])
+			continue
+		}
+		for dx := 0; dx < magDim; dx++ {
+			sx := sxLUT[dx]
+			di := dstOff + dx*4
+			if sx < b.Min.X || sx >= b.Max.X {
+				dstPix[di] = 0
+				dstPix[di+1] = 0
+				dstPix[di+2] = 0
+				dstPix[di+3] = 0
+				continue
+			}
+			si := s.frame.PixOffset(sx, sy)
+			dstPix[di] = srcPix[si]
+			dstPix[di+1] = srcPix[si+1]
+			dstPix[di+2] = srcPix[si+2]
+			dstPix[di+3] = srcPix[si+3]
+		}
+	}
 	s.magnifier.Update(s.magnifierBuf)
 }
 
@@ -1518,8 +1702,10 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 		Padding(8, 10).Gap(7).Radius(16).
 		Material(pureui.HudGlass(pal.HudTint)).
 		Border(1, pal.HudBorder).
-		InsetShadow(0, 1, 0, 0, pal.HudHighlight).
-		Shadow(0, 14, 36, 0, ui.RGBA(0, 0, 0, 0.55))
+		InsetShadow(0, 1, 0, 0, pal.HudHighlight)
+	if !pureui.UseReducedEffects() {
+		dock.Shadow(0, 14, 36, 0, ui.RGBA(0, 0, 0, 0.55))
+	}
 
 	dock.Children(func() {
 		// Primary dock row: 9 tools rail | Undo/Redo/Reset rail | Actions
@@ -1561,8 +1747,10 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 				defLabel := captureActionLabel(s.plugin.Config().Capture.DefaultAction)
 				doneBtn := ui.ButtonBase(c).Height(28).Padding(0, 11).Radius(8).Gap(4).AlignItems(ui.Center).
 					Label(i18n.S("完成", "Done")).Tooltip(i18n.F("完成截图 · %s (双击 / Enter)", "Finish capture · %s (Double-click / Enter)", defLabel)).
-					InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).
-					Shadow(0, 3, 10, 0, ui.RGBA(59, 130, 246, 0.42))
+					InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25))
+				if !pureui.UseReducedEffects() {
+					doneBtn.Shadow(0, 3, 10, 0, ui.RGBA(59, 130, 246, 0.42))
+				}
 				if doneBtn.Pressed() {
 					doneBtn.Background(pal.AccentPressed)
 				} else if doneBtn.Hovered() {
@@ -1589,7 +1777,10 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 					swatch := ui.ButtonBase(c).Size(18, 18).Radius(9).Label(i18n.F("颜色 %d", "Color %d", i+1)).
 						Background(colUI)
 					if s.color == col {
-						swatch.Border(2, ui.RGB(255, 255, 255)).Shadow(0, 0, 8, 0, colUI.Alpha(0.75))
+						swatch.Border(2, ui.RGB(255, 255, 255))
+						if !pureui.UseReducedEffects() {
+							swatch.Shadow(0, 0, 8, 0, colUI.Alpha(0.75))
+						}
 					} else {
 						swatch.Border(1, ui.RGBA(255, 255, 255, 0.34))
 					}
@@ -1757,11 +1948,14 @@ func (s *captureSession) textEditor(c *ui.Context, pal pureui.Palette) {
 	y = clampf(y+14, mon.Y+8, maxf(mon.Y+8, mon.Y+mon.H-h-8))
 	colUI := ui.RGBA(s.color.R(), s.color.G(), s.color.B(), 1)
 	borderCol := ui.RGBA(s.color.R(), s.color.G(), s.color.B(), 0.85)
-	ui.Column(c).Absolute().Left(x).Top(y).Width(w).Padding(11).Gap(9).Radius(12).
+	editorCard := ui.Column(c).Absolute().Left(x).Top(y).Width(w).Padding(11).Gap(9).Radius(12).
 		Material(pureui.HudGlass(ui.RGBA(16, 19, 27, 0.94))).
 		Border(1.5, borderCol).
-		InsetShadow(0, 1, 0, 0, pal.HudHighlight).
-		Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.52)).Children(func() {
+		InsetShadow(0, 1, 0, 0, pal.HudHighlight)
+	if !pureui.UseReducedEffects() {
+		editorCard.Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.52))
+	}
+	editorCard.Children(func() {
 		input := ui.TextInput(c, &s.textValue).AutoFocus().Placeholder(i18n.S("输入文字，Enter 确认", "Enter text, press Enter"))
 		if input.Submitted() {
 			s.commitText()

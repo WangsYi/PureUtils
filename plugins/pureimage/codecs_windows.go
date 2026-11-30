@@ -52,6 +52,8 @@ const (
 var (
 	codecsMu        sync.Mutex
 	codecsLoaded    bool
+	codecsTried     bool
+	codecsErr       error
 	codecsPluginDir string
 
 	picAPIVersion       *syscall.LazyProc
@@ -74,7 +76,14 @@ var (
 // SetCodecsPluginDir records the plugin directory as an additional DLL search path.
 func SetCodecsPluginDir(dir string) {
 	codecsMu.Lock()
-	codecsPluginDir = strings.TrimSpace(dir)
+	next := strings.TrimSpace(dir)
+	if codecsPluginDir != next {
+		codecsPluginDir = next
+		if !codecsLoaded {
+			codecsTried = false
+			codecsErr = nil
+		}
+	}
 	codecsMu.Unlock()
 }
 
@@ -146,6 +155,10 @@ func LoadCodecs() error {
 	if codecsLoaded {
 		return nil
 	}
+	if codecsTried {
+		return codecsErr
+	}
+	codecsTried = true
 
 	var lastErr error
 	for _, cand := range CodecsCandidates(codecsPluginDir) {
@@ -210,6 +223,7 @@ func LoadCodecs() error {
 	if lastErr == nil {
 		lastErr = errors.New("pureimage_codecs.dll not found")
 	}
+	codecsErr = lastErr
 	return lastErr
 }
 
@@ -446,6 +460,12 @@ func (m *CodecsManager) Download(ctx context.Context, source, customURL string) 
 		if err := os.Rename(tmpDLL, dst); err != nil {
 			return err
 		}
+		codecsMu.Lock()
+		if !codecsLoaded {
+			codecsTried = false
+			codecsErr = nil
+		}
+		codecsMu.Unlock()
 		return nil
 	}
 	if lastErr != nil {

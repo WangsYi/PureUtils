@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	previewDim   = 1600
+	previewDim   = 2048
 	animationDim = 1000
 )
 
@@ -52,11 +52,8 @@ func decodePreviewEx(path string, maxDim, rotate int, flipH, flipV bool) (*ui.Bi
 	if sw <= 0 || sh <= 0 {
 		return nil, nil, 0, 0, ex, false, fmt.Errorf("empty image")
 	}
-	alpha := false
-	if !IsJPEGExt(filepath.Ext(path)) {
-		alpha = ImageHasAlpha(img)
-	}
-	return ui.NewBitmap(img), img, sw, sh, ex, alpha, nil
+	rgba, alpha := prepareBitmapRGBA(img, IsJPEGExt(filepath.Ext(path)))
+	return ui.NewBitmap(rgba), img, sw, sh, ex, alpha, nil
 }
 
 // DecodeFull decodes path at full native resolution and transforms it.
@@ -79,11 +76,75 @@ func decodeFullEx(path string, rotate int, flipH, flipV bool) (*ui.Bitmap, image
 	if sw <= 0 || sh <= 0 {
 		return nil, nil, 0, 0, ex, false, fmt.Errorf("empty image")
 	}
-	alpha := false
-	if !IsJPEGExt(filepath.Ext(path)) {
-		alpha = ImageHasAlpha(img)
+	rgba, alpha := prepareBitmapRGBA(img, IsJPEGExt(filepath.Ext(path)))
+	return ui.NewBitmap(rgba), img, sw, sh, ex, alpha, nil
+}
+
+// prepareBitmapRGBA converts img to a tight-stride premultiplied *image.RGBA
+// (matching scene.NewImage's zero-copy fast path) while detecting translucent
+// pixels in the same single pass.
+func prepareBitmapRGBA(img image.Image, skipAlpha bool) (*image.RGBA, bool) {
+	if img == nil {
+		return nil, false
 	}
-	return ui.NewBitmap(img), img, sw, sh, ex, alpha, nil
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return image.NewRGBA(image.Rect(0, 0, max(1, w), max(1, h))), false
+	}
+	switch im := img.(type) {
+	case *image.RGBA:
+		alpha := false
+		if !skipAlpha {
+			alpha = ImageHasAlpha(im)
+		}
+		if im.Stride == 4*w && im.Rect.Min == (image.Point{}) {
+			return im, alpha
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			so := (b.Min.Y+y-im.Rect.Min.Y)*im.Stride + (b.Min.X-im.Rect.Min.X)*4
+			copy(dst.Pix[y*dst.Stride:(y+1)*dst.Stride], im.Pix[so:so+w*4])
+		}
+		return dst, alpha
+	case *image.NRGBA:
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		alpha := false
+		for y := 0; y < h; y++ {
+			sRow := im.Pix[(b.Min.Y+y-im.Rect.Min.Y)*im.Stride+(b.Min.X-im.Rect.Min.X)*4:]
+			dRow := dst.Pix[y*dst.Stride:]
+			for x := 0; x < w*4; x += 4 {
+				a := sRow[x+3]
+				if a == 255 {
+					dRow[x+0] = sRow[x+0]
+					dRow[x+1] = sRow[x+1]
+					dRow[x+2] = sRow[x+2]
+					dRow[x+3] = 255
+					continue
+				}
+				if !skipAlpha {
+					alpha = true
+				}
+				if a == 0 {
+					continue
+				}
+				fa := uint32(a)
+				dRow[x+0] = uint8((uint32(sRow[x+0])*fa + 127) / 255)
+				dRow[x+1] = uint8((uint32(sRow[x+1])*fa + 127) / 255)
+				dRow[x+2] = uint8((uint32(sRow[x+2])*fa + 127) / 255)
+				dRow[x+3] = a
+			}
+		}
+		return dst, alpha
+	default:
+		alpha := false
+		if !skipAlpha {
+			alpha = ImageHasAlpha(img)
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		stddraw.Draw(dst, dst.Bounds(), img, b.Min, stddraw.Src)
+		return dst, alpha
+	}
 }
 
 // DecodeSource decodes raw bytes from path (applying TurboJPEG native scaling when available).

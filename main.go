@@ -47,6 +47,22 @@ func main() {
 		platform.WaitProcessExit(waitPID, 8*time.Second)
 	}
 
+	// Forward arguments to an existing resident instance before loading config,
+	// logs, or initializing UI state so Explorer file launches feel instant.
+	appName := "PureUtils"
+	if inst := strings.TrimSpace(os.Getenv("PUREUTILS_INSTANCE_ID")); inst != "" {
+		appName = "PureUtils-" + inst
+	}
+	mygo.App.SetName(appName)
+	mygo.App.SetVersion(core.AppVersion)
+	mygo.App.SetLanguages("en", "zh-Hans")
+
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
+
+	gpuInfo, softRender := platform.ConfigureSoftwareRendererIfNeeded()
+
 	i18n.SetPreference(i18n.PrefAuto)
 	paths := core.ResolvePaths()
 	if err := paths.Ensure(); err != nil {
@@ -65,6 +81,12 @@ func main() {
 	if crashErr != nil {
 		logger.Warnf("初始化崩溃日志失败: %v", crashErr)
 	}
+	renderMode := "gpu"
+	if softRender {
+		renderMode = "software"
+	}
+	logger.Infof("图形适配器: %s (vendor=0x%04X device=0x%04X vram=%dMB flags=0x%X), 渲染模式=%s",
+		gpuInfo.Description, gpuInfo.VendorID, gpuInfo.DeviceID, gpuInfo.DedicatedVideoMemory/(1024*1024), gpuInfo.Flags, renderMode)
 
 	exeDir := "."
 	if exe, err := os.Executable(); err == nil {
@@ -72,21 +94,8 @@ func main() {
 	}
 	modules := core.LoadModuleConfig(exeDir, host.ViewerCompiled())
 
-	appName := "PureUtils"
-	if inst := strings.TrimSpace(os.Getenv("PUREUTILS_INSTANCE_ID")); inst != "" {
-		appName = "PureUtils-" + inst
-	}
-	mygo.App.SetName(appName)
-	mygo.App.SetVersion(core.AppVersion)
-	mygo.App.SetLanguages("en", "zh-Hans")
 	mygo.App.SetLocale(i18n.MyGoLocale(lang))
 	mygo.Theme.SetSource(mygo.ThemeSource(hc.ThemeSource()))
-
-	if !mygo.App.RequestSingleInstanceLock() {
-		logger.Infof("已有实例在运行，命令已转交")
-		logger.Close()
-		return
-	}
 
 	a, err := host.NewAppWithModules(paths, cfgMgr, modules, logger)
 	if err != nil {

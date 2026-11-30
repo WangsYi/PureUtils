@@ -842,24 +842,26 @@ func (a *App) routeLaunch(req core.LaunchRequest) bool {
 }
 
 func (a *App) isVideoByMatchers(path string) bool {
-	return a.matchFeatureByPath(path, "purevideo.open")
+	return a.matchFeatureByPath("purevideo", path, "purevideo.open")
 }
 
 func (a *App) isArchiveByMatchers(path string) bool {
-	return a.matchFeatureByPath(path, "purezip.open")
+	return a.matchFeatureByPath("purezip", path, "purezip.open")
 }
 
-func (a *App) matchFeatureByPath(path, featureID string) bool {
+func (a *App) matchFeatureByPath(pluginID, path, featureID string) bool {
 	if strings.TrimSpace(path) == "" {
 		return false
 	}
+	p := a.PluginByID(pluginID)
+	if p == nil {
+		return false
+	}
 	ctx := purekit.MatchContext{SelectedFiles: []string{path}}
-	for _, p := range a.snapshotPlugins() {
-		for _, m := range p.Matchers() {
-			for _, res := range m.Match(ctx) {
-				if res.FeatureID == featureID {
-					return true
-				}
+	for _, m := range p.Matchers() {
+		for _, res := range m.Match(ctx) {
+			if res.FeatureID == featureID {
+				return true
 			}
 		}
 	}

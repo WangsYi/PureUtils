@@ -144,14 +144,23 @@ func VisibleWindowRects(monitor core.RectI) []core.RectI {
 		if v, _, _ := procIsIconic.Call(hwnd); v != 0 {
 			return 1
 		}
-		if isCloakedWindow(hwnd) {
-			return 1
-		}
 		ex, _, _ := procGetWindowLongW.Call(hwnd, GWL_EXSTYLE)
 		if ex&WS_EX_TOOLWINDOW != 0 {
 			return 1
 		}
 		if ex&(WS_EX_LAYERED|WS_EX_TRANSPARENT) == (WS_EX_LAYERED | WS_EX_TRANSPARENT) {
+			return 1
+		}
+		titleLen, _, _ := procGetWindowTextLengthW.Call(hwnd)
+		if titleLen == 0 {
+			return 1
+		}
+		class := make([]uint16, 128)
+		procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+		if isIgnoredWindowClass(UTF16ToString(class)) {
+			return 1
+		}
+		if isCloakedWindow(hwnd) {
 			return 1
 		}
 		if ex&WS_EX_LAYERED != 0 {
@@ -164,15 +173,6 @@ func VisibleWindowRects(monitor core.RectI) []core.RectI {
 				uintptr(unsafe.Pointer(&flags))); r != 0 && flags&LWA_ALPHA != 0 && alpha == 0 {
 				return 1
 			}
-		}
-		class := make([]uint16, 128)
-		procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
-		if isIgnoredWindowClass(UTF16ToString(class)) {
-			return 1
-		}
-		titleLen, _, _ := procGetWindowTextLengthW.Call(hwnd)
-		if titleLen == 0 {
-			return 1
 		}
 		rect, ok := windowVisibleRect(hwnd)
 		if !ok {
@@ -188,6 +188,19 @@ func VisibleWindowRects(monitor core.RectI) []core.RectI {
 	procEnumWindows.Call(windowEnumCallback, 0)
 	windowEnumSink = nil
 	return out
+}
+
+// WindowRectPhysical returns GetWindowRect bounds in physical screen pixels.
+func WindowRectPhysical(h HWND) (core.RectI, bool) {
+	if h == 0 {
+		return core.RectI{}, false
+	}
+	var r Rect
+	if v, _, _ := procGetWindowRect.Call(uintptr(h), uintptr(unsafe.Pointer(&r))); v == 0 {
+		return core.RectI{}, false
+	}
+	out := core.RectI{X: int(r.Left), Y: int(r.Top), W: int(r.Right - r.Left), H: int(r.Bottom - r.Top)}
+	return out, out.W > 0 && out.H > 0
 }
 
 func SetWindowBoundsPhysical(h HWND, r core.RectI, topmost bool) {

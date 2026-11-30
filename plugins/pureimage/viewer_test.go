@@ -13,6 +13,7 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"pureutils/pkg/purekit/config"
@@ -778,5 +779,73 @@ func TestSpaceHookManagerHeadlessLifecycleAndCoalesce(t *testing.T) {
 	mgr.Shutdown()
 	if _, ok := mgr.submitExplorerLookup(303); ok {
 		t.Fatal("submitExplorerLookup after Shutdown should return false")
+	}
+}
+
+func TestPrepareBitmapRGBAAndHideWindowState(t *testing.T) {
+	// Opaque NRGBA fast path
+	nrgbaOpaque := image.NewNRGBA(image.Rect(0, 0, 4, 2))
+	nrgbaOpaque.SetNRGBA(0, 0, color.NRGBA{R: 120, G: 200, B: 80, A: 255})
+	nrgbaOpaque.SetNRGBA(1, 0, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 4; x++ {
+			if (x == 0 && y == 0) || (x == 1 && y == 0) {
+				continue
+			}
+			nrgbaOpaque.SetNRGBA(x, y, color.NRGBA{R: 1, G: 2, B: 3, A: 255})
+		}
+	}
+	rgbaOp, alphaOp := prepareBitmapRGBA(nrgbaOpaque, false)
+	if alphaOp || rgbaOp.RGBAAt(0, 0) != (color.RGBA{R: 120, G: 200, B: 80, A: 255}) {
+		t.Fatalf("opaque NRGBA mismatch: alpha=%v px=%+v", alphaOp, rgbaOp.RGBAAt(0, 0))
+	}
+
+	// Translucent NRGBA premultiplication + alpha detection
+	nrgbaAlpha := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	nrgbaAlpha.SetNRGBA(0, 0, color.NRGBA{R: 200, G: 100, B: 0, A: 128})
+	nrgbaAlpha.SetNRGBA(1, 1, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+	rgbaTr, alphaTr := prepareBitmapRGBA(nrgbaAlpha, false)
+	if !alphaTr {
+		t.Fatal("expected alpha=true for translucent NRGBA")
+	}
+	gotPx := rgbaTr.RGBAAt(0, 0)
+	if gotPx.A != 128 || gotPx.R < 99 || gotPx.R > 101 || gotPx.G < 49 || gotPx.G > 51 {
+		t.Fatalf("unexpected premultiplied pixel %+v", gotPx)
+	}
+
+	// Tight RGBA zero-copy fast path + skipAlpha
+	rawRGBA := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	rawRGBA.SetRGBA(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 100})
+	sameRGBA, skipped := prepareBitmapRGBA(rawRGBA, true)
+	if skipped || sameRGBA != rawRGBA {
+		t.Fatalf("expected zero-copy return for tight RGBA, skipped=%v same=%v", skipped, sameRGBA == rawRGBA)
+	}
+
+	// Hide/show window state & HUD reuse
+	closedCount := 0
+	v := New(config.DefaultPureImageConfig(), Callbacks{
+		Headless: true,
+		OnAllClosed: func() {
+			closedCount++
+		},
+	})
+	defer v.Shutdown()
+	v.win = &mygo.Window{}
+	v.winVisible = true
+	if !v.IsOpen() {
+		t.Fatal("expected IsOpen()=true when winVisible=true")
+	}
+	v.showHUD()
+	if !v.hudVisible {
+		t.Fatal("expected hudVisible=true after showHUD")
+	}
+	// Resetting win before calling hideWindow simulates hiding in headless test without Win32 HWND.
+	v.win = nil
+	v.path = "C:\\fake\\img.png"
+	v.displayName = "img.png"
+	v.loading = true
+	v.hideWindow()
+	if v.IsOpen() || v.winVisible || v.path != "" || v.displayName != "" || v.loading || closedCount != 1 {
+		t.Fatalf("hideWindow did not reset viewer cleanly: open=%v path=%q loading=%v closed=%d", v.IsOpen(), v.path, v.loading, closedCount)
 	}
 }

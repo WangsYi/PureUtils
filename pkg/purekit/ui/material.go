@@ -3,7 +3,15 @@ package ui
 import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
+
+	"pureutils/pkg/purekit/platform"
 )
+
+// UseReducedEffects reports whether shader backdrops and heavy element shadows
+// should fall back to crisp solid/flat equivalents (e.g. Windows VMs / WARP).
+func UseReducedEffects() bool {
+	return platform.IsSoftwareOrVirtualGPU()
+}
 
 // AdaptiveGlass wraps mygo's Liquid Glass shader material so hardware-accelerated
 // GPUs render full backdrop blur/refraction while software renderers (Windows VM
@@ -36,7 +44,7 @@ func (g AdaptiveGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float3
 	if box.W <= 0 || box.H <= 0 {
 		return
 	}
-	if p.Accelerated() {
+	if p.Accelerated() && !UseReducedEffects() {
 		if g.interactive != nil {
 			g.interactive.PaintMaterial(p, box, radii)
 			return

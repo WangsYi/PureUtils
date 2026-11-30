@@ -35,6 +35,7 @@ type Callbacks struct {
 	OnCopyImage       func(png []byte)
 	OnOpenSettings    func()
 	OnAllClosed       func()
+	KeepWindowOnClose func() bool
 	ShouldIgnoreSpace func() bool
 	Logf              func(format string, args ...any)
 	CanPin            func() bool
@@ -52,7 +53,8 @@ type preloadEntry struct {
 
 // Viewer implements the modular FreeImage MyGo image viewer and Explorer space preview.
 type Viewer struct {
-	win *mygo.Window
+	win        *mygo.Window
+	winVisible bool
 
 	prefs config.PureImageConfig
 	cb    Callbacks
@@ -134,11 +136,14 @@ type Viewer struct {
 	toast     string
 	toastTill time.Time
 
+	openStartedAt time.Time
+
 	wheel      wheelHook
 	space      *spaceHookManager
 	previewWin *mygo.Window
 
-	closed atomic.Bool
+	closed       atomic.Bool
+	shuttingDown atomic.Bool
 }
 
 // New creates a FreeImage Viewer module instance.
@@ -234,14 +239,22 @@ func (v *Viewer) ShowWindow() {
 
 // IsOpen reports whether the main viewer window is currently open.
 func (v *Viewer) IsOpen() bool {
-	return v.win != nil
+	return v.win != nil && v.winVisible
 }
 
 func (v *Viewer) ensureWindow() {
 	if v.cb.Headless || v.closed.Load() {
 		return
 	}
-	if v.win != nil {
+	if v.win != nil && !v.win.IsDestroyed() {
+		if v.path != "" {
+			v.win.SetTitle("PureImage — " + filepath.Base(v.path))
+		} else if v.displayName != "" {
+			v.win.SetTitle("PureImage — " + v.displayName)
+		} else {
+			v.win.SetTitle("PureImage")
+		}
+		v.winVisible = true
 		v.win.Show()
 		v.win.Focus()
 		v.showHUD()
@@ -262,6 +275,7 @@ func (v *Viewer) ensureWindow() {
 	applyViewerTaskbarIdentity(win.NativeHandle(), viewerIconPNG)
 	_ = win.SetIcon(viewerIconPNG)
 	v.win = win
+	v.winVisible = true
 	applyDarkTitleBar(win.NativeHandle())
 	v.wheel.Install(win.NativeHandle(), v.onWheel, v.cb.Logf)
 
@@ -279,6 +293,12 @@ func (v *Viewer) ensureWindow() {
 		v.showHUD()
 	})
 	win.OnFocus(func() { v.showHUD() })
+	win.OnClose(func(e *mygo.CloseEvent) {
+		if !v.shuttingDown.Load() && v.cb.KeepWindowOnClose != nil && v.cb.KeepWindowOnClose() {
+			e.PreventDefault()
+			v.hideWindow()
+		}
+	})
 	win.OnClosed(func() {
 		v.wheel.Uninstall()
 		v.stopAnimation()
@@ -290,6 +310,8 @@ func (v *Viewer) ensureWindow() {
 		v.clearPreload()
 		v.releaseChecker()
 		v.alwaysOnTop = false
+		v.fullscreen = false
+		v.winVisible = false
 		v.win = nil
 		if v.previewWin != nil {
 			pw := v.previewWin
@@ -304,6 +326,52 @@ func (v *Viewer) ensureWindow() {
 	win.Show()
 	win.Focus()
 	v.showHUD()
+}
+
+func (v *Viewer) hideWindow() {
+	v.winVisible = false
+	v.scanSeq.Add(1)
+	v.seq.Add(1)
+	v.stopAnimation()
+	v.stopSlideshow()
+	if v.hudTimer != nil {
+		v.hudTimer.Stop()
+	}
+	v.clearPreload()
+	v.releaseChecker()
+	v.bmp = nil
+	v.currentImg = nil
+	v.baseImg = nil
+	v.path = ""
+	v.displayName = ""
+	v.items = nil
+	v.idx = 0
+	v.loading = false
+	v.full = false
+	v.fullLoad = false
+	v.settingsOpen = false
+	v.sortOpen = false
+	v.menuSub = ""
+	v.openStartedAt = time.Time{}
+	if v.previewWin != nil {
+		pw := v.previewWin
+		v.previewWin = nil
+		pw.Close()
+	}
+	if v.win != nil && !v.win.IsDestroyed() {
+		if v.fullscreen {
+			v.fullscreen = false
+			v.win.SetFullScreen(false)
+		}
+		if v.alwaysOnTop {
+			v.alwaysOnTop = false
+			v.win.SetAlwaysOnTop(false)
+		}
+		v.win.Hide()
+	}
+	if v.cb.OnAllClosed != nil {
+		v.cb.OnAllClosed()
+	}
 }
 
 // SetSpacePreview installs or uninstalls Explorer Space-bar quick preview hooks.
@@ -440,6 +508,8 @@ func (v *Viewer) Shutdown() {
 	if !v.closed.CompareAndSwap(false, true) {
 		return
 	}
+	v.shuttingDown.Store(true)
+	v.winVisible = false
 	v.scanSeq.Add(1)
 	v.wheel.Uninstall()
 	if v.space != nil {
@@ -559,6 +629,7 @@ func indexOfCleanPath(items []string, target string) int {
 
 // OpenPath loads a file or scans a directory and displays the selected image.
 func (v *Viewer) OpenPath(path string) {
+	v.openStartedAt = time.Now()
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
@@ -763,7 +834,7 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 	v.srcH = sh
 	v.exif = ex
 	v.hasAlpha = alpha
-	pw, _ := bmp.Size()
+	pw, ph := bmp.Size()
 	v.previewW = pw
 	v.fit = true
 	v.zoom = 0
@@ -775,6 +846,13 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 	}
 	if v.previewWin != nil {
 		v.previewWin.Invalidate()
+	}
+	if !v.openStartedAt.IsZero() {
+		elapsed := time.Since(v.openStartedAt)
+		v.openStartedAt = time.Time{}
+		if v.cb.Logf != nil {
+			v.cb.Logf("pureimage open %s (%dx%d -> %dx%d) took %v", filepath.Base(path), sw, sh, pw, ph, elapsed.Round(time.Millisecond))
+		}
 	}
 	if !v.cb.Headless {
 		v.preloadNext()
@@ -1376,7 +1454,11 @@ func (v *Viewer) View(c *ui.Context) {
 	}
 	root.Children(func() {
 		if v.bmp == nil {
-			v.drawEmpty(c)
+			if v.loading {
+				v.drawLoading(c)
+			} else {
+				v.drawEmpty(c)
+			}
 			return
 		}
 		v.drawImage(c, v.currentZoom())
@@ -1384,7 +1466,12 @@ func (v *Viewer) View(c *ui.Context) {
 
 	if x, y, ok := root.PointerPosition(); ok {
 		if !v.pointerKnown || math.Abs(float64(x-v.lastPointer.X)) > 2 || math.Abs(float64(y-v.lastPointer.Y)) > 2 {
-			v.showHUD()
+			if !v.hudVisible {
+				v.showHUD()
+			} else if time.Since(v.lastActivity) >= 250*time.Millisecond {
+				v.lastActivity = time.Now()
+				v.resetHUDTimer()
+			}
 		}
 		v.lastPointer = ui.Point{X: x, Y: y}
 		v.pointerKnown = true
@@ -1443,6 +1530,16 @@ func (v *Viewer) drawImage(c *ui.Context, z float32) {
 		v.fit = false
 		v.zoom = z
 	}
+}
+
+func (v *Viewer) drawLoading(c *ui.Context) {
+	label := i18n.S("正在加载...", "Loading...")
+	if name := v.displayLabel(); name != "" {
+		label = name + " · " + label
+	}
+	ui.Column(c).Fill().Center().Children(func() {
+		ui.Text(c, label).FontSize(13).TextColor(ui.RGB(156, 163, 175))
+	})
 }
 
 func (v *Viewer) drawEmpty(c *ui.Context) {
@@ -1591,15 +1688,17 @@ func (v *Viewer) drawToolbar(c *ui.Context) {
 			Absolute().Bottom(20).Left(0).Right(0).
 			Justify(ui.Center).
 			Children(func() {
-				ui.Row(c).
+				tbRow := ui.Row(c).
 					Padding(6).
 					Material(pureui.HudGlass(ui.RGBA(18, 20, 26, 0.86))).
 					Radius(12).
 					Border(1, ui.RGBA(255, 255, 255, 0.14)).
-					Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.40)).
 					Gap(2).
-					AlignItems(ui.Center).
-					Children(func() {
+					AlignItems(ui.Center)
+				if !pureui.UseReducedEffects() {
+					tbRow.Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.40))
+				}
+				tbRow.Children(func() {
 						v.toolButton(c, "prev", iconPrev, tr(lang, "prev"), false, len(v.items) < 2, v.prev)
 						v.toolButton(c, "next", iconNext, tr(lang, "next"), false, len(v.items) < 2, v.next)
 						v.toolbarSep(c)
@@ -1727,16 +1826,18 @@ func (v *Viewer) menuPosition(anchor ui.Rect, w, h, fallbackX float32) (float32,
 }
 
 func (v *Viewer) menuPanel(c *ui.Context, x, y, w float32, fn func()) {
-	ui.Column(c).
+	col := ui.Column(c).
 		Absolute().Left(x).Top(y).
 		Width(w).
 		Padding(5).
 		Background(ui.Hex("#1B1E25")).
 		Radius(10).
 		Border(1, ui.Hex("#3B4152")).
-		Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.55)).
-		Gap(1).
-		Children(fn)
+		Gap(1)
+	if !pureui.UseReducedEffects() {
+		col.Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.55))
+	}
+	col.Children(fn)
 }
 
 func (v *Viewer) menuSep(c *ui.Context) {
@@ -1970,21 +2071,20 @@ func (v *Viewer) showToast(msg string) {
 	}
 }
 
-func (v *Viewer) showHUD() {
-	v.hudVisible = true
-	v.lastActivity = time.Now()
+func (v *Viewer) resetHUDTimer() {
 	if v.cb.Headless || v.win == nil {
 		return
 	}
 	if v.hudTimer != nil {
-		v.hudTimer.Stop()
+		v.hudTimer.Reset(hudDelay)
+		return
 	}
 	v.hudTimer = time.AfterFunc(hudDelay, func() {
 		if v.closed.Load() || v.cb.Headless {
 			return
 		}
 		mygo.RunOnMain(func() {
-			if time.Since(v.lastActivity) < hudDelay || v.settingsOpen || v.sortOpen {
+			if !v.winVisible || time.Since(v.lastActivity) < hudDelay || v.settingsOpen || v.sortOpen {
 				return
 			}
 			v.hudVisible = false
@@ -1993,6 +2093,15 @@ func (v *Viewer) showHUD() {
 			}
 		})
 	})
+}
+
+func (v *Viewer) showHUD() {
+	v.hudVisible = true
+	v.lastActivity = time.Now()
+	if v.cb.Headless || v.win == nil {
+		return
+	}
+	v.resetHUDTimer()
 	v.win.Invalidate()
 }
 

@@ -251,12 +251,14 @@ func (s *pickerSession) topModeBar(c *ui.Context, pal pureui.Palette) {
 	}
 
 	ui.Row(c).Absolute().Top(mon.Y + 14).Left(mon.X).Width(mon.W).Justify(ui.Center).Children(func() {
-		ui.Column(c).Padding(7, 12).Gap(5).Radius(14).AlignItems(ui.Center).
+		col := ui.Column(c).Padding(7, 12).Gap(5).Radius(14).AlignItems(ui.Center).
 			Material(pureui.HudGlass(pal.HudTint)).
 			Border(1, pal.HudBorder).
-			InsetShadow(0, 1, 0, 0, pal.HudHighlight).
-			Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.45)).
-			Children(func() {
+			InsetShadow(0, 1, 0, 0, pal.HudHighlight)
+		if !pureui.UseReducedEffects() {
+			col.Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.45))
+		}
+		col.Children(func() {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 					pickerPillBtn(c, pureui.IconCrop, i18n.S("框选区域", "Region"), "", pal, s.mode == pickerModeRegion, func() {
 						s.mode = pickerModeRegion
@@ -305,8 +307,10 @@ func pickerPillBtn(c *ui.Context, icon *ui.SVG, label, tooltip string, pal pureu
 	switch {
 	case active:
 		b.Gradient(pal.Accent, pal.AccentEnd, 135).
-			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22)).
-			Shadow(0, 2, 8, 0, ui.RGBA(59, 130, 246, 0.36))
+			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22))
+		if !pureui.UseReducedEffects() {
+			b.Shadow(0, 2, 8, 0, ui.RGBA(59, 130, 246, 0.36))
+		}
 		fg = pal.AccentText
 	case b.Pressed():
 		b.Background(ui.RGBA(255, 255, 255, 0.20))
@@ -367,8 +371,26 @@ func (s *pickerSession) draw(p *ui.Painter, r ui.Rect) {
 
 	if s.mode == pickerModeRegion && !s.dragging {
 		cx, cy := s.toDIP(s.cursor.X, s.cursor.Y)
-		p.Fill(ui.Rect{X: cx, Y: r.Y, W: 1, H: r.H}, ui.RGBA(255, 255, 255, 0.35), 0)
-		p.Fill(ui.Rect{X: r.X, Y: cy, W: r.W, H: 1}, ui.RGBA(255, 255, 255, 0.35), 0)
+		if !p.Accelerated() || pureui.UseReducedEffects() {
+			const arm = float32(24)
+			const gap = float32(5)
+			col := ui.RGBA(255, 255, 255, 0.55)
+			for _, seg := range []ui.Rect{
+				{X: cx, Y: cy - arm, W: 1, H: arm - gap},
+				{X: cx, Y: cy + gap, W: 1, H: arm - gap},
+				{X: cx - arm, Y: cy, W: arm - gap, H: 1},
+				{X: cx + gap, Y: cy, W: arm - gap, H: 1},
+			} {
+				x0, y0 := maxf(seg.X, r.X), maxf(seg.Y, r.Y)
+				x1, y1 := minf(seg.X+seg.W, r.X+r.W), minf(seg.Y+seg.H, r.Y+r.H)
+				if x1 > x0 && y1 > y0 {
+					p.Fill(ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, col, 0)
+				}
+			}
+		} else {
+			p.Fill(ui.Rect{X: cx, Y: r.Y, W: 1, H: r.H}, ui.RGBA(255, 255, 255, 0.35), 0)
+			p.Fill(ui.Rect{X: r.X, Y: cy, W: r.W, H: 1}, ui.RGBA(255, 255, 255, 0.35), 0)
+		}
 	}
 
 	if s.status != "" {

@@ -5,6 +5,7 @@ package pureimage
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -39,12 +40,23 @@ func applyDarkTitleBar(hwnd uintptr) {
 	_, _, _ = proc.Call(hwnd, dwmwaTextColor, uintptr(unsafe.Pointer(&white)), 4)
 }
 
+var (
+	viewerICOOnce sync.Once
+	viewerICOPath string
+)
+
+func resolvedViewerICO(iconPNG []byte) string {
+	viewerICOOnce.Do(func() {
+		viewerICOPath = platform.EnsureICOFromPNG(iconPNG, "image.ico", filepath.Join(os.TempDir(), "pureutils-icons", "image.ico"))
+	})
+	return viewerICOPath
+}
+
 func applyViewerTaskbarIdentity(hwnd uintptr, iconPNG []byte) {
 	if hwnd == 0 {
 		return
 	}
-	ico := platform.EnsureICOFromPNG(iconPNG, "image.ico", filepath.Join(os.TempDir(), "pureutils-icons", "image.ico"))
-	iconRes := ico
+	iconRes := resolvedViewerICO(iconPNG)
 	if iconRes != "" {
 		iconRes += ",0"
 	}
