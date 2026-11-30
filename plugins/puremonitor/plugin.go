@@ -634,7 +634,7 @@ func (p *Plugin) Features() []purekit.Feature {
 			ID:       "puremonitor.toggle_overlay",
 			PluginID: PluginID,
 			Title:    i18n.S("显示/隐藏任务栏与悬浮监控", "Toggle Taskbar & Floating Monitor"),
-			Subtitle: i18n.S("一键开启或隐藏桌面悬浮窗与任务栏实时状态条", "Show or hide desktop floating pill and taskbar telemetry strip"),
+			Subtitle: i18n.S("一键开启或隐藏桌面悬浮窗与任务栏实时状态条", "Show or hide desktop floating monitor and taskbar telemetry strip"),
 			Keywords: []string{"taskbar", "floating", "overlay", "任务栏", "悬浮窗", "网速", "监控"},
 			Command:  core.CmdToggleMonitorOverlay,
 			Badge:    "PureMonitor",

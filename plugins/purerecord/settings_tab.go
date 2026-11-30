@@ -99,6 +99,13 @@ func (v *settingsTabView) downloadEngine() {
 }
 
 func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
+	ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Radius(10).AlignItems(ui.Center).
+		Background(pal.WarningSoft).Border(1, pal.Warning.Alpha(0.32)).Children(func() {
+		pureui.PillBadge(c, i18n.S("测试", "Beta"), pal.Warning, pal.WarningSoft)
+		ui.Text(c, i18n.S("录屏功能当前处于测试阶段，部分场景与编码适配仍在持续完善中。", "Screen recording is currently in beta; capture and encoding compatibility are still being refined.")).
+			FontSize(11.5).TextColor(pal.TextSecondary).Grow(1).MinWidth(0)
+	})
+
 	pureui.SettingCardTip(c, i18n.S("默认微信预置与导出路径", "Default WeChat Preset & Save Path"), i18n.S("支持区域、窗口、全屏与游戏零注入录制；录完自动适配体积并写入剪贴板，去微信按 Ctrl+V 直接发送", "Record regions, windows, displays, or games; auto-convert to WeChat limits and copy file path"), pal, func() {
 		pureui.SettingBlock(c, i18n.S("默认导出预置", "Default Export Preset"), "", pal, func() {
 			ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {

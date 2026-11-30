@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
@@ -116,7 +117,7 @@ func TestEnglishPureMonitorLayout(t *testing.T) {
 		checkLayoutBounds(t, tt, winW, "", true)
 	}
 
-	// Verify SettingsTab at narrow 720px and standard 860px widths.
+	// Verify SettingsTab at narrow 720px and standard 860px widths across Mica Dark/Light and fallback modes.
 	sv := p.SettingsTab().NewView(h)
 	for _, w := range []int{860, 720} {
 		st := ui.NewTester(func(c *ui.Context) {
@@ -127,9 +128,15 @@ func TestEnglishPureMonitorLayout(t *testing.T) {
 				})
 			})
 		}, w, 640)
-		st.SetDark(true)
-		st.Frame()
-		checkLayoutBounds(t, st, float32(w), "", true)
+		for _, vibrant := range []bool{false, true} {
+			st.SetVibrancy(vibrant)
+			for _, dark := range []bool{true, false} {
+				st.SetDark(dark)
+				st.Frame()
+				st.Advance(500 * time.Millisecond)
+				checkLayoutBounds(t, st, float32(w), "", true)
+			}
+		}
 	}
 }
 
@@ -164,5 +171,24 @@ func TestChinesePureMonitorLayout(t *testing.T) {
 		tt.SetDark(false)
 		tt.Frame()
 		checkLayoutBounds(t, tt, winW, "", false)
+	}
+
+	sv := p.SettingsTab().NewView(h)
+	st := ui.NewTester(func(c *ui.Context) {
+		pal := pureui.ApplyTheme(c)
+		ui.Scroll(c).Fill().Children(func() {
+			ui.Column(c).Padding(16).Gap(12).Children(func() {
+				sv.Render(c, pal)
+			})
+		})
+	}, 860, 640)
+	for _, vibrant := range []bool{false, true} {
+		st.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			st.SetDark(dark)
+			st.Frame()
+			st.Advance(500 * time.Millisecond)
+			checkLayoutBounds(t, st, 860, "", false)
+		}
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -26,7 +25,7 @@ import (
 )
 
 const (
-	recordBarReadyWidthDIP         = 628
+	recordBarReadyWidthDIP         = 668
 	recordBarReadyHeightDIP        = 56
 	recordBarReadyAlertHeightDIP   = 98
 	recordBarPresetDrawerHeightDIP = 314
@@ -35,7 +34,7 @@ const (
 	recordBarLiveHeightDIP         = 56
 	recordBarConvertingWidthDIP    = 460
 	recordBarConvertingHeightDIP   = 64
-	recordBarDoneWidthDIP          = 628
+	recordBarDoneWidthDIP          = 668
 	recordBarDoneHeightDIP         = 110
 	recordBarErrorWidthDIP         = 540
 	recordBarErrorHeightDIP        = 92
@@ -95,9 +94,10 @@ type recordSession struct {
 	engineDownloading bool
 	closed            bool
 
-	stopPollCh   chan struct{}
-	stopPollOnce sync.Once
-	uiSyncQueued atomic.Bool
+	pollCancel   chan struct{}
+	recStartedAt time.Time
+	recPausedAt  time.Time
+	recPausedDur time.Duration
 }
 
 // StartRegionRecord opens the real-time picker overlay in custom-region selection mode.
@@ -274,7 +274,6 @@ func (a *Plugin) openRecordSession(
 		includeCursor:        cfg.IncludeCursor,
 		state:                recordStateReady,
 		backend:              backend,
-		stopPollCh:           make(chan struct{}),
 	}
 
 	if cfg.ShowRecordingBorder && mode != engine.SourceMonitor {
@@ -302,7 +301,7 @@ func (a *Plugin) openRecordSession(
 	initY := int(math.Round(float64(hudPhysBounds.Y) / s.scale))
 
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:             i18n.S("PureRecord 录屏", "PureRecord Recorder"),
+		Title:             i18n.S("PureRecord 录屏（测试）", "PureRecord Recorder (Beta)"),
 		Width:             hudW,
 		Height:            hudH,
 		X:                 initX,
@@ -491,10 +490,38 @@ func (s *recordSession) syncWindowSize() {
 	})
 }
 
+func (s *recordSession) resetPollCancelLocked() chan struct{} {
+	if s.pollCancel != nil {
+		close(s.pollCancel)
+	}
+	ch := make(chan struct{})
+	s.pollCancel = ch
+	return ch
+}
+
 func (s *recordSession) signalStopPoll() {
-	s.stopPollOnce.Do(func() {
-		close(s.stopPollCh)
-	})
+	s.mu.Lock()
+	ch := s.pollCancel
+	s.pollCancel = nil
+	s.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func (s *recordSession) wallElapsedMsLocked(now time.Time) int64 {
+	if s.recStartedAt.IsZero() {
+		return 0
+	}
+	ref := now
+	if s.state == recordStatePaused && !s.recPausedAt.IsZero() {
+		ref = s.recPausedAt
+	}
+	d := ref.Sub(s.recStartedAt) - s.recPausedDur
+	if d < 0 {
+		return 0
+	}
+	return d.Milliseconds()
 }
 
 func (s *recordSession) cleanupLiveSession() {
@@ -513,22 +540,16 @@ func (s *recordSession) cleanupLiveSession() {
 }
 
 func (s *recordSession) scheduleInvalidate() {
-	if s.plugin == nil || s.plugin.headless() || s.win == nil {
+	if s.plugin == nil || s.plugin.headless() {
 		return
 	}
-	if !s.uiSyncQueued.CompareAndSwap(false, true) {
-		return
+	s.mu.Lock()
+	closed := s.closed
+	w := s.win
+	s.mu.Unlock()
+	if !closed && w != nil {
+		w.Invalidate()
 	}
-	mygo.RunOnMain(func() {
-		s.uiSyncQueued.Store(false)
-		s.mu.Lock()
-		closed := s.closed
-		w := s.win
-		s.mu.Unlock()
-		if !closed && w != nil {
-			w.Invalidate()
-		}
-	})
 }
 
 func (s *recordSession) refreshWindowList() {
@@ -693,6 +714,10 @@ func (s *recordSession) startRecording() {
 	s.drawer = drawerNone
 	s.stats = engine.LiveStats{Active: true}
 	s.state = recordStateRecording
+	s.recStartedAt = time.Now()
+	s.recPausedAt = time.Time{}
+	s.recPausedDur = 0
+	pollCh := s.resetPollCancelLocked()
 	rect := s.rect
 	showBorder := s.cfg.ShowRecordingBorder && s.mode != engine.SourceMonitor
 	s.mu.Unlock()
@@ -701,15 +726,15 @@ func (s *recordSession) startRecording() {
 		s.border.Update(rect, borderRecording)
 	}
 	s.syncWindowSize()
-	go s.pollLoop()
+	go s.pollLoop(pollCh)
 }
 
-func (s *recordSession) pollLoop() {
+func (s *recordSession) pollLoop(stopCh chan struct{}) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-s.stopPollCh:
+		case <-stopCh:
 			return
 		case <-ticker.C:
 			s.mu.Lock()
@@ -742,12 +767,27 @@ func (s *recordSession) pollLoop() {
 					}
 				}
 			}
-			if cur, err := ls.Stats(); err == nil {
-				s.mu.Lock()
-				s.stats = cur
+			cur, err := ls.Stats()
+			now := time.Now()
+			s.mu.Lock()
+			if s.liveSess != ls || (s.state != recordStateRecording && s.state != recordStatePaused) {
 				s.mu.Unlock()
-				s.scheduleInvalidate()
+				return
 			}
+			wallMs := s.wallElapsedMsLocked(now)
+			if err == nil {
+				if wallMs > cur.ElapsedMs {
+					cur.ElapsedMs = wallMs
+				}
+				if s.stats.ElapsedMs > cur.ElapsedMs {
+					cur.ElapsedMs = s.stats.ElapsedMs
+				}
+				s.stats = cur
+			} else if wallMs > s.stats.ElapsedMs {
+				s.stats.ElapsedMs = wallMs
+			}
+			s.mu.Unlock()
+			s.scheduleInvalidate()
 		}
 	}
 }
@@ -768,10 +808,16 @@ func (s *recordSession) togglePause() {
 		s.scheduleInvalidate()
 		return
 	}
+	now := time.Now()
 	s.mu.Lock()
 	if wantPause {
 		s.state = recordStatePaused
+		s.recPausedAt = now
 	} else {
+		if !s.recPausedAt.IsZero() {
+			s.recPausedDur += now.Sub(s.recPausedAt)
+			s.recPausedAt = time.Time{}
+		}
 		s.state = recordStateRecording
 	}
 	rect := s.rect
@@ -984,6 +1030,11 @@ func (s *recordSession) view(c *ui.Context) {
 	selIdx := s.selectedWinIdx
 	d3dWarn := s.d3dExclusiveWarning
 	stats := s.stats
+	if st == recordStateRecording || st == recordStatePaused {
+		if wallMs := s.wallElapsedMsLocked(time.Now()); wallMs > stats.ElapsedMs {
+			stats.ElapsedMs = wallMs
+		}
+	}
 	res := s.exportRes
 	note := s.statusNote
 	errText := s.errorText
@@ -1075,6 +1126,10 @@ func (s *recordSession) renderReadyDock(
 
 		// Target source chip (region / window / monitor)
 		s.renderSourceChip(c, pal, mode, gamePicker, drawer == drawerWindows, rect, winTitle)
+
+		ui.Box(c).Padding(2, 6).Radius(5).Background(pal.WarningSoft).Border(1, pal.Warning.Alpha(0.32)).Shrink(0).Children(func() {
+			ui.Text(c, i18n.S("测试", "Beta")).FontSize(9.5).FontWeight(700).SingleLine().TextColor(pal.Warning)
+		})
 
 		barDivider(c, pal)
 
@@ -1697,6 +1752,10 @@ func (s *recordSession) renderDoneBar(c *ui.Context, pal pureui.Palette, res *en
 			s.drawer = drawerNone
 			s.exportRes = nil
 			s.statusNote = ""
+			s.stats = engine.LiveStats{}
+			s.recStartedAt = time.Time{}
+			s.recPausedAt = time.Time{}
+			s.recPausedDur = 0
 			rect := s.rect
 			showBorder := s.cfg.ShowRecordingBorder && s.mode != engine.SourceMonitor
 			s.mu.Unlock()
@@ -1757,6 +1816,10 @@ func (s *recordSession) renderErrorBar(c *ui.Context, pal pureui.Palette, errTex
 			s.state = recordStateReady
 			s.drawer = drawerNone
 			s.errorText = ""
+			s.stats = engine.LiveStats{}
+			s.recStartedAt = time.Time{}
+			s.recPausedAt = time.Time{}
+			s.recPausedDur = 0
 			s.mu.Unlock()
 			s.syncWindowSize()
 		})

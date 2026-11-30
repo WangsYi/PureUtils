@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,6 +33,83 @@ func assertValidNonUniformImage(t *testing.T, img *image.RGBA, name string) {
 		}
 	}
 	t.Fatalf("%s: image is completely uniform", name)
+}
+
+func assertValidCollapsedBarImage(t *testing.T, img *image.RGBA, edge string, scale float64, name string) {
+	t.Helper()
+	if img == nil {
+		t.Fatalf("%s: collapsed bar image is nil", name)
+	}
+	if scale <= 0 {
+		scale = 1
+	}
+	b := img.Bounds()
+	if edge == "top" {
+		minW, maxW := int(math.Round(26*scale)), int(math.Round(38*scale))
+		minH, maxH := int(math.Round(10*scale)), int(math.Round(18*scale))
+		if b.Dx() < minW || b.Dx() > maxW || b.Dy() < minH || b.Dy() > maxH {
+			t.Fatalf("%s: unexpected top collapsed bar bounds %v at scale=%.2f", name, b, scale)
+		}
+	} else {
+		minW, maxW := int(math.Round(10*scale)), int(math.Round(18*scale))
+		minH, maxH := int(math.Round(36*scale)), int(math.Round(52*scale))
+		if b.Dx() < minW || b.Dx() > maxW || b.Dy() < minH || b.Dy() > maxH {
+			t.Fatalf("%s: unexpected side collapsed bar bounds %v at scale=%.2f", name, b, scale)
+		}
+	}
+
+	cx := b.Min.X + b.Dx()/2
+	cy := b.Min.Y + b.Dy()/2
+	bg := img.RGBAAt(cx, cy)
+	if bg.A == 0 {
+		t.Fatalf("%s: collapsed bar center pixel has A=0 (mouse hit-testing would fail)", name)
+	}
+
+	absDiff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	countPeaksAtRow := func(y int) int {
+		span := int(math.Round(4.2 * scale))
+		if span < 3 {
+			span = 3
+		}
+		x0 := cx - span
+		if x0 < b.Min.X+1 {
+			x0 = b.Min.X + 1
+		}
+		x1 := cx + span
+		if x1 > b.Max.X-2 {
+			x1 = b.Max.X - 2
+		}
+		peaks := 0
+		inPeak := false
+		for x := x0; x <= x1; x++ {
+			px := img.RGBAAt(x, y)
+			diff := absDiff(px.R, bg.R) + absDiff(px.G, bg.G) + absDiff(px.B, bg.B)
+			if diff > 40 {
+				if !inPeak {
+					peaks++
+					inPeak = true
+				}
+			} else {
+				inPeak = false
+			}
+		}
+		return peaks
+	}
+
+	rowOffsets := []int{-3, 0, 3}
+	if edge == "top" {
+		rowOffsets = []int{-1, 0, 1}
+	}
+	for _, dy := range rowOffsets {
+		if peaks := countPeaksAtRow(cy + dy); peaks != 2 {
+			t.Fatalf("%s: expected 2 distinct vertical lines at y=%d, got %d peaks", name, cy+dy, peaks)
+		}
+	}
 }
 
 func richOverlaySnapshot() collector.SystemSnapshot {
@@ -132,18 +210,23 @@ func TestRenderAllOverlayVariantsNonBlank(t *testing.T) {
 		assertValidNonUniformImage(t, RenderTaskbarImage(tc.snap, cfg, tc.dark, tc.scale), tc.name)
 	}
 
-	// Floating: collapsed (with GPU temp fallback & warn CPU) and expanded (dark/light/locked/crit bars)
+	// Floating: collapsed two-line bars (right/left/top/undocked, dark/light, alert & HiDPI) and expanded cards
 	cfg := config.DefaultPureMonitorConfig()
 	cfg.FloatLocked = true
 	cfg.FloatMetrics = []string{"cpu", "ram", "gpu", "vram", "gpu_temp", "disk_temp", "fps"}
 	assertValidNonUniformImage(t, RenderFloatingImage(rich, cfg, true, 1.0, false), "flt_exp_dark")
 	assertValidNonUniformImage(t, RenderFloatingImage(rich, cfg, false, 1.25, false), "flt_exp_light")
 	cfg.FloatMetrics = nil
-	assertValidNonUniformImage(t, RenderFloatingImage(collector.SystemSnapshot{
+	warnSnap := collector.SystemSnapshot{
 		CPUPercent: 90,
 		GPUs:       []collector.GPULive{{Name: "GPU", TempC: 61}},
-	}, cfg, true, 1.0, true), "flt_collapsed_warn_gputemp")
-	assertValidNonUniformImage(t, RenderFloatingImage(empty, cfg, false, 0, true), "flt_collapsed_empty")
+	}
+	assertValidCollapsedBarImage(t, RenderFloatingImage(warnSnap, cfg, true, 1.0, true), "right", 1.0, "flt_collapsed_warn_right")
+	assertValidCollapsedBarImage(t, RenderFloatingImageAt(rich, cfg, true, 1.5, true, "right"), "right", 1.5, "flt_collapsed_crit_150")
+	assertValidCollapsedBarImage(t, RenderFloatingImageAt(empty, cfg, false, 0, true, "right"), "right", 1.0, "flt_collapsed_empty_light")
+	assertValidCollapsedBarImage(t, RenderFloatingImageAt(empty, cfg, true, 1.0, true, "left"), "left", 1.0, "flt_collapsed_left")
+	assertValidCollapsedBarImage(t, RenderFloatingImageAt(empty, cfg, true, 1.0, true, "top"), "top", 1.0, "flt_collapsed_top")
+	assertValidCollapsedBarImage(t, RenderFloatingImageAt(empty, cfg, false, 1.0, true, ""), "", 1.0, "flt_collapsed_free")
 
 	// Game HUD: compact / detailed / graph (with FPS and with FPS=0)
 	for _, style := range []string{"compact", "detailed", "graph"} {
@@ -237,22 +320,34 @@ func TestCompactOverlayDimensionsAndPreviews(t *testing.T) {
 		t.Fatalf("expected compact floating width <=164, got %d", flt.Bounds().Dx())
 	}
 	fltColRight := RenderFloatingImageAt(snap, cfg, true, 1.0, true, "right")
-	if fltColRight.Bounds().Dx() < 52 || fltColRight.Bounds().Dx() > 80 || fltColRight.Bounds().Dy() > 74 {
-		t.Fatalf("unexpected compact collapsed right pill bounds: %v", fltColRight.Bounds())
+	if fltColRight.Bounds().Dx() != 14 || fltColRight.Bounds().Dy() != 44 {
+		t.Fatalf("expected minimal 14x44 collapsed right bar, got %v", fltColRight.Bounds())
 	}
 	fltColLeft := RenderFloatingImageAt(snap, cfg, true, 1.0, true, "left")
 	if fltColLeft.Bounds() != fltColRight.Bounds() {
-		t.Fatalf("expected left/right pill same bounds: %v vs %v", fltColLeft.Bounds(), fltColRight.Bounds())
+		t.Fatalf("expected left/right bar same bounds: %v vs %v", fltColLeft.Bounds(), fltColRight.Bounds())
 	}
 	fltColTop := RenderFloatingImageAt(snap, cfg, true, 1.0, true, "top")
-	if fltColTop.Bounds().Dy() > 30 || fltColTop.Bounds().Dx() < 90 {
-		t.Fatalf("expected compact horizontal top dynamic-island pill, got %v", fltColTop.Bounds())
+	if fltColTop.Bounds().Dx() != 32 || fltColTop.Bounds().Dy() != 14 {
+		t.Fatalf("expected minimal 32x14 collapsed top bar, got %v", fltColTop.Bounds())
 	}
-	cfgSingle := cfg.Clone()
-	cfgSingle.FloatCollapsedMetrics = []string{"cpu_temp"}
-	fltCol1 := RenderFloatingImageAt(snap, cfgSingle, true, 1.0, true, "")
-	if fltCol1.Bounds().Dy() >= fltColRight.Bounds().Dy() {
-		t.Fatalf("expected 1-metric collapsed pill shorter than 2-metric pill: %v vs %v", fltCol1.Bounds(), fltColRight.Bounds())
+	fltColFree := RenderFloatingImageAt(snap, cfg, true, 1.0, true, "")
+	if fltColFree.Bounds().Dx() != 14 || fltColFree.Bounds().Dy() != 44 {
+		t.Fatalf("expected minimal 14x44 collapsed free bar, got %v", fltColFree.Bounds())
+	}
+
+	normSnap := collector.SystemSnapshot{CPUPercent: 24, RAMPct: 35}
+	fltColNorm := RenderFloatingImageAt(normSnap, cfg, true, 1.0, true, "right")
+	fltColLight := RenderFloatingImageAt(normSnap, cfg, false, 1.0, true, "right")
+	assertValidCollapsedBarImage(t, fltColNorm, "right", 1.0, "flt_col_norm")
+	assertValidCollapsedBarImage(t, fltColLight, "right", 1.0, "flt_col_light")
+	critPx := fltColRight.RGBAAt(4, 22)
+	normPx := fltColNorm.RGBAAt(4, 22)
+	if int(critPx.R)-int(critPx.G) < 80 {
+		t.Fatalf("expected crit bar lines tinted red, got %+v", critPx)
+	}
+	if int(normPx.R)-int(normPx.G) > 20 {
+		t.Fatalf("expected normal bar lines neutral silver, got %+v", normPx)
 	}
 
 	if dir := os.Getenv("PUREUTILS_OVERLAY_PREVIEW_DIR"); dir != "" {
@@ -271,12 +366,74 @@ func TestCompactOverlayDimensionsAndPreviews(t *testing.T) {
 		saveOverlayPreview("taskbar_light", RenderTaskbarImage(snap, cfg, false, 1.0))
 		saveOverlayPreview("float_dark", RenderFloatingImage(snap, cfg, true, 1.0, false))
 		saveOverlayPreview("float_light", RenderFloatingImage(snap, cfg, false, 1.0, false))
-		saveOverlayPreview("float_collapsed_right", fltColRight)
-		saveOverlayPreview("float_collapsed_left", fltColLeft)
-		saveOverlayPreview("float_collapsed_top", fltColTop)
-		cfgNet := cfg.Clone()
-		cfgNet.FloatCollapsedMetrics = []string{"net_down", "net_up"}
-		saveOverlayPreview("float_collapsed_net", RenderFloatingImageAt(snap, cfgNet, true, 1.0, true, "right"))
-		saveOverlayPreview("float_collapsed_light", RenderFloatingImageAt(snap, cfg, false, 1.0, true, "right"))
+
+		warnSnap := collector.SystemSnapshot{CPUPercent: 88, RAMPct: 45}
+		colRightDark := RenderFloatingImageAt(normSnap, cfg, true, 1.0, true, "right")
+		colRightLight := fltColLight
+		colLeftDark := RenderFloatingImageAt(normSnap, cfg, true, 1.0, true, "left")
+		colTopDark := RenderFloatingImageAt(normSnap, cfg, true, 1.0, true, "top")
+		colFreeDark := RenderFloatingImageAt(normSnap, cfg, true, 1.0, true, "")
+		colWarnDark := RenderFloatingImageAt(warnSnap, cfg, true, 1.0, true, "right")
+		colCritDark := fltColRight
+		colRight150 := RenderFloatingImageAt(normSnap, cfg, true, 1.5, true, "right")
+
+		saveOverlayPreview("float_collapsed_right_dark", colRightDark)
+		saveOverlayPreview("float_collapsed_right_light", colRightLight)
+		saveOverlayPreview("float_collapsed_left_dark", colLeftDark)
+		saveOverlayPreview("float_collapsed_top_dark", colTopDark)
+		saveOverlayPreview("float_collapsed_free_dark", colFreeDark)
+		saveOverlayPreview("float_collapsed_warn_dark", colWarnDark)
+		saveOverlayPreview("float_collapsed_crit_dark", colCritDark)
+		saveOverlayPreview("float_collapsed_right_150", colRight150)
+
+		// Build a 4x zoomed comparison sheet on dark & light desktop backdrops for visual inspection.
+		const scale4 = 4
+		sheetW, sheetH := 760, 280
+		sheet := image.NewRGBA(image.Rect(0, 0, sheetW, sheetH))
+		fillRect := func(x0, y0, x1, y1 int, bg color.RGBA) {
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					sheet.SetRGBA(x, y, bg)
+				}
+			}
+		}
+		fillRect(0, 0, sheetW, sheetH/2, color.RGBA{R: 30, G: 41, B: 59, A: 255})
+		fillRect(0, sheetH/2, sheetW, sheetH, color.RGBA{R: 226, G: 232, B: 240, A: 255})
+		blit4x := func(src *image.RGBA, dstX, dstY int) {
+			sb := src.Bounds()
+			for sy := sb.Min.Y; sy < sb.Max.Y; sy++ {
+				for sx := sb.Min.X; sx < sb.Max.X; sx++ {
+					sp := src.RGBAAt(sx, sy)
+					sa := float64(sp.A) / 255.0
+					for dy := 0; dy < scale4; dy++ {
+						for dx := 0; dx < scale4; dx++ {
+							px := dstX + (sx-sb.Min.X)*scale4 + dx
+							py := dstY + (sy-sb.Min.Y)*scale4 + dy
+							bg := sheet.RGBAAt(px, py)
+							r := uint8(math.Min(255, float64(sp.R)+float64(bg.R)*(1-sa)))
+							g := uint8(math.Min(255, float64(sp.G)+float64(bg.G)*(1-sa)))
+							b := uint8(math.Min(255, float64(sp.B)+float64(bg.B)*(1-sa)))
+							sheet.SetRGBA(px, py, color.RGBA{R: r, G: g, B: b, A: 255})
+						}
+					}
+				}
+			}
+		}
+		blit4x(colLeftDark, 30, 24)
+		blit4x(colRightDark, 120, 24)
+		blit4x(colFreeDark, 210, 24)
+		blit4x(colTopDark, 300, 40)
+		blit4x(colWarnDark, 460, 24)
+		blit4x(colCritDark, 550, 24)
+		blit4x(colRight150, 640, 12)
+
+		blit4x(RenderFloatingImageAt(normSnap, cfg, false, 1.0, true, "left"), 30, sheetH/2+24)
+		blit4x(colRightLight, 120, sheetH/2+24)
+		blit4x(RenderFloatingImageAt(normSnap, cfg, false, 1.0, true, ""), 210, sheetH/2+24)
+		blit4x(RenderFloatingImageAt(normSnap, cfg, false, 1.0, true, "top"), 300, sheetH/2+40)
+		blit4x(RenderFloatingImageAt(warnSnap, cfg, false, 1.0, true, "right"), 460, sheetH/2+24)
+		blit4x(RenderFloatingImageAt(snap, cfg, false, 1.0, true, "right"), 550, sheetH/2+24)
+		blit4x(RenderFloatingImageAt(normSnap, cfg, false, 1.5, true, "right"), 640, sheetH/2+12)
+		saveOverlayPreview("float_collapsed_sheet_4x", sheet)
 	}
 }

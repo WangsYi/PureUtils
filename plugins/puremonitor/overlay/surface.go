@@ -477,12 +477,12 @@ func RenderTaskbarImage(snap collector.SystemSnapshot, cfg config.PureMonitorCon
 	return rgba
 }
 
-// RenderFloatingImage renders either the collapsed edge pill or expanded floating monitor card.
+// RenderFloatingImage renders either the collapsed two-line handle bar or expanded floating monitor card.
 func RenderFloatingImage(snap collector.SystemSnapshot, cfg config.PureMonitorConfig, dark bool, scale float64, collapsed bool) *image.RGBA {
 	return RenderFloatingImageAt(snap, cfg, dark, scale, collapsed, "right")
 }
 
-// RenderFloatingImageAt renders the floating monitor card or an edge-aware collapsed pill ("left", "right", "top", or "").
+// RenderFloatingImageAt renders the floating monitor card or an edge-aware collapsed two-line handle bar ("left", "right", "top", or "").
 func RenderFloatingImageAt(snap collector.SystemSnapshot, cfg config.PureMonitorConfig, dark bool, scale float64, collapsed bool, dockEdge string) *image.RGBA {
 	renderMu.Lock()
 	defer renderMu.Unlock()
@@ -497,7 +497,7 @@ func RenderFloatingImageAt(snap collector.SystemSnapshot, cfg config.PureMonitor
 	}
 
 	if collapsed {
-		return renderCollapsedFloatingPill(snap, cfg, fOpts, thres, th, fontPx, scale, dockEdge)
+		return renderCollapsedFloatingBar(snap, cfg, fOpts, thres, th, scale, dockEdge)
 	}
 
 	metrics := cfg.FloatMetrics
@@ -592,19 +592,27 @@ func RenderFloatingImageAt(snap collector.SystemSnapshot, cfg config.PureMonitor
 	return rgba
 }
 
-func collapsedPillMetrics(cfg config.PureMonitorConfig) []string {
-	src := cfg.FloatCollapsedMetrics
-	if len(src) == 0 {
-		src = []string{"cpu", "ram"}
+func collapsedBarAlertLevel(
+	snap collector.SystemSnapshot,
+	cfg config.PureMonitorConfig,
+	fOpts collector.FormatOptions,
+	thres collector.MetricAlertThresholds,
+) collector.MetricStatusLevel {
+	metrics := cfg.FloatMetrics
+	if len(metrics) == 0 {
+		metrics = []string{"cpu", "cpu_temp", "ram", "gpu", "gpu_temp"}
 	}
-	out := make([]string, 0, 2)
-	for _, m := range src {
-		if len(out) >= 2 {
-			break
+	best := collector.StatusNormal
+	for _, raw := range metrics {
+		_, _, lvl := collector.FormatMetricValue(collector.MetricID(raw), snap, fOpts, thres)
+		if lvl == collector.StatusCrit {
+			return collector.StatusCrit
 		}
-		out = append(out, m)
+		if lvl == collector.StatusWarn {
+			best = collector.StatusWarn
+		}
 	}
-	return out
+	return best
 }
 
 func drawAsymmetricRoundedRect(dc *gg.Context, x, y, w, h, rTL, rTR, rBR, rBL float64) {
@@ -633,244 +641,99 @@ func drawAsymmetricRoundedRect(dc *gg.Context, x, y, w, h, rTL, rTR, rBR, rBL fl
 	dc.ClosePath()
 }
 
-func renderCollapsedFloatingPill(
+func renderCollapsedFloatingBar(
 	snap collector.SystemSnapshot,
 	cfg config.PureMonitorConfig,
 	fOpts collector.FormatOptions,
 	thres collector.MetricAlertThresholds,
 	th OverlayTheme,
-	fontPx, scale float64,
+	scale float64,
 	dockEdge string,
 ) *image.RGBA {
 	edge := strings.ToLower(strings.TrimSpace(dockEdge))
-	metrics := collapsedPillMetrics(cfg)
+	alertLvl := collapsedBarAlertLevel(snap, cfg, fOpts, thres)
 
-	type pillItem struct {
-		id  collector.MetricID
-		lbl string
-		val string
-		lvl collector.MetricStatusLevel
+	lineCol := color.NRGBA{R: 51, G: 65, B: 85, A: 210}
+	rimCol := color.NRGBA{R: 15, G: 23, B: 42, A: 44}
+	if th.Dark {
+		lineCol = color.NRGBA{R: 226, G: 232, B: 240, A: 215}
+		rimCol = color.NRGBA{R: 255, G: 255, B: 255, A: 48}
 	}
-	items := make([]pillItem, 0, len(metrics))
-	for _, raw := range metrics {
-		id := collector.MetricID(raw)
-		lbl, val, lvl := collector.FormatMetricValue(id, snap, fOpts, thres)
-		items = append(items, pillItem{id: id, lbl: lbl, val: val, lvl: lvl})
+	switch alertLvl {
+	case collector.StatusCrit:
+		lineCol = th.Crit
+	case collector.StatusWarn:
+		lineCol = th.Warn
 	}
 
-	lblFace := getFace(fontUIBold, fontPx*0.74)
-	valFace := getFace(fontMono, fontPx*0.88)
-	rad := 10 * scale
-	gripCol := th.Muted
-	gripCol.A = 95
+	rad := 6.5 * scale
+	var w, h int
+	var rx, ry, rw, rh float64
+	var rTL, rTR, rBR, rBL float64
 
-	// Top-docked edge renders as a sleek Dynamic-Island horizontal mini capsule.
 	if edge == "top" {
-		padX := 10 * scale
-		itemGap := 12 * scale
-		gripH := 5 * scale
-		h := int(math.Round(27 * scale))
-
-		itemWidths := make([]float64, len(items))
-		totalW := padX * 2
-		for i, it := range items {
-			var lw float64
-			if ok, _, tag, _ := netMetricInfo(it.id, true, th); ok {
-				lw = 7.0*scale + 2.5*scale + measureTextWidth(lblFace, tag)
-			} else {
-				lw = 3.5*scale + 3.0*scale + measureTextWidth(lblFace, it.lbl)
-			}
-			vw := math.Max(measureTextWidth(valFace, it.val), 24*scale)
-			iw := lw + 4.5*scale + vw
-			itemWidths[i] = iw
-			totalW += iw
-			if i > 0 {
-				totalW += itemGap
-			}
-		}
-		w := int(math.Round(math.Max(68*scale, totalW)))
-		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
-		dc := gg.NewContextForRGBA(rgba)
-
-		dc.SetColor(th.Bg)
-		drawAsymmetricRoundedRect(dc, 0.5, -1, float64(w)-1, float64(h)+0.5, 0, 0, rad, rad)
-		dc.Fill()
-		dc.SetColor(th.Border)
-		dc.SetLineWidth(math.Max(1, scale))
-		drawAsymmetricRoundedRect(dc, 0.5, -1, float64(w)-1, float64(h)+0.5, 0, 0, rad, rad)
-		dc.Stroke()
-
-		gripW := 16 * scale
-		dc.SetColor(gripCol)
-		dc.DrawRoundedRectangle((float64(w)-gripW)/2, 2.2*scale, gripW, 2.0*scale, 1.0*scale)
-		dc.Fill()
-
-		cy := gripH + (float64(h)-gripH)*0.48
-		curX := padX
-		for i, it := range items {
-			if i > 0 {
-				sx := curX - itemGap*0.5
-				dc.SetColor(th.Border)
-				dc.SetLineWidth(math.Max(1, scale*0.75))
-				dc.DrawLine(sx, cy-5.5*scale, sx, cy+5.5*scale)
-				dc.Stroke()
-			}
-			if ok, down, tag, nCol := netMetricInfo(it.id, true, th); ok {
-				drawNetArrowIcon(dc, curX+3.2*scale, cy+0.4*scale, 6.8*scale, down, nCol)
-				dc.SetFontFace(lblFace)
-				dc.SetColor(nCol)
-				dc.DrawStringAnchored(tag, curX+9.0*scale, cy, 0, 0.36)
-			} else {
-				dc.SetColor(categoryAccentColor(it.id, it.lvl, th))
-				dc.DrawRoundedRectangle(curX, cy-3.2*scale, 2.4*scale, 6.4*scale, 1.2*scale)
-				dc.Fill()
-				dc.SetFontFace(lblFace)
-				dc.SetColor(th.Muted)
-				dc.DrawStringAnchored(it.lbl, curX+5.2*scale, cy, 0, 0.36)
-			}
-			dc.SetFontFace(valFace)
-			dc.SetColor(levelColor(it.lvl, it.id, th))
-			dc.DrawStringAnchored(it.val, curX+itemWidths[i], cy, 1, 0.36)
-			curX += itemWidths[i] + itemGap
-		}
-		return rgba
-	}
-
-	// Side-docked ("left" / "right") or undocked ("") vertical edge tab.
-	maxContentW := 36 * scale
-	for _, it := range items {
-		var lw float64
-		if ok, _, tag, _ := netMetricInfo(it.id, true, th); ok {
-			lw = 7.0*scale + 3.0*scale + measureTextWidth(lblFace, tag)
-		} else {
-			lw = 4.8*scale + measureTextWidth(lblFace, it.lbl)
-		}
-		vw := measureTextWidth(valFace, it.val)
-		if lw > maxContentW {
-			maxContentW = lw
-		}
-		if vw > maxContentW {
-			maxContentW = vw
+		w = int(math.Round(32 * scale))
+		h = int(math.Round(14 * scale))
+		rx, ry, rw, rh = 0.5, -1.5, float64(w)-1.0, float64(h)+1.0
+		rBL, rBR = rad, rad
+	} else {
+		w = int(math.Round(14 * scale))
+		h = int(math.Round(44 * scale))
+		rx, ry, rh = 0.5, 0.5, float64(h)-1.0
+		switch edge {
+		case "right":
+			rTL, rBL = rad, rad
+			rw = float64(w) + 1.0
+		case "left":
+			rTR, rBR = rad, rad
+			rx = -1.5
+			rw = float64(w) + 1.0
+		default:
+			rTL, rTR, rBR, rBL = rad, rad, rad, rad
+			rw = float64(w) - 1.0
 		}
 	}
-	padLeft := 8.0 * scale
-	padRight := 8.0 * scale
-	gripZone := 4.0 * scale
-	if edge == "left" {
-		padLeft += gripZone
-	} else if edge == "right" {
-		padRight += gripZone
-	}
-	w := int(math.Round(math.Max(54*scale, math.Min(78*scale, padLeft+maxContentW+padRight))))
-
-	padY := 5.5 * scale
-	slotH := 26.5 * scale
-	slotGap := 5.5 * scale
-	gaps := 0
-	if len(items) > 1 {
-		gaps = len(items) - 1
-	}
-	h := int(math.Round(padY*2 + float64(len(items))*slotH + float64(gaps)*slotGap))
 
 	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
 	dc := gg.NewContextForRGBA(rgba)
 
-	var rTL, rTR, rBR, rBL float64
-	rx, ry, rw, rh := 0.5, 0.5, float64(w)-1, float64(h)-1
-	switch edge {
-	case "right":
-		rTL, rBL = rad, rad
-		rw = float64(w) + 1
-	case "left":
-		rTR, rBR = rad, rad
-		rx = -1.5
-		rw = float64(w) + 1
-	default:
-		rTL, rTR, rBR, rBL = rad, rad, rad, rad
-	}
-
 	dc.SetColor(th.Bg)
 	drawAsymmetricRoundedRect(dc, rx, ry, rw, rh, rTL, rTR, rBR, rBL)
 	dc.Fill()
-	dc.SetColor(th.Border)
-	dc.SetLineWidth(math.Max(1, scale))
+
+	dc.SetColor(rimCol)
+	dc.SetLineWidth(math.Max(1, scale*0.9))
 	drawAsymmetricRoundedRect(dc, rx, ry, rw, rh, rTL, rTR, rBR, rBL)
 	dc.Stroke()
-	if th.Dark {
+
+	if th.Dark && edge != "top" {
 		dc.SetColor(th.Highlight)
 		dc.SetLineWidth(math.Max(1, scale*0.75))
 		dc.DrawLine(math.Max(3*scale, rTL), 1.0, float64(w)-math.Max(3*scale, rTR), 1.0)
 		dc.Stroke()
 	}
 
-	if edge == "right" || edge == "left" {
-		gripH := math.Min(float64(h)*0.36, 16*scale)
-		gripX := float64(w) - 4.5*scale
-		if edge == "left" {
-			gripX = 2.5 * scale
-		}
-		dc.SetColor(gripCol)
-		dc.DrawRoundedRectangle(gripX, (float64(h)-gripH)/2, 2.0*scale, gripH, 1.0*scale)
-		dc.Fill()
+	lineW := math.Max(1.5, 2.0*scale)
+	lineGap := math.Max(1.8, 2.0*scale)
+	cx := float64(w) * 0.5
+	x1 := cx - lineGap/2 - lineW
+	x2 := cx + lineGap/2
+
+	var lineH, ly float64
+	if edge == "top" {
+		lineH = 7.0 * scale
+		ly = 3.0 * scale
+	} else {
+		lineH = 22.0 * scale
+		ly = (float64(h) - lineH) * 0.5
 	}
 
-	contentL := padLeft
-	contentR := float64(w) - padRight
-	contentW := math.Max(12*scale, contentR-contentL)
-	if edge == "right" {
-		contentL -= 0.5 * scale
-	}
+	dc.SetColor(lineCol)
+	dc.DrawRoundedRectangle(x1, ly, lineW, lineH, lineW/2)
+	dc.Fill()
+	dc.DrawRoundedRectangle(x2, ly, lineW, lineH, lineW/2)
+	dc.Fill()
 
-	for i, it := range items {
-		sy := padY + float64(i)*(slotH+slotGap)
-		if i > 0 {
-			divY := sy - slotGap*0.5
-			dc.SetColor(th.Border)
-			dc.SetLineWidth(math.Max(1, scale*0.75))
-			dc.DrawLine(contentL, divY, contentR, divY)
-			dc.Stroke()
-		}
-
-		pct, hasBar := metricPercent(it.id, snap)
-		lblY := sy + 6.5*scale
-		valY := sy + 18.0*scale
-		if !hasBar {
-			lblY = sy + 7.5*scale
-			valY = sy + 19.5*scale
-		}
-
-		if ok, down, tag, nCol := netMetricInfo(it.id, true, th); ok {
-			drawNetArrowIcon(dc, contentL+3.2*scale, lblY+0.3*scale, 6.6*scale, down, nCol)
-			dc.SetFontFace(lblFace)
-			dc.SetColor(nCol)
-			dc.DrawStringAnchored(tag, contentL+8.8*scale, lblY, 0, 0.36)
-		} else {
-			dc.SetColor(categoryAccentColor(it.id, it.lvl, th))
-			dc.DrawRoundedRectangle(contentL, lblY-3.2*scale, 2.2*scale, 6.4*scale, 1.1*scale)
-			dc.Fill()
-			dc.SetFontFace(lblFace)
-			dc.SetColor(th.Muted)
-			dc.DrawStringAnchored(it.lbl, contentL+4.8*scale, lblY, 0, 0.36)
-		}
-
-		dc.SetFontFace(valFace)
-		dc.SetColor(levelColor(it.lvl, it.id, th))
-		dc.DrawStringAnchored(it.val, contentL, valY, 0, 0.36)
-
-		if hasBar {
-			barH := 2.2 * scale
-			by := sy + slotH - barH
-			dc.SetColor(th.BarTrack)
-			dc.DrawRoundedRectangle(contentL, by, contentW, barH, barH/2)
-			dc.Fill()
-			fillW := contentW * math.Min(1, math.Max(0, pct/100.0))
-			if fillW > 0 {
-				dc.SetColor(categoryAccentColor(it.id, it.lvl, th))
-				dc.DrawRoundedRectangle(contentL, by, math.Max(barH, fillW), barH, barH/2)
-				dc.Fill()
-			}
-		}
-	}
 	return rgba
 }
 

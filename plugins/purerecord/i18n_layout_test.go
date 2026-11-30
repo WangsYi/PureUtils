@@ -157,7 +157,6 @@ func newLayoutSession(p *Plugin, st recordState, drawer barDrawer) *recordSessio
 		includeCursor:       true,
 		state:               st,
 		backend:             fakeBackend{},
-		stopPollCh:          make(chan struct{}),
 		stats: engine.LiveStats{
 			ElapsedMs:     14000,
 			BytesWritten:  3400000,

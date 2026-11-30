@@ -49,7 +49,7 @@ func (p *Plugin) ID() string { return PluginID }
 func (p *Plugin) Info() purekit.PluginInfo {
 	return purekit.PluginInfo{
 		ID:          PluginID,
-		Name:        "PureRecord",
+		Name:        i18n.S("PureRecord（测试）", "PureRecord (Beta)"),
 		Description: i18n.S("区域/窗口/全屏/游戏轻量录屏、实时边框提示与微信一键直发", "Region/window/fullscreen/game recording, live border & WeChat export"),
 		Version:     core.AppVersion,
 		ModuleID:    core.ModuleRecord,
@@ -218,16 +218,17 @@ func (p *Plugin) Features() []purekit.Feature {
 		wKey = hk.RecordWindow
 		sKey = hk.RecordScreen
 	}
+	badge := i18n.S("PureRecord · 测试", "PureRecord · Beta")
 	return []purekit.Feature{
 		{
 			ID:       "purerecord.region",
 			PluginID: PluginID,
-			Title:    i18n.S("区域录屏", "Region Recording"),
+			Title:    i18n.S("区域录屏（测试）", "Region Recording (Beta)"),
 			Subtitle: i18n.S("拖拽框选屏幕区域录制，自动转为微信视频/动图并复制文件", "Drag a screen region to record and auto-export for WeChat"),
-			Keywords: []string{"record", "region", "video", "gif", "wechat", "录屏", "区域录屏", "微信"},
+			Keywords: []string{"record", "region", "video", "gif", "wechat", "录屏", "区域录屏", "微信", "测试", "beta"},
 			Command:  core.CmdRecordRegion,
 			Shortcut: rKey,
-			Badge:    "PureRecord",
+			Badge:    badge,
 			Icon:     pureui.IconVideoRec,
 			Run: func(_ context.Context, _ purekit.ActionInput) error {
 				p.StartRegionRecord()
@@ -237,12 +238,12 @@ func (p *Plugin) Features() []purekit.Feature {
 		{
 			ID:       "purerecord.window",
 			PluginID: PluginID,
-			Title:    i18n.S("窗口录屏", "Window Recording"),
+			Title:    i18n.S("窗口录屏（测试）", "Window Recording (Beta)"),
 			Subtitle: i18n.S("鼠标悬停高亮任意窗口，单击锁定句柄防遮挡录制", "Hover any window and click to lock WGC capture"),
-			Keywords: []string{"window", "record", "hwnd", "窗口录屏", "录制窗口"},
+			Keywords: []string{"window", "record", "hwnd", "窗口录屏", "录制窗口", "测试", "beta"},
 			Command:  core.CmdRecordWindow,
 			Shortcut: wKey,
-			Badge:    "PureRecord",
+			Badge:    badge,
 			Icon:     pureui.IconVideoRec,
 			Run: func(_ context.Context, _ purekit.ActionInput) error {
 				p.StartWindowRecord()
@@ -252,12 +253,12 @@ func (p *Plugin) Features() []purekit.Feature {
 		{
 			ID:       "purerecord.screen",
 			PluginID: PluginID,
-			Title:    i18n.S("全屏录屏", "Fullscreen Recording"),
+			Title:    i18n.S("全屏录屏（测试）", "Fullscreen Recording (Beta)"),
 			Subtitle: i18n.S("录制光标所在显示器全屏并按微信预设导出", "Record active monitor and export with WeChat presets"),
-			Keywords: []string{"screen", "monitor", "record", "全屏录屏", "整屏录制"},
+			Keywords: []string{"screen", "monitor", "record", "全屏录屏", "整屏录制", "测试", "beta"},
 			Command:  core.CmdRecordScreen,
 			Shortcut: sKey,
-			Badge:    "PureRecord",
+			Badge:    badge,
 			Icon:     pureui.IconVideoRec,
 			Run: func(_ context.Context, _ purekit.ActionInput) error {
 				p.StartFullscreenRecord()
@@ -267,11 +268,11 @@ func (p *Plugin) Features() []purekit.Feature {
 		{
 			ID:       "purerecord.game",
 			PluginID: PluginID,
-			Title:    i18n.S("游戏录屏", "Game Recording"),
+			Title:    i18n.S("游戏录屏（测试）", "Game Recording (Beta)"),
 			Subtitle: i18n.S("选择全屏/无边框游戏零注入录制，支持仅录游戏音频", "Zero-injection game recording with process audio isolation"),
-			Keywords: []string{"game", "fps", "record", "游戏录屏", "游戏录制"},
+			Keywords: []string{"game", "fps", "record", "游戏录屏", "游戏录制", "测试", "beta"},
 			Command:  core.CmdRecordGame,
-			Badge:    "PureRecord",
+			Badge:    badge,
 			Icon:     pureui.IconVideoRec,
 			Run: func(_ context.Context, _ purekit.ActionInput) error {
 				p.StartGameRecord()
@@ -288,7 +289,7 @@ func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 		{
 			ID:             "purerecord.region",
 			Command:        core.CmdRecordRegion,
-			Label:          i18n.S("区域录屏", "Region Recording"),
+			Label:          i18n.S("区域录屏（测试）", "Region Recording (Beta)"),
 			DefaultGesture: "",
 			CurrentGesture: func() string {
 				if p.host == nil {
@@ -309,7 +310,7 @@ func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 		{
 			ID:             "purerecord.window",
 			Command:        core.CmdRecordWindow,
-			Label:          i18n.S("窗口录屏", "Window Recording"),
+			Label:          i18n.S("窗口录屏（测试）", "Window Recording (Beta)"),
 			DefaultGesture: "",
 			CurrentGesture: func() string {
 				if p.host == nil {
@@ -330,7 +331,7 @@ func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 		{
 			ID:             "purerecord.screen",
 			Command:        core.CmdRecordScreen,
-			Label:          i18n.S("全屏录屏", "Screen Recording"),
+			Label:          i18n.S("全屏录屏（测试）", "Screen Recording (Beta)"),
 			DefaultGesture: "",
 			CurrentGesture: func() string {
 				if p.host == nil {
@@ -364,7 +365,7 @@ func (p *Plugin) TrayItems() []purekit.TrayItemSpec {
 			ID:          "purerecord.region",
 			Section:     purekit.TraySectionPrimary,
 			Kind:        purekit.TrayItemAction,
-			Label:       i18n.S("区域录屏", "Region Record"),
+			Label:       i18n.S("区域录屏（测试）", "Region Record (Beta)"),
 			Accelerator: rKey,
 			Command:     core.CmdRecordRegion,
 			OnClick:     p.StartRegionRecord,
@@ -373,7 +374,7 @@ func (p *Plugin) TrayItems() []purekit.TrayItemSpec {
 			ID:          "purerecord.window",
 			Section:     purekit.TraySectionPrimary,
 			Kind:        purekit.TrayItemAction,
-			Label:       i18n.S("窗口录屏", "Window Record"),
+			Label:       i18n.S("窗口录屏（测试）", "Window Record (Beta)"),
 			Accelerator: wKey,
 			Command:     core.CmdRecordWindow,
 			OnClick:     p.StartWindowRecord,
@@ -382,7 +383,7 @@ func (p *Plugin) TrayItems() []purekit.TrayItemSpec {
 			ID:          "purerecord.screen",
 			Section:     purekit.TraySectionPrimary,
 			Kind:        purekit.TrayItemAction,
-			Label:       i18n.S("全屏录屏", "Screen Record"),
+			Label:       i18n.S("全屏录屏（测试）", "Screen Record (Beta)"),
 			Accelerator: sKey,
 			Command:     core.CmdRecordScreen,
 			OnClick:     p.StartFullscreenRecord,
@@ -391,7 +392,7 @@ func (p *Plugin) TrayItems() []purekit.TrayItemSpec {
 			ID:      "purerecord.game",
 			Section: purekit.TraySectionPrimary,
 			Kind:    purekit.TrayItemAction,
-			Label:   i18n.S("游戏录屏", "Game Record"),
+			Label:   i18n.S("游戏录屏（测试）", "Game Record (Beta)"),
 			Command: core.CmdRecordGame,
 			OnClick: p.StartGameRecord,
 		},
@@ -410,7 +411,7 @@ func (p *Plugin) CLICommands() []purekit.CLICommandSpec {
 func (p *Plugin) SettingsTab() *purekit.SettingsTab {
 	return &purekit.SettingsTab{
 		ID:       PluginID,
-		Title:    i18n.S("PureRecord · 录屏转码", "PureRecord · Record"),
+		Title:    i18n.S("PureRecord · 录屏（测试）", "PureRecord · Record (Beta)"),
 		Subtitle: "",
 		Icon:     pureui.IconVideoRec,
 		Order:    15,

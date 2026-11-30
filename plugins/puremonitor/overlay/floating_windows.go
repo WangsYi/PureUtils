@@ -3,9 +3,11 @@
 package overlay
 
 import (
+	"math"
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"pureutils/pkg/purekit/config"
@@ -41,15 +43,21 @@ type floatingOverlay struct {
 	visible     bool
 	x, y        int
 	w, h        int
-	dockEdge    string // "" | "left" | "right" | "top"
-	collapsed   bool
-	hovered     bool
-	dragging    bool
-	dragOffsetX int32
-	dragOffsetY int32
-	tracking    bool
-	altTempOpen bool
-	menuOpen    bool
+	dockEdge           string // "" | "left" | "right" | "top"
+	collapsed          bool
+	hoverExpanded      bool
+	collapsedX         int
+	collapsedY         int
+	hasCollapsedPos    bool
+	edgeInited         bool
+	hovered            bool
+	dragging           bool
+	dragOffsetX        int32
+	dragOffsetY        int32
+	tracking           bool
+	altTempOpen        bool
+	menuOpen           bool
+	suppressHoverUntil time.Time
 
 	readyCh  chan struct{}
 	stopOnce sync.Once
@@ -84,9 +92,16 @@ func (f *floatingOverlay) Update(snap collector.SystemSnapshot, cfg config.PureM
 	if cfg.FloatX >= 0 && cfg.FloatY >= 0 && (cfg.FloatX != prevCfg.FloatX || cfg.FloatY != prevCfg.FloatY) && !f.dragging {
 		f.x = cfg.FloatX
 		f.y = cfg.FloatY
+		f.hasCollapsedPos = false
+		f.edgeInited = false
 	}
 	if cfg.FloatCollapsed != prevCfg.FloatCollapsed {
 		f.collapsed = cfg.FloatCollapsed
+		f.hoverExpanded = false
+		f.hasCollapsedPos = false
+	}
+	if !cfg.FloatAutoDock {
+		f.dockEdge = ""
 	}
 	hwnd := f.hwnd
 	f.mu.Unlock()
@@ -102,9 +117,16 @@ func (f *floatingOverlay) UpdateConfig(cfg config.PureMonitorConfig) {
 	if cfg.FloatX >= 0 && cfg.FloatY >= 0 && (cfg.FloatX != prevCfg.FloatX || cfg.FloatY != prevCfg.FloatY) && !f.dragging {
 		f.x = cfg.FloatX
 		f.y = cfg.FloatY
+		f.hasCollapsedPos = false
+		f.edgeInited = false
 	}
 	if cfg.FloatCollapsed != prevCfg.FloatCollapsed {
 		f.collapsed = cfg.FloatCollapsed
+		f.hoverExpanded = false
+		f.hasCollapsedPos = false
+	}
+	if !cfg.FloatAutoDock {
+		f.dockEdge = ""
 	}
 	hwnd := f.hwnd
 	f.mu.Unlock()
@@ -197,12 +219,9 @@ func (f *floatingOverlay) wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		case fltTimerCollapse:
 			procKillTimer.Call(hwnd, fltTimerCollapse)
 			f.mu.Lock()
-			canCollapse := f.cfg.FloatAutoDock && f.dockEdge != "" && !f.dragging && !f.hovered
-			if canCollapse {
-				f.collapsed = true
-			}
+			needRender := f.handleCollapseTimerLocked()
 			f.mu.Unlock()
-			if canCollapse {
+			if needRender {
 				f.render()
 			}
 		case fltTimerAltPoll:
@@ -222,22 +241,25 @@ func (f *floatingOverlay) wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		var pt winPoint
 		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 
+		now := time.Now()
 		f.mu.Lock()
-		f.hovered = true
+		inBounds := f.dragging || f.w <= 0 || pointInRect(int(pt.X), int(pt.Y), f.x, f.y, f.w, f.h)
 		needRender := false
-		if f.collapsed && f.cfg.FloatAutoDock {
-			f.collapsed = false
-			needRender = true
+		if inBounds {
+			needRender = f.handleHoverEnterLocked(now)
 		}
 		if f.dragging && !f.cfg.FloatLocked {
 			f.x = int(pt.X - f.dragOffsetX)
 			f.y = int(pt.Y - f.dragOffsetY)
+			f.hasCollapsedPos = false
 			f.clampToMonitorLocked()
 			needRender = true
 		}
 		f.mu.Unlock()
 
-		procKillTimer.Call(hwnd, fltTimerCollapse)
+		if inBounds {
+			procKillTimer.Call(hwnd, fltTimerCollapse)
+		}
 		if needRender {
 			f.render()
 		}
@@ -245,11 +267,10 @@ func (f *floatingOverlay) wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	case wmMouseLeave:
 		f.tracking = false
 		f.mu.Lock()
-		f.hovered = false
-		shouldTimer := f.cfg.FloatAutoDock && f.dockEdge != "" && !f.dragging
+		arm, delay := f.handleHoverLeaveLocked()
 		f.mu.Unlock()
-		if shouldTimer {
-			procSetTimer.Call(hwnd, fltTimerCollapse, 750, 0)
+		if arm {
+			procSetTimer.Call(hwnd, fltTimerCollapse, uintptr(delay), 0)
 		}
 		return 0
 	case wmLButtonDown:
@@ -259,6 +280,7 @@ func (f *floatingOverlay) wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			var pt winPoint
 			procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 			f.dragging = true
+			f.hasCollapsedPos = false
 			f.dragOffsetX = pt.X - int32(f.x)
 			f.dragOffsetY = pt.Y - int32(f.y)
 			procSetCapture.Call(hwnd)
@@ -267,22 +289,36 @@ func (f *floatingOverlay) wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmLButtonUp:
 		var moved bool
-		var nx, ny int
 		var col, lck, thr bool
 		f.mu.Lock()
 		if f.dragging {
 			f.dragging = false
+			f.tracking = false
 			procReleaseCapture.Call()
 			f.snapToEdgeLocked()
-			nx, ny = f.x, f.y
 			col, lck, thr = f.collapsed, f.cfg.FloatLocked, f.cfg.FloatClickThrough
 			moved = true
 		}
 		f.mu.Unlock()
 		if moved {
 			f.render()
+			f.mu.Lock()
+			nx, ny := f.x, f.y
+			f.mu.Unlock()
 			if f.onStateSave != nil {
 				go f.onStateSave(nx, ny, col, lck, thr)
+			}
+			var pt winPoint
+			procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			f.mu.Lock()
+			var arm bool
+			var delay uint32
+			if f.w > 0 && !pointInRect(int(pt.X), int(pt.Y), f.x, f.y, f.w, f.h) {
+				arm, delay = f.handleHoverLeaveLocked()
+			}
+			f.mu.Unlock()
+			if arm {
+				procSetTimer.Call(hwnd, fltTimerCollapse, uintptr(delay), 0)
 			}
 		}
 		return 0
@@ -352,15 +388,18 @@ func (f *floatingOverlay) showMenu(hwnd uintptr) {
 	col := f.collapsed
 	lck := f.cfg.FloatLocked
 	thr := f.cfg.FloatClickThrough
-	x, y := f.x, f.y
+	saveX, saveY := f.x, f.y
+	if col && f.hasCollapsedPos {
+		saveX, saveY = f.collapsedX, f.collapsedY
+	}
+	f.menuOpen = true
 	f.mu.Unlock()
 
-	collapseLbl := i18n.S("收起为边缘胶囊", "Collapse to Edge Pill")
+	collapseLbl := i18n.S("收起为极简竖线栏", "Collapse to Minimal Bar")
 	if col {
-		collapseLbl = i18n.S("展开悬浮窗", "Expand Floating Monitor")
+		collapseLbl = i18n.S("保持展开悬浮窗", "Keep Floating Monitor Expanded")
 	}
 
-	f.menuOpen = true
 	cmd := showPopupMenu(hwnd, []popupMenuEntry{
 		{ID: fltMenuDashboard, Label: i18n.S("打开硬件监控面板", "Open Hardware Dashboard")},
 		{ID: fltMenuCollapse, Label: collapseLbl},
@@ -370,7 +409,11 @@ func (f *floatingOverlay) showMenu(hwnd uintptr) {
 		{Separator: true},
 		{ID: fltMenuHide, Label: i18n.S("隐藏悬浮监控窗", "Hide Floating Monitor")},
 	})
+
+	f.mu.Lock()
 	f.menuOpen = false
+	f.mu.Unlock()
+
 	switch cmd {
 	case fltMenuDashboard:
 		if f.onDashboard != nil {
@@ -379,11 +422,19 @@ func (f *floatingOverlay) showMenu(hwnd uintptr) {
 	case fltMenuCollapse:
 		f.mu.Lock()
 		f.collapsed = !f.collapsed
+		f.hoverExpanded = false
+		f.hasCollapsedPos = false
 		newCol := f.collapsed
+		if newCol {
+			f.suppressHoverUntil = time.Now().Add(350 * time.Millisecond)
+		}
 		f.mu.Unlock()
 		f.render()
+		f.mu.Lock()
+		nx, ny := f.x, f.y
+		f.mu.Unlock()
 		if f.onStateSave != nil {
-			go f.onStateSave(x, y, newCol, lck, thr)
+			go f.onStateSave(nx, ny, newCol, lck, thr)
 		}
 	case fltMenuLock:
 		f.mu.Lock()
@@ -392,7 +443,7 @@ func (f *floatingOverlay) showMenu(hwnd uintptr) {
 		f.mu.Unlock()
 		f.render()
 		if f.onStateSave != nil {
-			go f.onStateSave(x, y, col, newLck, thr)
+			go f.onStateSave(saveX, saveY, col, newLck, thr)
 		}
 	case fltMenuThrough:
 		f.mu.Lock()
@@ -402,7 +453,7 @@ func (f *floatingOverlay) showMenu(hwnd uintptr) {
 		f.setTransparentStyle(hwnd, newThr)
 		f.render()
 		if f.onStateSave != nil {
-			go f.onStateSave(x, y, col, lck, newThr)
+			go f.onStateSave(saveX, saveY, col, lck, newThr)
 		}
 	case fltMenuSettings:
 		if f.onSettings != nil {
@@ -413,6 +464,101 @@ func (f *floatingOverlay) showMenu(hwnd uintptr) {
 			go f.onHide()
 		}
 	}
+
+	if cmd != fltMenuCollapse && cmd != fltMenuHide {
+		var pt winPoint
+		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+		f.mu.Lock()
+		outside := f.w > 0 && !pointInRect(int(pt.X), int(pt.Y), f.x, f.y, f.w, f.h)
+		var arm bool
+		var delay uint32
+		if outside {
+			arm, delay = f.handleHoverLeaveLocked()
+		}
+		f.mu.Unlock()
+		if arm {
+			procSetTimer.Call(hwnd, fltTimerCollapse, uintptr(delay), 0)
+		}
+	}
+}
+
+func pointInRect(px, py, x, y, w, h int) bool {
+	return w > 0 && h > 0 && px >= x && px < x+w && py >= y && py < y+h
+}
+
+func repositionFloatingRect(prevX, prevY, prevW, prevH, newW, newH int, edge string, wa winRect) (int, int) {
+	x, y := prevX, prevY
+	switch edge {
+	case "right":
+		x = int(wa.Right) - newW
+		if prevH > 0 && prevH != newH {
+			y = prevY + (prevH-newH)/2
+		}
+	case "left":
+		x = int(wa.Left)
+		if prevH > 0 && prevH != newH {
+			y = prevY + (prevH-newH)/2
+		}
+	case "top":
+		if prevW > 0 && prevW != newW {
+			x = prevX + (prevW-newW)/2
+		}
+		y = int(wa.Top)
+	default:
+		if prevW > 0 && prevW != newW {
+			x = prevX + (prevW-newW)/2
+		}
+		if prevH > 0 && prevH != newH {
+			y = prevY + (prevH-newH)/2
+		}
+	}
+	return clampRectToWorkArea(x, y, newW, newH, wa)
+}
+
+func (f *floatingOverlay) shouldRenderCollapsedLocked() bool {
+	return f.collapsed && !f.hoverExpanded && !f.dragging
+}
+
+func (f *floatingOverlay) handleHoverEnterLocked(now time.Time) bool {
+	f.hovered = true
+	if f.collapsed && !f.hoverExpanded && !f.dragging && !now.Before(f.suppressHoverUntil) {
+		if f.w > 0 && f.h > 0 {
+			f.collapsedX, f.collapsedY = f.x, f.y
+			f.hasCollapsedPos = true
+		}
+		f.hoverExpanded = true
+		return true
+	}
+	return false
+}
+
+func (f *floatingOverlay) handleHoverLeaveLocked() (bool, uint32) {
+	f.hovered = false
+	if f.dragging || f.menuOpen {
+		return false, 0
+	}
+	if f.hoverExpanded {
+		return true, 450
+	}
+	if f.cfg.FloatAutoDock && f.dockEdge != "" && !f.collapsed {
+		return true, 650
+	}
+	return false, 0
+}
+
+func (f *floatingOverlay) handleCollapseTimerLocked() bool {
+	if f.dragging || f.hovered || f.menuOpen {
+		return false
+	}
+	if f.hoverExpanded {
+		f.hoverExpanded = false
+		return true
+	}
+	if f.cfg.FloatAutoDock && f.dockEdge != "" && !f.collapsed {
+		f.collapsed = true
+		return true
+	}
+	return false
 }
 
 func clampRectToWorkArea(x, y, w, h int, wa winRect) (int, int) {
@@ -467,9 +613,10 @@ func (f *floatingOverlay) render() {
 	hwnd := f.hwnd
 	cfg := f.cfg
 	snap := f.snap
-	collapsed := f.collapsed
+	renderCollapsed := f.shouldRenderCollapsedLocked()
 	edge := f.dockEdge
-	prevW := f.w
+	needInitEdge := !f.edgeInited && f.x >= 0 && f.y >= 0
+	curX, curY := f.x, f.y
 	if f.x < 0 && edge == "" {
 		edge = "right"
 	}
@@ -489,42 +636,63 @@ func (f *floatingOverlay) render() {
 	f.setTransparentStyle(hwnd, cfg.FloatClickThrough && !f.altTempOpen)
 
 	scale := windowScale(hwnd)
+	if needInitEdge {
+		if cfg.FloatAutoDock {
+			estW := int(math.Round(160 * scale))
+			if renderCollapsed {
+				estW = int(math.Round(14 * scale))
+			}
+			wa := monitorWorkRectAt(int32(curX), int32(curY))
+			switch {
+			case curX-int(wa.Left) <= 18:
+				edge = "left"
+			case int(wa.Right)-(curX+estW) <= 18:
+				edge = "right"
+			case curY-int(wa.Top) <= 18:
+				edge = "top"
+			default:
+				edge = ""
+			}
+		} else {
+			edge = ""
+		}
+		f.mu.Lock()
+		f.dockEdge = edge
+		f.edgeInited = true
+		f.mu.Unlock()
+	}
+
 	dark := isSystemDarkTheme(cfg.Theme)
-	img := RenderFloatingImageAt(snap, cfg, dark, scale, collapsed, edge)
+	img := RenderFloatingImageAt(snap, cfg, dark, scale, renderCollapsed, edge)
 	if img == nil {
 		return
 	}
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 
 	f.mu.Lock()
+	prevW, prevH := f.w, f.h
 	f.w, f.h = w, h
 	if f.x < 0 || f.y < 0 {
 		wa := monitorWorkRectAt(0, 0)
 		f.dockEdge = "right"
-		if collapsed {
-			f.x = int(wa.Right) - w
-		} else {
-			f.x = int(wa.Right) - w - 14
-		}
+		f.edgeInited = true
+		f.x = int(wa.Right) - w
 		f.y = int(wa.Top) + (wa.Height()-h)/2
+	} else if renderCollapsed && f.hasCollapsedPos {
+		f.x, f.y = f.collapsedX, f.collapsedY
+		f.hasCollapsedPos = false
+		wa := monitorWorkRectAt(int32(f.x+w/2), int32(f.y+h/2))
+		f.x, f.y = repositionFloatingRect(f.x, f.y, w, h, w, h, f.dockEdge, wa)
 	} else {
-		wa := monitorWorkRectAt(int32(f.x+prevW/2), int32(f.y+h/2))
-		switch f.dockEdge {
-		case "right":
-			f.x = int(wa.Right) - w
-			f.clampToMonitorLocked()
-		case "left":
-			f.x = int(wa.Left)
-			f.clampToMonitorLocked()
-		case "top":
-			if prevW > 0 && prevW != w {
-				f.x = f.x + (prevW-w)/2
-			}
-			f.y = int(wa.Top)
-			f.clampToMonitorLocked()
-		default:
-			f.clampToMonitorLocked()
+		mx, my := f.x, f.y
+		if prevW > 0 {
+			mx = f.x + prevW/2
 		}
+		if prevH > 0 {
+			my = f.y + prevH/2
+		}
+		wa := monitorWorkRectAt(int32(mx), int32(my))
+		f.x, f.y = repositionFloatingRect(f.x, f.y, prevW, prevH, w, h, f.dockEdge, wa)
 	}
 	px, py := f.x, f.y
 	f.mu.Unlock()

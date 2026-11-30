@@ -253,8 +253,8 @@ func TestPureRecordSettingsTabPersistence(t *testing.T) {
 		})
 	}, 720, 1400)
 	st.Frame()
-	if !st.HasText("默认微信预置与导出路径") || !st.HasText("录制、音频与取景框行为") || !st.HasText("录屏转码原生引擎") {
-		t.Fatalf("PureRecord settings tab missing cards: %v", st.Texts())
+	if !st.HasText("默认微信预置与导出路径") || !st.HasText("录制、音频与取景框行为") || !st.HasText("录屏转码原生引擎") || !st.HasText("测试") {
+		t.Fatalf("PureRecord settings tab missing cards/beta badge: %v", st.Texts())
 	}
 	if err := st.Click("微信动图/表情 · ≤980KB"); err != nil {
 		t.Fatalf("click WeChat GIF preset: %v", err)
@@ -310,6 +310,9 @@ func TestPureRecordBarInteractionsAndMicaTheme(t *testing.T) {
 	tt.SetDark(true)
 	tt.Frame()
 	tt.Advance(500 * time.Millisecond)
+	if !tt.HasText("测试") {
+		t.Fatalf("expected beta badge on ready dock, got %v", tt.Texts())
+	}
 
 	// Toggle system audio, microphone, and cursor buttons while preset is MP4.
 	if err := tt.Click("系统声音"); err != nil {
@@ -348,4 +351,201 @@ func TestPureRecordBarInteractionsAndMicaTheme(t *testing.T) {
 	if tt.Image() == nil {
 		t.Fatal("expected non-nil rendered Light Mica bar image")
 	}
+}
+
+type fakeLiveSession struct {
+	mu           sync.Mutex
+	rawPath      string
+	started      bool
+	paused       bool
+	stopped      bool
+	elapsedMs    int64
+	bytesWritten int64
+}
+
+func (f *fakeLiveSession) Start() error {
+	f.mu.Lock()
+	f.started = true
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeLiveSession) SetPaused(p bool) error {
+	f.mu.Lock()
+	f.paused = p
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeLiveSession) Stop() error {
+	f.mu.Lock()
+	f.stopped = true
+	path := f.rawPath
+	f.mu.Unlock()
+	if path != "" {
+		return os.WriteFile(path, []byte("mock-raw-mp4"), 0o644)
+	}
+	return nil
+}
+
+func (f *fakeLiveSession) Stats() (engine.LiveStats, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return engine.LiveStats{
+		ElapsedMs:     f.elapsedMs,
+		BytesWritten:  f.bytesWritten,
+		Active:        f.started && !f.stopped,
+		Paused:        f.paused,
+		CaptureMethod: "WGC",
+	}, nil
+}
+
+func (f *fakeLiveSession) Close() {}
+
+type fakeRecordingBackend struct {
+	fakeBackend
+	mu       sync.Mutex
+	sessions []*fakeLiveSession
+}
+
+func (b *fakeRecordingBackend) Start(req engine.CaptureRequest) (engine.LiveSession, error) {
+	ls := &fakeLiveSession{
+		rawPath:      req.OutputPath,
+		bytesWritten: 128 * 1024,
+	}
+	b.mu.Lock()
+	b.sessions = append(b.sessions, ls)
+	b.mu.Unlock()
+	return ls, nil
+}
+
+func TestPureRecordLiveTimerAdvancesAcrossRepeatRecordingsAndPause(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	cfg := p.Config()
+	cfg.SaveFolder = t.TempDir()
+	cfg.AutoCopyFile = false
+	cfg.DefaultPreset = config.RecordPresetWeChatVideo24M
+	if err := p.ApplyConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	p.StartRegionRecordForRect(core.RectI{X: 0, Y: 0, W: 640, H: 480})
+	s := p.session
+	if s == nil {
+		t.Fatal("expected active session")
+	}
+	rb := &fakeRecordingBackend{}
+	s.backend = rb
+
+	// 1st recording: even if fakeLiveSession reports ElapsedMs=0, wall-clock fallback & pollLoop must advance timer.
+	s.startRecording()
+	s.mu.Lock()
+	st := s.state
+	s.mu.Unlock()
+	if st != recordStateRecording {
+		t.Fatalf("state = %v, want recordStateRecording", st)
+	}
+
+	tt := ui.NewTester(s.view, recordBarLiveWidthDIP, recordBarLiveHeightDIP)
+	tt.Frame()
+	if !tt.HasText("00:00") {
+		t.Fatalf("expected initial live bar timer 00:00, got %v", tt.Texts())
+	}
+
+	time.Sleep(650 * time.Millisecond)
+	s.mu.Lock()
+	e1 := s.stats.ElapsedMs
+	s.recStartedAt = s.recStartedAt.Add(-900 * time.Millisecond)
+	s.mu.Unlock()
+	if e1 < 400 {
+		t.Fatalf("expected 1st recording pollLoop ElapsedMs >= 400ms, got %dms", e1)
+	}
+	time.Sleep(320 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("00:01") {
+		t.Fatalf("expected live bar timer to advance to 00:01, got %v", tt.Texts())
+	}
+
+	// Pause must freeze elapsed time; resume must continue advancing without counting paused time.
+	s.togglePause()
+	time.Sleep(300 * time.Millisecond)
+	s.mu.Lock()
+	st = s.state
+	pausedElapsed := s.stats.ElapsedMs
+	s.mu.Unlock()
+	if st != recordStatePaused {
+		t.Fatalf("state = %v, want recordStatePaused", st)
+	}
+	time.Sleep(350 * time.Millisecond)
+	s.mu.Lock()
+	pausedAfter := s.stats.ElapsedMs
+	s.mu.Unlock()
+	if pausedAfter != pausedElapsed {
+		t.Fatalf("expected elapsed frozen while paused (%d -> %d)", pausedElapsed, pausedAfter)
+	}
+
+	s.togglePause()
+	time.Sleep(350 * time.Millisecond)
+	s.mu.Lock()
+	st = s.state
+	resumedElapsed := s.stats.ElapsedMs
+	s.mu.Unlock()
+	if st != recordStateRecording || resumedElapsed <= pausedElapsed {
+		t.Fatalf("expected resumed elapsed > %d, got state=%v elapsed=%d", pausedElapsed, st, resumedElapsed)
+	}
+
+	// Stop -> "Record Again" -> 2nd recording on the same recordSession must also run pollLoop & advance timer.
+	s.stopAndExport()
+	s.mu.Lock()
+	st = s.state
+	res := s.exportRes
+	s.mu.Unlock()
+	if st != recordStateDone || res == nil {
+		t.Fatalf("expected recordStateDone with exportRes after stopAndExport, got state=%v res=%+v", st, res)
+	}
+
+	s.mu.Lock()
+	s.state = recordStateReady
+	s.drawer = drawerNone
+	s.exportRes = nil
+	s.statusNote = ""
+	s.stats = engine.LiveStats{}
+	s.recStartedAt = time.Time{}
+	s.recPausedAt = time.Time{}
+	s.recPausedDur = 0
+	s.mu.Unlock()
+
+	s.startRecording()
+	tt.Frame()
+	if !tt.HasText("00:00") {
+		t.Fatalf("expected 2nd recording timer reset to 00:00, got %v", tt.Texts())
+	}
+
+	time.Sleep(650 * time.Millisecond)
+	s.mu.Lock()
+	e2 := s.stats.ElapsedMs
+	s.recStartedAt = s.recStartedAt.Add(-900 * time.Millisecond)
+	s.mu.Unlock()
+	if e2 < 400 {
+		t.Fatalf("expected 2nd recording pollLoop ElapsedMs >= 400ms, got %dms", e2)
+	}
+	time.Sleep(320 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("00:01") {
+		t.Fatalf("expected 2nd recording live bar timer to advance to 00:01, got %v", tt.Texts())
+	}
+	rb.mu.Lock()
+	sessCount := len(rb.sessions)
+	rb.mu.Unlock()
+	if sessCount != 2 {
+		t.Fatalf("expected 2 live sessions started, got %d", sessCount)
+	}
+
+	s.cancel()
 }

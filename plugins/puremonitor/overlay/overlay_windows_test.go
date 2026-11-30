@@ -78,6 +78,34 @@ func TestPureOverlayGeometryCalculations(t *testing.T) {
 		t.Fatalf("autoDock=false edge = %q, want empty", edge)
 	}
 
+	// repositionFloatingRect: edge anchoring and collapsed containment inside expanded card
+	expW, expH := 160, 160
+	colW, colH := 14, 44
+	rx, ry := repositionFloatingRect(1906, 300, colW, colH, expW, expH, "right", wa)
+	if rx != 1920-expW || ry != 300+(colH-expH)/2 {
+		t.Fatalf("right expand = (%d, %d)", rx, ry)
+	}
+	if !pointInRect(1910, 310, rx, ry, expW, expH) {
+		t.Fatalf("collapsed cursor should remain inside right-expanded card")
+	}
+	lx2, ly2 := repositionFloatingRect(0, 300, colW, colH, expW, expH, "left", wa)
+	if lx2 != 0 || ly2 != 300+(colH-expH)/2 || !pointInRect(4, 310, lx2, ly2, expW, expH) {
+		t.Fatalf("left expand = (%d, %d)", lx2, ly2)
+	}
+	tx, ty := repositionFloatingRect(900, 0, 32, 14, expW, expH, "top", wa)
+	if ty != 0 || tx != 900+(32-expW)/2 || !pointInRect(910, 6, tx, ty, expW, expH) {
+		t.Fatalf("top expand = (%d, %d)", tx, ty)
+	}
+	fx2, fy2 := repositionFloatingRect(500, 300, colW, colH, expW, expH, "", wa)
+	if fx2 != 500+(colW-expW)/2 || fy2 != 300+(colH-expH)/2 || !pointInRect(505, 320, fx2, fy2, expW, expH) {
+		t.Fatalf("free expand = (%d, %d)", fx2, fy2)
+	}
+	// Bottom corner clamping
+	bx, by := repositionFloatingRect(1906, 996, colW, colH, expW, expH, "right", wa)
+	if bx != 1920-expW || by != 1040-expH {
+		t.Fatalf("bottom-right clamp expand = (%d, %d)", bx, by)
+	}
+
 	// computeGameHUDCoords corners
 	if x, y := computeGameHUDCoords(0, 0, 1920, 1080, 200, 100, "top_left", 1.0); x != 14 || y != 14 {
 		t.Fatalf("top_left = (%d, %d)", x, y)
@@ -304,5 +332,81 @@ func TestEnsureAboveTaskbarPreservesPopupMenuOrder(t *testing.T) {
 	ensureAboveTaskbar(mockOverlay, mockTray, true)
 	if !isWindowAbove(mockOverlay, mockTray) {
 		t.Fatal("expected mockOverlay recovered above topmost mockTray")
+	}
+}
+
+func TestFloatingHoverExpandAndCollapseStateMachine(t *testing.T) {
+	// Case 1: Manually collapsed with FloatAutoDock=false and dockEdge="" still expands on hover and re-collapses on leave.
+	f := &floatingOverlay{
+		cfg: config.PureMonitorConfig{
+			FloatAutoDock:  false,
+			FloatCollapsed: true,
+		},
+		x:         500,
+		y:         300,
+		w:         14,
+		h:         44,
+		dockEdge:  "",
+		collapsed: true,
+	}
+	if !f.shouldRenderCollapsedLocked() {
+		t.Fatal("expected initial collapsed render")
+	}
+	now := time.Now()
+	if !f.handleHoverEnterLocked(now) {
+		t.Fatal("expected hover enter to expand manually collapsed free bar")
+	}
+	if !f.hoverExpanded || !f.hasCollapsedPos || f.collapsedX != 500 || f.collapsedY != 300 {
+		t.Fatalf("unexpected hover enter state: hoverExpanded=%v hasPos=%v (%d,%d)", f.hoverExpanded, f.hasCollapsedPos, f.collapsedX, f.collapsedY)
+	}
+	if f.shouldRenderCollapsedLocked() {
+		t.Fatal("expected expanded render while hoverExpanded=true")
+	}
+
+	arm, delay := f.handleHoverLeaveLocked()
+	if !arm || delay != 450 {
+		t.Fatalf("expected 450ms hover collapse timer, got arm=%v delay=%d", arm, delay)
+	}
+	if !f.handleCollapseTimerLocked() {
+		t.Fatal("expected collapse timer to revert hoverExpanded")
+	}
+	if f.hoverExpanded || !f.collapsed || !f.shouldRenderCollapsedLocked() {
+		t.Fatalf("expected re-collapsed state after timer: hoverExpanded=%v collapsed=%v", f.hoverExpanded, f.collapsed)
+	}
+
+	// Case 2: suppressHoverUntil blocks immediate re-expand, then permits once elapsed.
+	f.suppressHoverUntil = now.Add(350 * time.Millisecond)
+	if f.handleHoverEnterLocked(now.Add(100 * time.Millisecond)) {
+		t.Fatal("expected hover enter suppressed during cooldown")
+	}
+	if !f.handleHoverEnterLocked(now.Add(400 * time.Millisecond)) {
+		t.Fatal("expected hover enter enabled after cooldown")
+	}
+
+	// Case 3: menuOpen blocks auto-collapse timer & arming.
+	f.menuOpen = true
+	if arm, _ := f.handleHoverLeaveLocked(); arm {
+		t.Fatal("menuOpen must block hover leave timer")
+	}
+	if f.handleCollapseTimerLocked() {
+		t.Fatal("menuOpen must block collapse timer")
+	}
+	f.menuOpen = false
+
+	// Case 4: FloatAutoDock=true on right edge auto-collapses when expanded and mouse leaves.
+	f2 := &floatingOverlay{
+		cfg: config.PureMonitorConfig{
+			FloatAutoDock:  true,
+			FloatCollapsed: false,
+		},
+		dockEdge:  "right",
+		collapsed: false,
+	}
+	arm2, delay2 := f2.handleHoverLeaveLocked()
+	if !arm2 || delay2 != 650 {
+		t.Fatalf("expected 650ms auto-dock collapse timer, got arm=%v delay=%d", arm2, delay2)
+	}
+	if !f2.handleCollapseTimerLocked() || !f2.collapsed {
+		t.Fatalf("expected auto-dock timer to collapse docked overlay")
 	}
 }

@@ -428,11 +428,11 @@ func (v *settingsTabView) renderDisplayCard(c *ui.Context, pal pureui.Palette) {
 		})
 
 		ui.Divider(c)
-		pureui.SettingRowTip(c, i18n.S("启用可收起悬浮监控窗", "Show Collapsible Floating Monitor"), i18n.S("拖至屏幕左/右/上边缘自动贴边，鼠标移开收起成胶囊，悬停展开", "Dock to left/right/top edges; collapses into a compact pill until hovered"), pal, func() {
+		pureui.SettingRowTip(c, i18n.S("启用可收起悬浮监控窗", "Show Collapsible Floating Monitor"), i18n.S("拖至屏幕左/右/上边缘自动贴边，收起后仅保留极简双竖线栏，鼠标悬停展开详情", "Dock to left/right/top edges; collapses to a minimal two-line bar and expands on hover"), pal, func() {
 			ui.Switch(c, &v.draft.ShowFloating).Label(i18n.S("开关：启用悬浮监控窗", "Toggle: Floating monitor"))
 		})
 		ui.Divider(c)
-		pureui.SettingRow(c, i18n.S("靠边自动贴边收起", "Auto-Dock & Edge Collapse"), "", pal, func() {
+		pureui.SettingRowTip(c, i18n.S("靠边自动贴边收起", "Auto-Dock & Edge Collapse"), i18n.S("贴近屏幕边缘且鼠标移开后自动收起为双竖线栏，鼠标放上即可查看详情", "Auto-collapses into a slim two-line bar when docked; hover anytime to view details"), pal, func() {
 			ui.Switch(c, &v.draft.FloatAutoDock).Label(i18n.S("开关：自动贴边收起", "Toggle: Auto-dock collapse"))
 		})
 		ui.Divider(c)
@@ -478,16 +478,6 @@ func (v *settingsTabView) renderMetricsAndThresholdsCard(c *ui.Context, pal pure
 		pureui.SettingBlock(c, i18n.S("悬浮窗显示指标", "Floating Window Metrics"), "", pal, func() {
 			v.renderMetricTogglePills(c, pal, &v.draft.FloatMetrics, "all", 0)
 		})
-		ui.Divider(c)
-		pureui.SettingBlockTip(
-			c,
-			i18n.S("悬浮窗收起显示指标（最多 2 项）", "Collapsed Floating Pill Metrics (Max 2)"),
-			i18n.S("悬浮窗贴边收起后在迷你胶囊上展示的 1~2 项核心指标", "Select 1 or 2 metrics shown on the collapsed edge pill"),
-			pal,
-			func() {
-				v.renderMetricTogglePills(c, pal, &v.draft.FloatCollapsedMetrics, "all", 2)
-			},
-		)
 		ui.Divider(c)
 		v.nicLabel = v.adapterLabelFromConfig(v.draft.SelectedNetAdapter)
 		pureui.SettingRow(c, i18n.S("监控网卡", "Network Adapter"), "", pal, func() {

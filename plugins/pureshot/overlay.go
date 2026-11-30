@@ -1520,7 +1520,7 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				s.actionPill(c, pureui.IconScrollLong, i18n.S("长截图", "Scroll"), i18n.S("滚动长截图 (L)", "Scrolling capture (L)"), false, pal, s.startScrollFromSelection)
 				if s.plugin != nil && s.plugin.canScreenRecord() {
-					s.actionPill(c, pureui.IconVideoRec, i18n.S("录屏", "Record"), i18n.S("录制选中区域 (R)", "Record selected region (R)"), false, pal, s.startRecordFromSelection)
+					s.actionPill(c, pureui.IconVideoRec, i18n.S("录屏(测试)", "Record (Beta)"), i18n.S("录制选中区域（测试功能） (R)", "Record selected region (Beta) (R)"), false, pal, s.startRecordFromSelection)
 				}
 				s.actionPill(c, pureui.IconCopy, i18n.S("复制", "Copy"), i18n.S("复制到剪贴板 (Ctrl+C)", "Copy to clipboard (Ctrl+C)"), false, pal, func() { s.finish("copy") })
 				s.actionPill(c, pureui.IconSave, i18n.S("保存", "Save"), i18n.S("保存到文件 (Ctrl+S)", "Save to file (Ctrl+S)"), false, pal, func() { s.finish("save") })

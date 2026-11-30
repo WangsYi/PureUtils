@@ -696,7 +696,7 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 		}
 		builtins := []builtinRow{
 			{"pureshot", "PureShot", core.ModuleCapture, "PureShot", i18n.S("区域/整屏/滚动长截图、9 种标注与置顶悬浮贴图", "Region/full-screen/scrolling capture, 9 annotations & pins"), h.app.compiled.Capture, &h.modDraft.Capture},
-			{"purerecord", "PureRecord", core.ModuleRecord, "PureRecord", i18n.S("区域/窗口/全屏/游戏录屏、实时边框提示与微信预设直发", "Region/window/fullscreen/game recording, live border & WeChat export"), h.app.compiled.Record, &h.modDraft.Record},
+			{"purerecord", "PureRecord", core.ModuleRecord, i18n.S("PureRecord（测试）", "PureRecord (Beta)"), i18n.S("区域/窗口/全屏/游戏录屏、实时边框提示与微信预设直发", "Region/window/fullscreen/game recording, live border & WeChat export"), h.app.compiled.Record, &h.modDraft.Record},
 			{"pureclip", "PureClip", core.ModuleHistory, "PureClip", i18n.S("自动监听文本/富文本/图片/文件并持久化检索", "Auto-capture text/rich text/images/files with instant search"), h.app.compiled.History, &h.modDraft.History},
 			{"pureimage", "PureImage", core.ModuleViewer, "PureImage", i18n.S("支持 JPEG Turbo/HEIC/AVIF/JXL/RAW、动图与资源管理器空格预览", "JPEG Turbo/HEIC/AVIF/JXL/RAW, animations & Explorer space preview"), h.app.compiled.Viewer, &h.modDraft.Viewer},
 			{"purevideo", "PureVideo", core.ModuleVideo, "PureVideo", i18n.S("内置 libmpv 硬件解码，支持 21 种常见视频格式与外挂字幕", "Built-in libmpv hardware decoding for 21 formats & external subtitles"), h.app.compiled.Video, &h.modDraft.Video},
