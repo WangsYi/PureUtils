@@ -1,0 +1,351 @@
+//go:build windows
+
+package purerecord
+
+import (
+	"context"
+	"image"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"pureutils/pkg/purekit"
+	"pureutils/pkg/purekit/clipboard"
+	"pureutils/pkg/purekit/config"
+	"pureutils/pkg/purekit/core"
+	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
+	"pureutils/pkg/purekit/storage"
+	pureui "pureutils/pkg/purekit/ui"
+	"pureutils/plugins/purerecord/engine"
+)
+
+type fakeClipboardIO struct {
+	mu      sync.Mutex
+	content *core.ClipboardContent
+}
+
+func (f *fakeClipboardIO) Read() (*core.ClipboardContent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.content == nil {
+		return nil, nil
+	}
+	cp := *f.content
+	cp.Files = append([]string(nil), f.content.Files...)
+	return &cp, nil
+}
+
+func (f *fakeClipboardIO) ReadImagePNG() ([]byte, error) { return nil, nil }
+
+func (f *fakeClipboardIO) Write(c *core.ClipboardContent) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c == nil {
+		f.content = nil
+		return nil
+	}
+	cp := *c
+	cp.Files = append([]string(nil), c.Files...)
+	f.content = &cp
+	return nil
+}
+
+type mockHost struct {
+	paths    core.Paths
+	cfgMgr   *config.Manager
+	storeMgr *storage.Manager
+	bus      *purekit.Bus
+	clip     *clipboard.Manager
+	hostCfg  config.HostConfig
+	notices  []string
+}
+
+func newTestHost(t *testing.T) *mockHost {
+	t.Helper()
+	home := t.TempDir()
+	paths := core.Paths{
+		Home:     home,
+		DB:       filepath.Join(home, "pureutils.db"),
+		Settings: filepath.Join(home, "settings.json"),
+		Images:   filepath.Join(home, "images"),
+		Logs:     filepath.Join(home, "logs"),
+	}
+	cfgMgr, err := config.Open(paths.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeMgr, err := storage.NewManager(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fio := &fakeClipboardIO{}
+	return &mockHost{
+		paths:    paths,
+		cfgMgr:   cfgMgr,
+		storeMgr: storeMgr,
+		bus:      purekit.NewBus(),
+		clip:     clipboard.NewManager(fio, nil, func() string { return "" }, clipboard.ManagerOptions{Debounce: 20 * time.Millisecond}),
+		hostCfg:  config.DefaultHostConfig(),
+	}
+}
+
+func (h *mockHost) Config(id string) config.Section            { return h.cfgMgr.Section(id) }
+func (h *mockHost) HostConfig() config.HostConfig              { return h.hostCfg.Clone() }
+func (h *mockHost) SaveHostConfig(c config.HostConfig) error { h.hostCfg = c.Clone(); return nil }
+func (h *mockHost) Storage(id string) storage.PluginStorage    { return h.storeMgr.Plugin(id) }
+func (h *mockHost) Clipboard() clipboard.Service               { return h.clip }
+func (h *mockHost) Bus() *purekit.Bus                          { return h.bus }
+func (h *mockHost) Log() *core.Logger                          { return nil }
+func (h *mockHost) Notify(title, body string)                  { h.notices = append(h.notices, title+": "+body) }
+func (h *mockHost) Headless() bool                             { return true }
+func (h *mockHost) Paths() core.Paths                          { return h.paths }
+func (h *mockHost) ModuleEnabled(id core.ModuleID) bool        { return true }
+func (h *mockHost) ReloadHotkeys()                             {}
+func (h *mockHost) RebuildTray()                               {}
+func (h *mockHost) OpenSettings(string)                        {}
+func (h *mockHost) ExecuteCommand(core.Command, ...string)     {}
+func (h *mockHost) HotkeyError(core.Command) string            { return "" }
+func (h *mockHost) SetGlobalHookSuppressed(string, bool)       {}
+func (h *mockHost) IsGlobalHookSuppressed() bool               { return false }
+func (h *mockHost) NotifyWindowClosed()                        {}
+
+type fakeBackend struct{}
+
+func (fakeBackend) Name() string        { return "fake-engine" }
+func (fakeBackend) Available() bool     { return true }
+func (fakeBackend) SupportsPause() bool { return true }
+func (fakeBackend) SupportsAudio() bool { return true }
+func (fakeBackend) Start(engine.CaptureRequest) (engine.LiveSession, error) {
+	return nil, nil
+}
+func (fakeBackend) ProbeMedia(string) (engine.MediaInfo, error) {
+	return engine.MediaInfo{
+		Width: 1280, Height: 720, FPS: 30, DurationSec: 6,
+		SizeBytes: 512, VideoCodec: "h264", PixFmt: "yuv420p",
+		AudioCodec: "aac", HasAudio: true, FastStart: true,
+	}, nil
+}
+func (fakeBackend) TranscodeMP4(_ context.Context, _, outPath string, _ engine.MP4TranscodePlan, _ bool) error {
+	return os.WriteFile(outPath, []byte("mock-mp4"), 0o644)
+}
+func (fakeBackend) TranscodeGIF(_ context.Context, _, outPath string, _ engine.GIFTranscodePlan) error {
+	return os.WriteFile(outPath, []byte("GIF89a-mock"), 0o644)
+}
+
+func TestPureRecordPluginWiringBusAndWeChatPipeline(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	if len(p.Features()) != 4 || len(p.Hotkeys()) != 3 || len(p.TrayItems()) != 4 || len(p.CLICommands()) != 4 {
+		t.Fatalf("unexpected metadata counts: features=%d hotkeys=%d tray=%d cli=%d",
+			len(p.Features()), len(p.Hotkeys()), len(p.TrayItems()), len(p.CLICommands()))
+	}
+	if !h.bus.Has(purekit.CapScreenRecord) {
+		t.Fatal("expected CapScreenRecord registered on Bus")
+	}
+
+	// Verify border strip geometry never overlaps captured interior rect.
+	r := core.RectI{X: 100, Y: 200, W: 800, H: 600}
+	strips := computeBorderStrips(r, 3)
+	if strips[0] != (core.RectI{X: 97, Y: 197, W: 806, H: 3}) ||
+		strips[1] != (core.RectI{X: 97, Y: 800, W: 806, H: 3}) ||
+		strips[2] != (core.RectI{X: 97, Y: 200, W: 3, H: 600}) ||
+		strips[3] != (core.RectI{X: 900, Y: 200, W: 3, H: 600}) {
+		t.Fatalf("unexpected border strips: %+v", strips)
+	}
+
+	// Trigger region recording via CapScreenRecord Bus contract -> WeChat export -> CF_HDROP clipboard.
+	saveDir := t.TempDir()
+	cfg := p.Config()
+	cfg.SaveFolder = saveDir
+	cfg.AutoCopyFile = true
+	cfg.DefaultPreset = config.RecordPresetWeChatVideo24M
+	if err := p.ApplyConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := purekit.CallScreenRecordRegion(context.Background(), h.bus, core.RectI{X: 10, Y: 20, W: 801, H: 601}); err != nil {
+		t.Fatalf("CallScreenRecordRegion: %v", err)
+	}
+	if p.session == nil || !p.HasOpenWindows() {
+		t.Fatal("expected active session after Bus call")
+	}
+	if p.session.rect.W != 800 || p.session.rect.H != 600 {
+		t.Fatalf("expected even snapped dims, got %+v", p.session.rect)
+	}
+	p.session.backend = fakeBackend{}
+
+	rawPath := filepath.Join(saveDir, "raw_bus.mp4")
+	if err := os.WriteFile(rawPath, []byte("raw-video-stream"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.session.completeRawFile(context.Background(), rawPath, false)
+	if err != nil {
+		t.Fatalf("completeRawFile: %v", err)
+	}
+	if !res.CopiedToClipboard || res.OutputPath == "" {
+		t.Fatalf("expected WeChat export copied to clipboard: %+v", res)
+	}
+	cur, err := h.clip.Read()
+	if err != nil || cur == nil || len(cur.Files) != 1 || cur.Files[0] != res.OutputPath {
+		t.Fatalf("clipboard CF_HDROP files = %+v (err=%v), want [%s]", cur, err, res.OutputPath)
+	}
+	p.session.cancel()
+	if p.session != nil {
+		t.Fatal("expected session cleared on cancel")
+	}
+
+	// Test window picker hit-testing and lock-to-session flow in headless mode.
+	p.StartWindowRecord()
+	if p.picker == nil || p.picker.mode != pickerModeWindow {
+		t.Fatalf("expected window picker open")
+	}
+	p.picker.monitor = platform.Monitor{Bounds: core.RectI{X: 0, Y: 0, W: 1920, H: 1080}, Scale: 1}
+	p.picker.windows = []platform.CapturableWindow{
+		{HWND: 1234, PID: 5678, Title: "Target App", ExeName: "app", Bounds: core.RectI{X: 50, Y: 60, W: 901, H: 501}},
+	}
+	cw := p.picker.hitWindow(core.Point{X: 200, Y: 200})
+	if cw == nil || cw.HWND != 1234 {
+		t.Fatalf("expected hitWindow to match Target App, got %+v", cw)
+	}
+	p.picker.pickWindow(*cw)
+	if p.picker != nil || p.session == nil || p.session.mode != engine.SourceWindow || p.session.targetHWND != 1234 || p.session.targetPID != 5678 {
+		t.Fatalf("expected window picker to transition into SourceWindow session: picker=%v sess=%+v", p.picker, p.session)
+	}
+	if p.session.rect.W != 900 || p.session.rect.H != 500 {
+		t.Fatalf("expected window dims snapped even: %+v", p.session.rect)
+	}
+	p.session.cancel()
+
+	// Ensure image pkg import stays clean for synthetic UI check if needed
+	_ = image.Rect(0, 0, 1, 1)
+}
+
+func TestPureRecordSettingsTabPersistence(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	tab := p.SettingsTab()
+	if tab == nil || tab.ID != PluginID {
+		t.Fatalf("unexpected SettingsTab: %+v", tab)
+	}
+	sv := tab.NewView(h)
+	st := ui.NewTester(func(c *ui.Context) {
+		pal := pureui.ApplyTheme(c)
+		ui.Column(c).Fill().Background(pal.Bg).Padding(16).Gap(12).Children(func() {
+			sv.Render(c, pal)
+		})
+	}, 720, 1400)
+	st.Frame()
+	if !st.HasText("默认微信预置与导出路径") || !st.HasText("录制、音频与取景框行为") || !st.HasText("录屏转码原生引擎") {
+		t.Fatalf("PureRecord settings tab missing cards: %v", st.Texts())
+	}
+	if err := st.Click("微信动图/表情 · ≤980KB"); err != nil {
+		t.Fatalf("click WeChat GIF preset: %v", err)
+	}
+	st.Frame()
+	if !sv.Dirty() {
+		t.Fatal("expected Dirty=true after changing default preset")
+	}
+	if err := sv.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded := config.LoadPureRecord(h.Config(PluginID))
+	if loaded.DefaultPreset != config.RecordPresetWeChatGIF1M {
+		t.Fatalf("DefaultPreset = %q, want %q", loaded.DefaultPreset, config.RecordPresetWeChatGIF1M)
+	}
+	sv.ResetDefaults()
+	if !sv.Dirty() {
+		t.Fatal("expected Dirty=true after ResetDefaults")
+	}
+}
+
+func TestPureRecordBarInteractionsAndMicaTheme(t *testing.T) {
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	i18n.SetPreference(i18n.PrefZH)
+	i18n.Set(i18n.LangZH)
+
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	if w, h := computeDesiredBarDIPSize(recordStateReady, drawerNone, true, false, 0, false); w != recordBarReadyWidthDIP || h != recordBarReadyHeightDIP {
+		t.Fatalf("ready size = %dx%d, want %dx%d", w, h, recordBarReadyWidthDIP, recordBarReadyHeightDIP)
+	}
+	if _, h := computeDesiredBarDIPSize(recordStateReady, drawerPresets, true, false, 0, false); h != recordBarPresetDrawerHeightDIP {
+		t.Fatalf("preset drawer height = %d, want %d", h, recordBarPresetDrawerHeightDIP)
+	}
+	if w, h := computeDesiredBarDIPSize(recordStateRecording, drawerNone, true, false, 0, false); w != recordBarLiveWidthDIP || h != recordBarLiveHeightDIP {
+		t.Fatalf("live bar size = %dx%d, want %dx%d", w, h, recordBarLiveWidthDIP, recordBarLiveHeightDIP)
+	}
+
+	s := newLayoutSession(p, recordStateReady, drawerNone)
+	tt := ui.NewTester(s.view, recordBarReadyWidthDIP, recordBarPresetDrawerHeightDIP)
+	tt.SetVibrancy(true)
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+
+	// Toggle system audio, microphone, and cursor buttons while preset is MP4.
+	if err := tt.Click("系统声音"); err != nil {
+		t.Fatalf("click 系统声音: %v", err)
+	}
+	if err := tt.Click("麦克风"); err != nil {
+		t.Fatalf("click 麦克风: %v", err)
+	}
+	if err := tt.Click("录制鼠标"); err != nil {
+		t.Fatalf("click 录制鼠标: %v", err)
+	}
+	tt.Frame()
+	if s.systemAudio || !s.micAudio || s.includeCursor {
+		t.Fatalf("unexpected inline toggle states: sys=%v mic=%v cursor=%v", s.systemAudio, s.micAudio, s.includeCursor)
+	}
+
+	// Open preset drawer, verify choices, and pick WeChat GIF 1M.
+	if err := tt.Click("选择导出预设"); err != nil {
+		t.Fatalf("click 选择导出预设: %v", err)
+	}
+	tt.Frame()
+	if s.drawer != drawerPresets {
+		t.Fatalf("drawer = %v, want drawerPresets", s.drawer)
+	}
+	if err := tt.Click("微信动图/表情 · ≤980KB"); err != nil {
+		t.Fatalf("click GIF preset: %v", err)
+	}
+	tt.Frame()
+	if s.presetID != config.RecordPresetWeChatGIF1M || s.drawer != drawerNone {
+		t.Fatalf("expected preset=%q & collapsed drawer, got preset=%q drawer=%v", config.RecordPresetWeChatGIF1M, s.presetID, s.drawer)
+	}
+
+	// Light Mica frame must also render cleanly.
+	tt.SetDark(false)
+	tt.Frame()
+	if tt.Image() == nil {
+		t.Fatal("expected non-nil rendered Light Mica bar image")
+	}
+}

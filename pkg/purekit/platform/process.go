@@ -3,7 +3,6 @@ package platform
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -26,24 +25,7 @@ func ForegroundProcessName() string {
 	}
 	var pid uint32
 	procGetWindowThreadProcessID.Call(uintptr(h), uintptr(unsafe.Pointer(&pid)))
-	if pid == 0 {
-		return ""
-	}
-	handle, _, _ := procOpenProcess.Call(PROCESS_QUERY_LIMITED_INFORMATION, 0, uintptr(pid))
-	if handle == 0 {
-		return ""
-	}
-	defer procCloseHandle.Call(handle)
-	buf := make([]uint16, 1024)
-	size := uint32(len(buf))
-	r, _, _ := procQueryFullProcessImageNameW.Call(handle, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
-	if r == 0 {
-		return ""
-	}
-	name := UTF16ToString(buf[:size])
-	name = filepath.Base(name)
-	name = strings.TrimSuffix(strings.ToLower(name), ".exe")
-	return name
+	return processExeNameByPID(pid)
 }
 
 func FocusWindow(h HWND) error {

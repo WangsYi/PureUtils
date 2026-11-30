@@ -23,12 +23,15 @@ type settingsTabView struct {
 	saved config.PureShotConfig
 	draft config.PureShotConfig
 
-	captureActionIdx int
-	opacity          float64
-	borderThickness  float64
-	borderColor      string
-	borderUIColor    ui.Color
-	status           string
+	captureActionIdx  int
+	opacity           float64
+	borderThickness   float64
+	borderColor       string
+	borderUIColor     ui.Color
+	scrollMaxHeight   float64
+	scrollNotches     float64
+	scrollDelayMs     float64
+	status            string
 }
 
 func newSettingsTabView(p *Plugin, host purekit.Host) *settingsTabView {
@@ -57,6 +60,9 @@ func (v *settingsTabView) syncControls() {
 	v.borderThickness = float64(v.draft.Pins.BorderThickness)
 	v.borderUIColor = argbToUIColor(v.draft.Pins.BorderColor)
 	v.borderColor = formatUIColorHex(v.borderUIColor)
+	v.scrollMaxHeight = float64(v.draft.Scroll.MaxHeightPx)
+	v.scrollNotches = float64(v.draft.Scroll.StepNotches)
+	v.scrollDelayMs = float64(v.draft.Scroll.StepDelayMs)
 }
 
 func (v *settingsTabView) candidate() config.PureShotConfig {
@@ -67,6 +73,9 @@ func (v *settingsTabView) candidate() config.PureShotConfig {
 	if col, err := parseHexColor(v.borderColor); err == nil {
 		cand.Pins.BorderColor = col
 	}
+	cand.Scroll.MaxHeightPx = int(v.scrollMaxHeight)
+	cand.Scroll.StepNotches = int(v.scrollNotches)
+	cand.Scroll.StepDelayMs = int(v.scrollDelayMs)
 	cand.Normalize()
 	return cand
 }
@@ -174,6 +183,30 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 		ui.Divider(c)
 		pureui.SettingRow(c, i18n.S("显示选区尺寸", "Show Selection Dimensions"), "", pal, func() {
 			ui.Switch(c, &v.draft.Capture.ShowRuler).Label(i18n.S("开关：显示选区尺寸", "Toggle: Show dimensions"))
+		})
+	})
+
+	pureui.SettingCardTip(c, i18n.S("滚动长截图", "Scrolling Screenshot"), i18n.S("框选可滚动区域后点击工具栏「长截图」即可自动向下滚动并拼接长图", "Select any scrollable region and click Scroll to stitch a tall capture"), pal, func() {
+		pureui.SettingRow(c, i18n.S("自动发送鼠标滚轮", "Auto-Scroll with Mouse Wheel"), "", pal, func() {
+			ui.Switch(c, &v.draft.Scroll.AutoScroll).Label(i18n.S("开关：自动发送鼠标滚轮", "Toggle: Auto-scroll"))
+		})
+		ui.Divider(c)
+		pureui.SettingRowTip(c, i18n.S("每次滚动格数", "Wheel Notches per Step"), i18n.S("数值越小重叠越充足、拼接越稳（建议 3~5 格）", "Smaller steps leave more overlap for reliable stitching (recommended 3-5)"), pal, func() {
+			if ui.NumberInput(c, &v.scrollNotches, 1, 12, 1).Label(i18n.S("数值：每次滚动格数", "Number: Wheel notches")).Changed() {
+				v.draft.Scroll.StepNotches = int(v.scrollNotches)
+			}
+		})
+		ui.Divider(c)
+		pureui.SettingRowTip(c, i18n.S("滚动等待间隔 (ms)", "Step Interval (ms)"), i18n.S("等待页面平滑滚动落稳后再抓帧", "Wait time after each wheel step before capturing next frame"), pal, func() {
+			if ui.NumberInput(c, &v.scrollDelayMs, 120, 1500, 20).Label(i18n.S("数值：滚动等待间隔", "Number: Step delay ms")).Changed() {
+				v.draft.Scroll.StepDelayMs = int(v.scrollDelayMs)
+			}
+		})
+		ui.Divider(c)
+		pureui.SettingRowTip(c, i18n.S("最大拼接高度 (px)", "Maximum Height (px)"), i18n.S("单张长截图最大物理像素高度限制", "Safety cap on final stitched image height in pixels"), pal, func() {
+			if ui.NumberInput(c, &v.scrollMaxHeight, 2000, 40000, 1000).Label(i18n.S("数值：最大拼接高度", "Number: Max height px")).Changed() {
+				v.draft.Scroll.MaxHeightPx = int(v.scrollMaxHeight)
+			}
 		})
 	})
 

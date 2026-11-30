@@ -1,5 +1,5 @@
 ; PureUtils modular installer (per-user, no admin required).
-; Components: PureShot (capture/pins) + PureClip (clipboard history) + PureImage (viewer & space preview) + PureVideo (fast video browser) + PureZip (archive manager).
+; Components: PureShot (capture/pins) + PureRecord (screen recording) + PureClip (clipboard history) + PureImage (viewer & space preview) + PureVideo (fast video browser) + PureZip (archive manager) + PureMonitor (hardware & FPS monitor).
 ; Build via: .\build.ps1 pack
 
 #ifndef StageDir
@@ -9,7 +9,7 @@
   #define OutputDir "..\artifacts\installer"
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.6.0"
+  #define AppVersion "1.7.0"
 #endif
 
 [Setup]
@@ -97,8 +97,8 @@ english.ComponentsDiskSpaceMBLabel=Required space: [mb] MB
 english.ComponentsDiskSpaceGBLabel=Required space: [gb] GB
 
 [CustomMessages]
-chinesesimplified.HeroTagline=轻量、原生的 Windows 六合一效率工具集
-chinesesimplified.HeroStatusNew=版本 {#AppVersion} · 截图 · 剪贴板 · 看图 · 视频 · 压缩 · 监控
+chinesesimplified.HeroTagline=轻量、原生的 Windows 七合一效率工具集
+chinesesimplified.HeroStatusNew=版本 {#AppVersion} · 截图 · 录屏 · 剪贴板 · 看图 · 视频 · 压缩 · 监控
 chinesesimplified.HeroStatusUpgrade=将从版本 %1 升级到 {#AppVersion}
 chinesesimplified.HeroStatusSame=已安装版本 %1，重新安装可修复或修改组件
 chinesesimplified.BtnInstallNow=立即安装
@@ -129,6 +129,7 @@ chinesesimplified.TypeZip=仅 PureZip 压缩
 chinesesimplified.TypeCustom=自定义
 chinesesimplified.CompCore=核心框架（必需）
 chinesesimplified.CompCapture=PureShot 截图贴图
+chinesesimplified.CompRecord=PureRecord 轻量录屏与微信转码
 chinesesimplified.CompHistory=PureClip 剪贴板历史
 chinesesimplified.CompViewer=PureImage 看图与空格预览
 chinesesimplified.CompAssoc=关联图片格式
@@ -147,8 +148,8 @@ chinesesimplified.LaunchVideo=启动 PureVideo
 chinesesimplified.LaunchZip=启动 PureZip
 chinesesimplified.NeedModule=请至少选择一个功能组件。
 
-english.HeroTagline=A lightweight, native 6-in-1 Windows utility suite
-english.HeroStatusNew=Version {#AppVersion} · Shot · Clip · Image · Video · Zip · Monitor
+english.HeroTagline=A lightweight, native 7-in-1 Windows utility suite
+english.HeroStatusNew=Version {#AppVersion} · Shot · Record · Clip · Image · Video · Zip · Monitor
 english.HeroStatusUpgrade=Upgrading from %1 to {#AppVersion}
 english.HeroStatusSame=Version %1 installed · Reinstall or modify components
 english.BtnInstallNow=Install Now
@@ -179,6 +180,7 @@ english.TypeZip=PureZip Only
 english.TypeCustom=Custom
 english.CompCore=Core Runtime (Required)
 english.CompCapture=PureShot — Screenshot & Pins
+english.CompRecord=PureRecord — Screen Recorder & WeChat Export
 english.CompHistory=PureClip — Clipboard History
 english.CompViewer=PureImage — Image Viewer & Space Preview
 english.CompAssoc=Associate Image Formats
@@ -208,6 +210,7 @@ Name: "custom"; Description: "{cm:TypeCustom}"; Flags: iscustom
 [Components]
 Name: "core"; Description: "{cm:CompCore}"; Types: full shotclip viewer video zip custom; Flags: fixed
 Name: "capture"; Description: "{cm:CompCapture}"; Types: full shotclip custom
+Name: "record"; Description: "{cm:CompRecord}"; Types: full shotclip custom
 Name: "history"; Description: "{cm:CompHistory}"; Types: full shotclip custom
 Name: "monitor"; Description: "{cm:CompMonitor}"; Types: full custom
 Name: "viewer"; Description: "{cm:CompViewer}"; Types: full viewer custom
@@ -225,6 +228,8 @@ Name: "autostart"; Description: "{cm:TaskAutostart}"; Flags: unchecked
 [InstallDelete]
 Type: files; Name: "{app}\turbojpeg.dll"
 Type: files; Name: "{app}\pureimage_codecs.dll"
+Type: files; Name: "{app}\pureshot_recorder.dll"
+Type: files; Name: "{app}\purerecord_engine.dll"
 Type: files; Name: "{app}\libmpv-2.dll"
 Type: files; Name: "{app}\resources\freeimage.ico"
 Type: files; Name: "{app}\resources\image.ico"
@@ -242,6 +247,7 @@ Type: files; Name: "{app}\ynm3000.exe"
 Source: "{#StageDir}\resources\icon.png"; Flags: dontcopy
 Source: "{#StageDir}\resources\btn-primary.png"; Flags: dontcopy
 Source: "{#StageDir}\PureUtils.exe"; DestDir: "{app}"; DestName: "PureUtils.exe"; Components: core; Flags: ignoreversion
+Source: "{#StageDir}\purerecord_engine.dll"; DestDir: "{app}"; Components: record; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\pureimage_codecs.dll"; DestDir: "{app}"; Components: viewer; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\libmpv-2.dll"; DestDir: "{app}"; Components: video; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\resources\icon.png"; DestDir: "{app}\resources"; Flags: ignoreversion
@@ -256,20 +262,20 @@ Source: "{#StageDir}\resources\monitor.ico"; DestDir: "{app}\resources"; Compone
 Source: "{#StageDir}\resources\monitor.png"; DestDir: "{app}\resources"; Components: monitor; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\PureUtils"; Filename: "{app}\PureUtils.exe"; IconFilename: "{app}\resources\icon.ico"; Components: capture or history
+Name: "{group}\PureUtils"; Filename: "{app}\PureUtils.exe"; IconFilename: "{app}\resources\icon.ico"; Components: capture or record or history
 Name: "{group}\PureImage"; Filename: "{app}\PureUtils.exe"; Parameters: "--view"; IconFilename: "{app}\resources\image.ico"; AppUserModelID: "PureUtils.PureImage"; Components: viewer
 Name: "{group}\PureVideo"; Filename: "{app}\PureUtils.exe"; Parameters: "--video"; IconFilename: "{app}\resources\video.ico"; AppUserModelID: "PureUtils.PureVideo"; Components: video
 Name: "{group}\PureZip"; Filename: "{app}\PureUtils.exe"; Parameters: "--zip"; IconFilename: "{app}\resources\zip.ico"; AppUserModelID: "PureUtils.PureZip"; Components: zip
 Name: "{group}\PureMonitor"; Filename: "{app}\PureUtils.exe"; Parameters: "--monitor"; IconFilename: "{app}\resources\monitor.ico"; AppUserModelID: "PureUtils.PureMonitor"; Components: monitor
-Name: "{autodesktop}\PureUtils"; Filename: "{app}\PureUtils.exe"; IconFilename: "{app}\resources\icon.ico"; Tasks: desktopicon; Components: capture or history
-Name: "{autodesktop}\PureImage"; Filename: "{app}\PureUtils.exe"; Parameters: "--view"; IconFilename: "{app}\resources\image.ico"; AppUserModelID: "PureUtils.PureImage"; Tasks: desktopicon; Components: viewer and (not capture) and (not history)
-Name: "{autodesktop}\PureVideo"; Filename: "{app}\PureUtils.exe"; Parameters: "--video"; IconFilename: "{app}\resources\video.ico"; AppUserModelID: "PureUtils.PureVideo"; Tasks: desktopicon; Components: video and (not capture) and (not history) and (not viewer)
-Name: "{autodesktop}\PureZip"; Filename: "{app}\PureUtils.exe"; Parameters: "--zip"; IconFilename: "{app}\resources\zip.ico"; AppUserModelID: "PureUtils.PureZip"; Tasks: desktopicon; Components: zip and (not capture) and (not history) and (not viewer) and (not video)
+Name: "{autodesktop}\PureUtils"; Filename: "{app}\PureUtils.exe"; IconFilename: "{app}\resources\icon.ico"; Tasks: desktopicon; Components: capture or record or history
+Name: "{autodesktop}\PureImage"; Filename: "{app}\PureUtils.exe"; Parameters: "--view"; IconFilename: "{app}\resources\image.ico"; AppUserModelID: "PureUtils.PureImage"; Tasks: desktopicon; Components: viewer and (not capture) and (not record) and (not history)
+Name: "{autodesktop}\PureVideo"; Filename: "{app}\PureUtils.exe"; Parameters: "--video"; IconFilename: "{app}\resources\video.ico"; AppUserModelID: "PureUtils.PureVideo"; Tasks: desktopicon; Components: video and (not capture) and (not record) and (not history) and (not viewer)
+Name: "{autodesktop}\PureZip"; Filename: "{app}\PureUtils.exe"; Parameters: "--zip"; IconFilename: "{app}\resources\zip.ico"; AppUserModelID: "PureUtils.PureZip"; Tasks: desktopicon; Components: zip and (not capture) and (not record) and (not history) and (not viewer) and (not video)
 
 [Registry]
 ; Optional autostart (standalone PureImage/PureVideo/PureZip/PureMonitor installs launch to background tray without popping an empty window)
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PureUtils"; ValueData: """{app}\PureUtils.exe"""; Flags: uninsdeletevalue; Tasks: autostart; Components: capture or history
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PureUtils"; ValueData: """{app}\PureUtils.exe"" --background"; Flags: uninsdeletevalue; Tasks: autostart; Components: (viewer or video or zip or monitor) and (not capture) and (not history)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PureUtils"; ValueData: """{app}\PureUtils.exe"""; Flags: uninsdeletevalue; Tasks: autostart; Components: capture or record or history
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PureUtils"; ValueData: """{app}\PureUtils.exe"" --background"; Flags: uninsdeletevalue; Tasks: autostart; Components: (viewer or video or zip or monitor) and (not capture) and (not record) and (not history)
 
 ; Image file associations (HKCU) when viewer\assoc is checked
 Root: HKCU; Subkey: "Software\Classes\PureUtils.Image"; ValueType: string; ValueName: ""; ValueData: "PureImage"; Flags: uninsdeletekey; Components: viewer\assoc
@@ -550,12 +556,12 @@ Root: HKCU; Subkey: "Software\Classes\.vob\OpenWithProgids"; ValueType: none; Va
 Root: HKCU; Subkey: "Software\Classes\.f4v\OpenWithProgids"; ValueType: none; ValueName: "PureUtils.Video"; Flags: uninsdeletevalue; Components: video\assoc
 
 [Run]
-Filename: "{app}\PureUtils.exe"; Parameters: ""; Description: "{cm:LaunchMain}"; Flags: nowait postinstall skipifsilent; Components: capture or history
-Filename: "{app}\PureUtils.exe"; Parameters: "--view"; Description: "{cm:LaunchViewer}"; Flags: nowait postinstall skipifsilent; Components: viewer and (not capture) and (not history)
-Filename: "{app}\PureUtils.exe"; Parameters: "--video"; Description: "{cm:LaunchVideo}"; Flags: nowait postinstall skipifsilent; Components: video and (not capture) and (not history) and (not viewer)
-Filename: "{app}\PureUtils.exe"; Parameters: "--zip"; Description: "{cm:LaunchZip}"; Flags: nowait postinstall skipifsilent; Components: zip and (not capture) and (not history) and (not viewer) and (not video)
-Filename: "{app}\PureUtils.exe"; Parameters: "--background"; Flags: nowait skipifnotsilent; Components: capture or history; Check: ShouldAutoLaunchSilent
-Filename: "{app}\PureUtils.exe"; Parameters: "--settings"; Flags: nowait skipifnotsilent; Components: (not capture) and (not history); Check: ShouldAutoLaunchSilent
+Filename: "{app}\PureUtils.exe"; Parameters: ""; Description: "{cm:LaunchMain}"; Flags: nowait postinstall skipifsilent; Components: capture or record or history
+Filename: "{app}\PureUtils.exe"; Parameters: "--view"; Description: "{cm:LaunchViewer}"; Flags: nowait postinstall skipifsilent; Components: viewer and (not capture) and (not record) and (not history)
+Filename: "{app}\PureUtils.exe"; Parameters: "--video"; Description: "{cm:LaunchVideo}"; Flags: nowait postinstall skipifsilent; Components: video and (not capture) and (not record) and (not history) and (not viewer)
+Filename: "{app}\PureUtils.exe"; Parameters: "--zip"; Description: "{cm:LaunchZip}"; Flags: nowait postinstall skipifsilent; Components: zip and (not capture) and (not record) and (not history) and (not viewer) and (not video)
+Filename: "{app}\PureUtils.exe"; Parameters: "--background"; Flags: nowait skipifnotsilent; Components: capture or record or history; Check: ShouldAutoLaunchSilent
+Filename: "{app}\PureUtils.exe"; Parameters: "--settings"; Flags: nowait skipifnotsilent; Components: (not capture) and (not record) and (not history); Check: ShouldAutoLaunchSilent
 
 [UninstallRun]
 Filename: "{app}\PureUtils.exe"; Parameters: "--exit"; Flags: runhidden; RunOnceId: "ExitPureUtils"; Check: IsPureUtilsRunning
@@ -1627,6 +1633,7 @@ begin
     end;
     SyncTasksFromUI;
     if (not WizardIsComponentSelected('capture')) and
+       (not WizardIsComponentSelected('record')) and
        (not WizardIsComponentSelected('history')) and
        (not WizardIsComponentSelected('viewer')) and
        (not WizardIsComponentSelected('video')) and
@@ -1648,6 +1655,7 @@ begin
   begin
     Manifest := '{' + #13#10 +
       '  "capture": ' + BoolToJson(WizardIsComponentSelected('capture')) + ',' + #13#10 +
+      '  "record": ' + BoolToJson(WizardIsComponentSelected('record')) + ',' + #13#10 +
       '  "history": ' + BoolToJson(WizardIsComponentSelected('history')) + ',' + #13#10 +
       '  "viewer": ' + BoolToJson(WizardIsComponentSelected('viewer')) + ',' + #13#10 +
       '  "video": ' + BoolToJson(WizardIsComponentSelected('video')) + ',' + #13#10 +

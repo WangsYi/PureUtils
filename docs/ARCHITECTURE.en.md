@@ -94,5 +94,6 @@ User data lives in `%LOCALAPPDATA%\PureUtils` (`PUREUTILS_HOME` override support
 1. Create `plugins/<myplugin>/` importing only `pureutils/pkg/purekit/...`, `github.com/egoist/mygo`, and the Go standard library (never `internal/*` or sibling `plugins/*`).
 2. Implement `purekit.Plugin` (`ID`, `Info`, `Init`, `Start`, `Stop`, `Features`, `Matchers`, `TrayItems`, `Hotkeys`, `CLICommands`, `SettingsTab`).
 3. Store config via `host.Config("<myplugin>")` and files/SQLite via `host.Storage("<myplugin>")`; expose optional cross-plugin capabilities in `pkg/purekit/contracts.go` via `host.Bus()`.
-4. Add conditional build bridges `internal/host/builtin_<myplugin>.go` (`//go:build !no<myplugin>`) and `builtin_<myplugin>_disabled.go` (`//go:build no<myplugin>`), and register it in `internal/host/builtin.go`.
-5. Run `go vet -buildvcs=false -unsafeptr=false ./...` and `.\build.ps1 test` to verify AST dependency compliance and headless UI tests.
+4. **Mandatory Windows 11 Mica UI**: Every window, dialog, floating bar, and panel must enable `Vibrancy: mygo.VibrancyMica` (frameless/panel windows with `Transparent: true`, `CornerRadius: 8`, `BackgroundColor: "#00000000"`). Views must call `pureui.ApplyTheme(c)`, keep the root background `ui.Transparent` when `pal.Vibrant` is true, and use adaptive `pal.*` tokens across Dark/Light themes.
+5. Add conditional build bridges `internal/host/builtin_<myplugin>.go` (`//go:build !no<myplugin>`) and `builtin_<myplugin>_disabled.go` (`//go:build no<myplugin>`), and register it in `internal/host/builtin.go`.
+6. Run `go vet -buildvcs=false -unsafeptr=false ./...` and `.\build.ps1 test` to verify AST dependency compliance and headless UI tests (covering both `SetVibrancy(true)` and opaque fallback).

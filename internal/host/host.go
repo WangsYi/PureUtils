@@ -324,6 +324,9 @@ func applyDisabledModules(installed core.ModuleConfig, hc config.HostConfig) cor
 	if hc.IsModuleDisabled(core.ModuleCapture) {
 		out.Capture = false
 	}
+	if hc.IsModuleDisabled(core.ModuleRecord) {
+		out.Record = false
+	}
 	if hc.IsModuleDisabled(core.ModuleHistory) {
 		out.History = false
 	}
@@ -388,6 +391,9 @@ func (a *App) applyPluginModules(hc config.HostConfig) (bool, error) {
 		stoppedMods := curActive
 		if !desired.Capture {
 			stoppedMods.Capture = false
+		}
+		if !desired.Record {
+			stoppedMods.Record = false
 		}
 		if !desired.History {
 			stoppedMods.History = false
@@ -455,6 +461,8 @@ func (a *App) applyPluginModules(hc config.HostConfig) (bool, error) {
 			switch f.ModuleID {
 			case core.ModuleCapture:
 				actualMods.Capture = false
+			case core.ModuleRecord:
+				actualMods.Record = false
 			case core.ModuleHistory:
 				actualMods.History = false
 			case core.ModuleViewer:
@@ -703,9 +711,10 @@ func (a *App) HasOpenWindows() bool {
 // Start boots active plugins, hotkeys, tray, and initial command-line launch action.
 func (a *App) Start(args []string) {
 	if a.log != nil {
-		a.log.Infof("PureUtils 启动，数据目录 %s，模块 shot=%v clip=%v image=%v video=%v zip=%v monitor=%v",
+		a.log.Infof("PureUtils 启动，数据目录 %s，模块 shot=%v record=%v clip=%v image=%v video=%v zip=%v monitor=%v",
 			a.paths.Home,
 			a.ModuleEnabled(core.ModuleCapture),
+			a.ModuleEnabled(core.ModuleRecord),
 			a.ModuleEnabled(core.ModuleHistory),
 			a.ModuleEnabled(core.ModuleViewer),
 			a.ModuleEnabled(core.ModuleVideo),
@@ -930,7 +939,7 @@ func (a *App) RestartAsAdmin() error {
 func (a *App) applyStartupSetting(interactive bool) error {
 	hc := a.HostConfig()
 	args := ""
-	if !a.ModuleEnabled(core.ModuleCapture) && !a.ModuleEnabled(core.ModuleHistory) &&
+	if !a.ModuleEnabled(core.ModuleCapture) && !a.ModuleEnabled(core.ModuleRecord) && !a.ModuleEnabled(core.ModuleHistory) &&
 		(a.ModuleEnabled(core.ModuleViewer) || a.ModuleEnabled(core.ModuleVideo) || a.ModuleEnabled(core.ModuleZip) || a.ModuleEnabled(core.ModuleMonitor)) {
 		args = "--background"
 	}

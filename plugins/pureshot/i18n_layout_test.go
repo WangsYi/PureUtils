@@ -206,6 +206,31 @@ func TestEnglishPureShotLayout(t *testing.T) {
 	ht.SetDark(false)
 	ht.Frame()
 	checkEnglishShotView(t, ht, float32(hudW), "")
+
+	scSess := newLayoutScrollSession(p)
+	st := ui.NewTester(scSess.view, scrollHUDWidthDIP, scrollHUDHeightDIP)
+	st.SetDark(true)
+	st.Frame()
+	checkEnglishShotView(t, st, scrollHUDWidthDIP, "pureshot_scroll_hud")
+	st.SetDark(false)
+	st.Frame()
+	checkEnglishShotView(t, st, scrollHUDWidthDIP, "")
+}
+
+func newLayoutScrollSession(p *Plugin) *scrollSession {
+	preview := makeShowcaseDesktopFrame(scrollPreviewW, scrollPreviewH)
+	return &scrollSession{
+		plugin:      p,
+		rect:        core.RectI{X: 100, Y: 100, W: 720, H: 600},
+		scale:       1,
+		cfg:         p.Config().Scroll,
+		thumbBitmap: ui.NewBitmap(preview),
+		state:       scrollStateAuto,
+		totalW:      720,
+		totalH:      2480,
+		frameCount:  6,
+		stopCh:      make(chan struct{}),
+	}
 }
 
 func TestChinesePureShotLayout(t *testing.T) {
@@ -258,4 +283,13 @@ func TestChinesePureShotLayout(t *testing.T) {
 	pt.SetDark(false)
 	pt.Frame()
 	checkLayoutBounds(t, pt, 320, "", false)
+
+	scSess := newLayoutScrollSession(p)
+	st := ui.NewTester(scSess.view, scrollHUDWidthDIP, scrollHUDHeightDIP)
+	st.SetDark(true)
+	st.Frame()
+	checkLayoutBounds(t, st, scrollHUDWidthDIP, "pureshot_scroll_hud_zh", false)
+	st.SetDark(false)
+	st.Frame()
+	checkLayoutBounds(t, st, scrollHUDWidthDIP, "", false)
 }

@@ -179,7 +179,7 @@ func TestDecouplingPureZipAlone(t *testing.T) {
 	a := testHostWithModules(t, core.ModuleConfig{Zip: true}, nil, nil)
 	a.Start([]string{"--background"})
 
-	if a.Bus().Has(purekit.CapImagePreview) || a.Bus().Has(purekit.CapImagePin) || a.Bus().Has(purekit.CapClipboardHistory) || a.Bus().Has(purekit.CapVideoPreview) {
+	if a.Bus().Has(purekit.CapImagePreview) || a.Bus().Has(purekit.CapImagePin) || a.Bus().Has(purekit.CapClipboardHistory) || a.Bus().Has(purekit.CapVideoPreview) || a.Bus().Has(purekit.CapScreenRecord) {
 		t.Fatalf("unexpected capabilities when running PureZip alone: %v", a.Bus().List())
 	}
 	sampleDir := t.TempDir()
@@ -198,7 +198,7 @@ func TestDecouplingPureVideoAlone(t *testing.T) {
 	if !a.Bus().Has(purekit.CapVideoPreview) {
 		t.Fatal("expected CapVideoPreview registered when PureVideo enabled")
 	}
-	if a.Bus().Has(purekit.CapImagePreview) || a.Bus().Has(purekit.CapImagePin) || a.Bus().Has(purekit.CapClipboardHistory) {
+	if a.Bus().Has(purekit.CapImagePreview) || a.Bus().Has(purekit.CapImagePin) || a.Bus().Has(purekit.CapClipboardHistory) || a.Bus().Has(purekit.CapScreenRecord) {
 		t.Fatalf("unexpected sibling capabilities when running PureVideo alone: %v", a.Bus().List())
 	}
 	exts, err := purekit.CallVideoPreviewSupportedExts(context.Background(), a.Bus())
@@ -217,7 +217,7 @@ func TestDecouplingPureMonitorAlone(t *testing.T) {
 	a := testHostWithModules(t, core.ModuleConfig{Monitor: true}, nil, nil)
 	a.Start([]string{"--background"})
 
-	if a.Bus().Has(purekit.CapImagePreview) || a.Bus().Has(purekit.CapImagePin) || a.Bus().Has(purekit.CapClipboardHistory) || a.Bus().Has(purekit.CapVideoPreview) {
+	if a.Bus().Has(purekit.CapImagePreview) || a.Bus().Has(purekit.CapImagePin) || a.Bus().Has(purekit.CapClipboardHistory) || a.Bus().Has(purekit.CapVideoPreview) || a.Bus().Has(purekit.CapScreenRecord) {
 		t.Fatalf("unexpected sibling capabilities when running PureMonitor alone: %v", a.Bus().List())
 	}
 	if a.PluginByID("puremonitor") == nil {
@@ -225,6 +225,28 @@ func TestDecouplingPureMonitorAlone(t *testing.T) {
 	}
 	if !a.ShouldStayInTray() {
 		t.Error("expected ShouldStayInTray=true for PureMonitor alone with default overlays enabled")
+	}
+	a.Shutdown()
+}
+
+func TestDecouplingPureRecordAlone(t *testing.T) {
+	if !CompiledModules().Record {
+		t.Skip("requires PureRecord compiled")
+	}
+	a := testHostWithModules(t, core.ModuleConfig{Record: true}, nil, nil)
+	a.Start([]string{"--background"})
+
+	if !a.Bus().Has(purekit.CapScreenRecord) {
+		t.Fatal("expected CapScreenRecord registered when PureRecord enabled")
+	}
+	if a.Bus().Has(purekit.CapImagePreview) || a.Bus().Has(purekit.CapImagePin) || a.Bus().Has(purekit.CapClipboardHistory) || a.Bus().Has(purekit.CapVideoPreview) {
+		t.Fatalf("unexpected sibling capabilities when running PureRecord alone: %v", a.Bus().List())
+	}
+	if a.PluginByID("purerecord") == nil {
+		t.Fatal("expected purerecord plugin initialized")
+	}
+	if !a.ShouldStayInTray() {
+		t.Error("expected ShouldStayInTray=true for PureRecord alone")
 	}
 	a.Shutdown()
 }
@@ -237,6 +259,9 @@ func TestDecouplingAllCompiledPluginsAndShutdown(t *testing.T) {
 
 	if compiled.Capture && !a.Bus().Has(purekit.CapImagePin) {
 		t.Error("missing CapImagePin")
+	}
+	if compiled.Record && !a.Bus().Has(purekit.CapScreenRecord) {
+		t.Error("missing CapScreenRecord")
 	}
 	if compiled.History && !a.Bus().Has(purekit.CapClipboardHistory) {
 		t.Error("missing CapClipboardHistory")

@@ -17,12 +17,22 @@ const (
 	CaptureActionCopyAndSave = "copy_and_save"
 	CaptureActionPin         = "pin"
 	MaxRecentArchives        = 12
+
+	RecordPresetWeChatVideo24M = "wechat_video_24m"
+	RecordPresetWeChatVideo95M = "wechat_video_95m"
+	RecordPresetWeChatGIF1M    = "wechat_gif_1m"
+	RecordPresetWeChatGIF5M    = "wechat_gif_5m"
+	RecordPresetArchive60FPS   = "archive_60fps"
 )
 
 // HotkeyConfig holds global shortcuts configured by the user.
 type HotkeyConfig struct {
 	CaptureRegion   string            `json:"captureRegion"`
 	CaptureMonitor  string            `json:"captureMonitor"`
+	CaptureScroll   string            `json:"captureScroll,omitempty"`
+	RecordRegion    string            `json:"recordRegion,omitempty"`
+	RecordWindow    string            `json:"recordWindow,omitempty"`
+	RecordScreen    string            `json:"recordScreen,omitempty"`
 	PinClipboard    string            `json:"pinClipboard"`
 	ShowHistory     string            `json:"showHistory"`
 	TogglePins      string            `json:"togglePins"`
@@ -295,10 +305,35 @@ type PinConfig struct {
 	BorderColor     core.ARGB `json:"borderColorArgb"`
 }
 
+// ScrollConfig controls PureShot scrolling long-screenshot capture.
+type ScrollConfig struct {
+	AutoScroll  bool `json:"autoScroll"`
+	MaxHeightPx int  `json:"maxHeightPx"`
+	StepNotches int  `json:"stepNotches"`
+	StepDelayMs int  `json:"stepDelayMs"`
+}
+
+// PureRecordConfig is the plugin-scoped configuration for PureRecord (`plugins.purerecord`).
+type PureRecordConfig struct {
+	DefaultPreset        string `json:"defaultPreset"`
+	SaveFolder           string `json:"saveFolder"`
+	FileNamePattern      string `json:"fileNamePattern"`
+	RecordSystemAudio    bool   `json:"recordSystemAudio"`
+	RecordMicAudio       bool   `json:"recordMicAudio"`
+	GameProcessAudioOnly bool   `json:"gameProcessAudioOnly"`
+	IncludeCursor        bool   `json:"includeCursor"`
+	ShowRecordingBorder  bool   `json:"showRecordingBorder"`
+	AutoCopyFile         bool   `json:"autoCopyFile"`
+	AutoConvertWeChat    bool   `json:"autoConvertWeChat"`
+	PreferHardwareEnc    bool   `json:"preferHardwareEnc"`
+	ExternalFFmpegPath   string `json:"externalFfmpegPath,omitempty"`
+}
+
 // PureShotConfig is the plugin-scoped configuration for PureShot (`plugins.pureshot`).
 type PureShotConfig struct {
 	Capture CaptureConfig `json:"capture"`
 	Pins    PinConfig     `json:"pins"`
+	Scroll  ScrollConfig  `json:"scroll"`
 }
 
 // DefaultSaveFolder returns Pictures\PureUtils or "shots".
@@ -308,6 +343,15 @@ func DefaultSaveFolder() string {
 		return filepath.Join(home, "Pictures", "PureUtils")
 	}
 	return "shots"
+}
+
+// DefaultRecordFolder returns Videos\PureUtils or "recordings".
+func DefaultRecordFolder() string {
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" {
+		return filepath.Join(home, "Videos", "PureUtils")
+	}
+	return "recordings"
 }
 
 // DefaultPureShotConfig returns default settings for PureShot.
@@ -328,6 +372,29 @@ func DefaultPureShotConfig() PureShotConfig {
 			BorderThickness: core.DefaultPinBorderWidth,
 			BorderColor:     core.DefaultPinBorderColor,
 		},
+		Scroll: ScrollConfig{
+			AutoScroll:  true,
+			MaxHeightPx: 16000,
+			StepNotches: 4,
+			StepDelayMs: 340,
+		},
+	}
+}
+
+// DefaultPureRecordConfig returns default settings for PureRecord.
+func DefaultPureRecordConfig() PureRecordConfig {
+	return PureRecordConfig{
+		DefaultPreset:        RecordPresetWeChatVideo24M,
+		SaveFolder:           DefaultRecordFolder(),
+		FileNamePattern:      "PureRecord_%yyyyMMdd_%HHmmss",
+		RecordSystemAudio:    true,
+		RecordMicAudio:       false,
+		GameProcessAudioOnly: true,
+		IncludeCursor:        true,
+		ShowRecordingBorder:  true,
+		AutoCopyFile:         true,
+		AutoConvertWeChat:    true,
+		PreferHardwareEnc:    true,
 	}
 }
 
@@ -364,6 +431,60 @@ func (c *PureShotConfig) Normalize() {
 	if c.Pins.BorderColor == 0 {
 		c.Pins.BorderColor = d.Pins.BorderColor
 	}
+	if c.Scroll.MaxHeightPx == 0 && c.Scroll.StepNotches == 0 && c.Scroll.StepDelayMs == 0 {
+		c.Scroll = d.Scroll
+	}
+	if c.Scroll.MaxHeightPx <= 0 {
+		c.Scroll.MaxHeightPx = d.Scroll.MaxHeightPx
+	} else {
+		c.Scroll.MaxHeightPx = clampCfgInt(c.Scroll.MaxHeightPx, 2000, 40000)
+	}
+	if c.Scroll.StepNotches <= 0 {
+		c.Scroll.StepNotches = d.Scroll.StepNotches
+	} else {
+		c.Scroll.StepNotches = clampCfgInt(c.Scroll.StepNotches, 1, 12)
+	}
+	if c.Scroll.StepDelayMs <= 0 {
+		c.Scroll.StepDelayMs = d.Scroll.StepDelayMs
+	} else {
+		c.Scroll.StepDelayMs = clampCfgInt(c.Scroll.StepDelayMs, 120, 1500)
+	}
+}
+
+// Normalize enforces valid choices and fills missing defaults on PureRecordConfig.
+func (c *PureRecordConfig) Normalize() {
+	d := DefaultPureRecordConfig()
+	if c.DefaultPreset == "" && c.SaveFolder == "" && c.FileNamePattern == "" {
+		*c = d
+		return
+	}
+	switch strings.TrimSpace(c.DefaultPreset) {
+	case RecordPresetWeChatVideo24M, RecordPresetWeChatVideo95M, RecordPresetWeChatGIF1M, RecordPresetWeChatGIF5M, RecordPresetArchive60FPS:
+		c.DefaultPreset = strings.TrimSpace(c.DefaultPreset)
+	default:
+		c.DefaultPreset = d.DefaultPreset
+	}
+	if strings.TrimSpace(c.SaveFolder) == "" {
+		c.SaveFolder = d.SaveFolder
+	} else {
+		c.SaveFolder = strings.TrimSpace(c.SaveFolder)
+	}
+	if strings.TrimSpace(c.FileNamePattern) == "" {
+		c.FileNamePattern = d.FileNamePattern
+	} else {
+		c.FileNamePattern = strings.TrimSpace(c.FileNamePattern)
+	}
+	c.ExternalFFmpegPath = strings.TrimSpace(c.ExternalFFmpegPath)
+}
+
+func clampCfgInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 // HistoryConfig controls PureClip clipboard history capture and retention.
@@ -585,6 +706,20 @@ func LoadPureShot(sec Section) PureShotConfig {
 }
 
 func SavePureShot(sec Section, cfg PureShotConfig) error {
+	cfg.Normalize()
+	return sec.Save(cfg)
+}
+
+func LoadPureRecord(sec Section) PureRecordConfig {
+	cfg := DefaultPureRecordConfig()
+	if sec != nil {
+		_ = sec.Load(&cfg)
+	}
+	cfg.Normalize()
+	return cfg
+}
+
+func SavePureRecord(sec Section, cfg PureRecordConfig) error {
 	cfg.Normalize()
 	return sec.Save(cfg)
 }

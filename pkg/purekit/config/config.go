@@ -13,6 +13,7 @@ import (
 
 const (
 	PluginPureShot    = "pureshot"
+	PluginPureRecord  = "purerecord"
 	PluginPureClip    = "pureclip"
 	PluginPureImage   = "pureimage"
 	PluginPureZip     = "purezip"

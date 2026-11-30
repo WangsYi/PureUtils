@@ -42,6 +42,9 @@ type Plugin struct {
 	overlay       *captureSession
 	overlayActive atomic.Bool
 
+	scrollSess   *scrollSession
+	scrollActive atomic.Bool
+
 	pins          map[*pinWindow]bool
 	pinsHidden    bool
 	pinExecMu     sync.Mutex
@@ -69,7 +72,7 @@ func (p *Plugin) Info() purekit.PluginInfo {
 	return purekit.PluginInfo{
 		ID:          PluginID,
 		Name:        "PureShot",
-		Description: i18n.S("区域与整屏截图、9 种矢量标注与悬浮置顶贴图", "Region & full-screen capture, 9 vector annotations, and floating pins"),
+		Description: i18n.S("区域/整屏/滚动长截图、9 种矢量标注与悬浮置顶贴图", "Region/fullscreen/scrolling capture, 9 vector annotations, and floating pins"),
 		Version:     core.AppVersion,
 		ModuleID:    core.ModuleCapture,
 		Capabilities: []purekit.CapabilityDescriptor{
@@ -141,11 +144,19 @@ func (p *Plugin) Stop() error {
 			if p.overlay != nil {
 				p.overlay.Close()
 			}
+			if p.scrollSess != nil {
+				p.scrollSess.closeWindow()
+			}
 			for pw := range p.pins {
 				pw.closeWindow()
 			}
 		})
 	} else {
+		if p.scrollSess != nil {
+			p.scrollSess.closeWindow()
+			p.scrollSess = nil
+			p.scrollActive.Store(false)
+		}
 		for pw := range p.pins {
 			pw.closed = true
 			delete(p.pins, pw)
@@ -207,6 +218,13 @@ func (p *Plugin) canPreviewImage() bool {
 	h := p.host
 	p.mu.RUnlock()
 	return h != nil && h.Bus() != nil && h.Bus().Has(purekit.CapImagePreview)
+}
+
+func (p *Plugin) canScreenRecord() bool {
+	p.mu.RLock()
+	h := p.host
+	p.mu.RUnlock()
+	return h != nil && h.Bus() != nil && h.Bus().Has(purekit.CapScreenRecord)
 }
 
 // Config returns a copy of PureShot's active configuration.
@@ -403,21 +421,22 @@ func (p *Plugin) handleImagePin(_ context.Context, raw any) (any, error) {
 }
 
 func (p *Plugin) HasOpenWindows() bool {
-	return p.overlay != nil || len(p.pins) > 0
+	return p.overlay != nil || p.scrollSess != nil || len(p.pins) > 0
 }
 
 func (p *Plugin) ShouldStayInTray() bool { return true }
 
 func (p *Plugin) IsBusyForGlobalHooks() bool {
-	return p.overlayActive.Load()
+	return p.overlayActive.Load() || p.scrollActive.Load()
 }
 
 func (p *Plugin) Features() []purekit.Feature {
-	var rKey, mKey, pKey, tKey string
+	var rKey, mKey, sKey, pKey, tKey string
 	if p.host != nil {
 		hk := p.host.HostConfig().Hotkeys
 		rKey = hk.CaptureRegion
 		mKey = hk.CaptureMonitor
+		sKey = hk.CaptureScroll
 		pKey = hk.PinClipboard
 		tKey = hk.TogglePins
 	}
@@ -449,6 +468,21 @@ func (p *Plugin) Features() []purekit.Feature {
 			Icon:     pureui.IconMaximize,
 			Run: func(_ context.Context, _ purekit.ActionInput) error {
 				p.CaptureWholeScreen()
+				return nil
+			},
+		},
+		{
+			ID:       "pureshot.scroll",
+			PluginID: PluginID,
+			Title:    i18n.S("滚动长截图", "Scrolling Capture"),
+			Subtitle: i18n.S("框选可滚动区域，自动向下滚屏拼接成高清长图", "Select a scrollable region to auto-scroll and stitch a tall image"),
+			Keywords: []string{"scroll", "long", "stitch", "长截图", "滚动截图", "拼接", "pureshot"},
+			Command:  core.CmdCaptureScroll,
+			Shortcut: sKey,
+			Badge:    "PureShot",
+			Icon:     pureui.IconScrollLong,
+			Run: func(_ context.Context, _ purekit.ActionInput) error {
+				p.StartScrollCapture()
 				return nil
 			},
 		},
@@ -610,6 +644,27 @@ func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 			Callback: p.CaptureWholeScreen,
 		},
 		{
+			ID:             "pureshot.scroll",
+			Command:        core.CmdCaptureScroll,
+			Label:          i18n.S("滚动长截图", "Scrolling Capture"),
+			DefaultGesture: "",
+			CurrentGesture: func() string {
+				if p.host == nil {
+					return ""
+				}
+				return p.host.HostConfig().Hotkeys.CaptureScroll
+			},
+			SetGesture: func(g string) error {
+				if p.host == nil {
+					return nil
+				}
+				hc := p.host.HostConfig()
+				hc.Hotkeys.CaptureScroll = g
+				return p.host.SaveHostConfig(hc)
+			},
+			Callback: p.StartScrollCapture,
+		},
+		{
 			ID:             "pureshot.pin",
 			Command:        core.CmdPinClipboard,
 			Label:          i18n.S("贴图剪贴板", "Pin Clipboard"),
@@ -655,11 +710,12 @@ func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 }
 
 func (p *Plugin) TrayItems() []purekit.TrayItemSpec {
-	var rKey, mKey, pKey, tKey string
+	var rKey, mKey, sKey, pKey, tKey string
 	if p.host != nil {
 		hk := p.host.HostConfig().Hotkeys
 		rKey = hk.CaptureRegion
 		mKey = hk.CaptureMonitor
+		sKey = hk.CaptureScroll
 		pKey = hk.PinClipboard
 		tKey = hk.TogglePins
 	}
@@ -691,6 +747,15 @@ func (p *Plugin) TrayItems() []purekit.TrayItemSpec {
 			Accelerator: mKey,
 			Command:     core.CmdCaptureMonitor,
 			OnClick:     p.CaptureWholeScreen,
+		},
+		{
+			ID:          "pureshot.scroll",
+			Section:     purekit.TraySectionPrimary,
+			Kind:        purekit.TrayItemAction,
+			Label:       i18n.S("滚动长截图", "Scrolling Capture"),
+			Accelerator: sKey,
+			Command:     core.CmdCaptureScroll,
+			OnClick:     p.StartScrollCapture,
 		},
 		{
 			ID:          "pureshot.pin",
@@ -744,6 +809,7 @@ func (p *Plugin) CLICommands() []purekit.CLICommandSpec {
 	return []purekit.CLICommandSpec{
 		{Command: core.CmdCaptureRegion, Execute: func([]string) { p.StartRegionCapture() }},
 		{Command: core.CmdCaptureMonitor, Execute: func([]string) { p.CaptureWholeScreen() }},
+		{Command: core.CmdCaptureScroll, Execute: func([]string) { p.StartScrollCapture() }},
 		{Command: core.CmdPinClipboard, Execute: func([]string) { p.PinClipboard() }},
 		{Command: core.CmdTogglePins, Execute: func([]string) { p.TogglePins() }},
 		{

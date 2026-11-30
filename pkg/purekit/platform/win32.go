@@ -121,7 +121,10 @@ var (
 	procGetWindowLongW                = user32.NewProc("GetWindowLongW")
 	procGetLayeredWindowAttributes    = user32.NewProc("GetLayeredWindowAttributes")
 	procSetWindowPos                  = user32.NewProc("SetWindowPos")
+	procSetWindowDisplayAffinity      = user32.NewProc("SetWindowDisplayAffinity")
+	procSetCursorPos                  = user32.NewProc("SetCursorPos")
 	procSHGetPropertyStoreForWindow   = shell32.NewProc("SHGetPropertyStoreForWindow")
+	procSHQueryUserNotificationState  = shell32.NewProc("SHQueryUserNotificationState")
 )
 
 type Point struct {
@@ -239,6 +242,22 @@ type Input struct {
 	_    [8]byte
 }
 
+type MouseInput struct {
+	Dx          int32
+	Dy          int32
+	MouseData   uint32
+	DwFlags     uint32
+	Time        uint32
+	_           uint32
+	DwExtraInfo uintptr
+}
+
+type MouseSendInput struct {
+	Type uint32
+	_    uint32
+	Mi   MouseInput
+}
+
 type KbdLlHookStruct struct {
 	VKCode    uint32
 	ScanCode  uint32
@@ -322,6 +341,13 @@ const (
 	KEYEVENTF_KEYUP                   = 0x0002
 	KEYEVENTF_EXTENDEDKEY             = 0x0001
 	MAPVK_VK_TO_VSC                   = 0
+	INPUT_MOUSE                       = 0
+	INPUT_KEYBOARD                    = 1
+	MOUSEEVENTF_WHEEL                 = 0x0800
+	WHEEL_DELTA                       = 120
+	WDA_NONE                          = 0x00000000
+	WDA_EXCLUDEFROMCAPTURE            = 0x00000011
+	QUNS_RUNNING_D3D_FULL_SCREEN      = 3
 	PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 )
 

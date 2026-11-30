@@ -1,6 +1,7 @@
 package pureshot
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	xdraw "golang.org/x/image/draw"
 
+	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
@@ -43,6 +45,13 @@ const (
 	handleSW
 	handleW
 	handleMove
+)
+
+type overlayPickMode int
+
+const (
+	pickModeCapture overlayPickMode = iota
+	pickModeScroll
 )
 
 type captureSession struct {
@@ -91,6 +100,7 @@ type captureSession struct {
 
 	dockW, dockH float32
 	status       string
+	pickMode     overlayPickMode
 	finishing    bool
 	closed       bool
 }
@@ -98,6 +108,10 @@ type captureSession struct {
 // StartRegionCapture freezes the virtual desktop across all displays and
 // opens the full-screen selection/annotation overlay.
 func (a *Plugin) StartRegionCapture() {
+	a.startRegionCaptureWithMode(pickModeCapture)
+}
+
+func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 	if a.overlay != nil {
 		if a.overlay.win != nil {
 			a.overlay.win.Focus()
@@ -151,7 +165,8 @@ func (a *Plugin) StartRegionCapture() {
 	virtualMon.Bounds = virtualBounds
 	s := &captureSession{
 		plugin: a, frame: frame, monitor: virtualMon, monitors: monitors, display: display,
-		tool: annotate.ToolRect, color: core.DefaultStrokeColor,
+		pickMode: mode,
+		tool:     annotate.ToolRect, color: core.DefaultStrokeColor,
 		thickness:   core.DefaultThickness,
 		fontSize:    core.DefaultFontSize,
 		mosaicBlock: core.DefaultMosaicBlock,
@@ -297,25 +312,33 @@ func (s *captureSession) view(c *ui.Context) {
 			s.cancel()
 			return
 		}
-		if c.Shortcut(ui.Cmd, ui.KeyZ) {
-			s.undo()
-		}
-		if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) || c.Shortcut(ui.Cmd, ui.KeyY) {
-			s.redo()
-		}
-		if c.Shortcut(ui.Cmd, ui.KeyC) {
-			s.finish("copy")
-		}
-		if c.Shortcut(ui.Cmd, ui.KeyS) {
-			s.finish("save")
-		}
-		if c.Shortcut(0, ui.KeyEnter) {
-			s.finish("done")
-		}
 		if c.Shortcut(0, ui.KeyC) {
 			s.copyMagnifierColor()
 		}
-		if s.hasSelection() {
+		if s.pickMode == pickModeCapture {
+			if c.Shortcut(ui.Cmd, ui.KeyZ) {
+				s.undo()
+			}
+			if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ) || c.Shortcut(ui.Cmd, ui.KeyY) {
+				s.redo()
+			}
+			if c.Shortcut(ui.Cmd, ui.KeyC) {
+				s.finish("copy")
+			}
+			if c.Shortcut(ui.Cmd, ui.KeyS) {
+				s.finish("save")
+			}
+			if c.Shortcut(0, ui.KeyEnter) {
+				s.finish("done")
+			}
+			if s.hasSelection() && c.Shortcut(0, ui.KeyL) {
+				s.startScrollFromSelection()
+			}
+			if s.hasSelection() && s.plugin != nil && s.plugin.canScreenRecord() && c.Shortcut(0, ui.KeyR) {
+				s.startRecordFromSelection()
+			}
+		}
+		if s.hasSelection() && s.pickMode == pickModeCapture {
 			numKeys := [...]ui.Key{
 				ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5,
 				ui.Key6, ui.Key7, ui.Key8, ui.Key9,
@@ -335,7 +358,7 @@ func (s *captureSession) view(c *ui.Context) {
 		if !s.hasSelection() && s.mode == modeNone && s.contentW >= 260 {
 			s.guidePill(c, pal)
 		}
-		if s.hasSelection() {
+		if s.hasSelection() && s.pickMode == pickModeCapture {
 			s.toolbar(c, pal)
 		}
 		if s.textEditing {
@@ -349,6 +372,12 @@ func (s *captureSession) guidePill(c *ui.Context, pal pureui.Palette) {
 	if mon.W < 260 {
 		return
 	}
+	icon := pureui.IconCrop
+	guideText := i18n.S("拖拽框选区域 · 单击选中窗口 · 双击完成", "Drag to select · Click window · Double-click to finish")
+	if s.pickMode == pickModeScroll {
+		icon = pureui.IconScrollLong
+		guideText = i18n.S("拖拽或单击选中要滚动长截图的区域", "Drag or click a region to start scrolling capture")
+	}
 	ui.Row(c).Absolute().Top(mon.Y + 16).Left(mon.X).Width(mon.W).Justify(ui.Center).PassThrough().Children(func() {
 		ui.Row(c).Padding(7, 14).Gap(8).Radius(999).AlignItems(ui.Center).
 			Material(glass.Glass{Tint: pal.HudTint}).
@@ -357,9 +386,9 @@ func (s *captureSession) guidePill(c *ui.Context, pal pureui.Palette) {
 			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.42)).
 			Children(func() {
 				ui.Box(c).Size(20, 20).Radius(10).Gradient(pal.Accent, pal.AccentEnd, 135).Center().Children(func() {
-					ui.Icon(c, pureui.IconCrop).Size(11, 11).TextColor(pal.AccentText)
+					ui.Icon(c, icon).Size(11, 11).TextColor(pal.AccentText)
 				})
-				ui.Text(c, i18n.S("拖拽框选区域 · 单击选中窗口 · 双击完成", "Drag to select · Click window · Double-click to finish")).
+				ui.Text(c, guideText).
 					FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudText)
 				ui.Box(c).Width(1).Height(12).Background(pal.HudDivider)
 				pureui.HudKeycap(c, "C", pal)
@@ -1269,11 +1298,7 @@ func (s *captureSession) finalizeSelection(p core.Point) {
 	if s.isClickMove(p) && s.hoveredWindow.W >= 4 && s.hoveredWindow.H >= 4 {
 		sel := s.hoveredWindow.Intersect(s.monitor.Bounds)
 		if sel.W >= 4 && sel.H >= 4 {
-			s.selection = sel
-			s.doc = annotate.NewDocument(sel.W, sel.H)
-			s.hoveredWindow = core.RectI{}
-			s.status = ""
-			s.invalidate()
+			s.applyPickedSelection(sel)
 			return
 		}
 	}
@@ -1292,11 +1317,73 @@ func (s *captureSession) finalizeSelection(p core.Point) {
 		s.status = i18n.S("选区太小，请重新拖拽", "Selection too small, drag again")
 		return
 	}
+	s.applyPickedSelection(sel)
+}
+
+func (s *captureSession) applyPickedSelection(sel core.RectI) {
+	switch s.pickMode {
+	case pickModeScroll:
+		if sel.W < 60 || sel.H < 80 {
+			s.selection = core.RectI{}
+			s.doc = nil
+			s.status = i18n.S("滚动区域太小，请重新框选（至少 60×80）", "Scroll region too small, drag at least 60×80 px")
+			s.invalidate()
+			return
+		}
+		s.selection = sel
+		s.hoveredWindow = core.RectI{}
+		s.startScrollFromSelection()
+		return
+	}
 	s.selection = sel
 	s.doc = annotate.NewDocument(sel.W, sel.H)
 	s.hoveredWindow = core.RectI{}
 	s.status = ""
 	s.invalidate()
+}
+
+func (s *captureSession) startScrollFromSelection() {
+	if s.finishing || !s.hasSelection() {
+		return
+	}
+	sel := s.selection
+	if sel.W < 60 || sel.H < 80 {
+		s.status = i18n.S("滚动区域太小（至少 60×80 像素）", "Scroll region must be at least 60×80 px")
+		s.invalidate()
+		return
+	}
+	plug := s.plugin
+	s.finishing = true
+	s.closeWindow()
+	if plug != nil {
+		plug.StartScrollCaptureForRect(sel)
+	}
+}
+
+func (s *captureSession) startRecordFromSelection() {
+	if s.finishing || !s.hasSelection() {
+		return
+	}
+	plug := s.plugin
+	if plug == nil || !plug.canScreenRecord() {
+		return
+	}
+	sel := s.selection
+	if sel.W < 64 || sel.H < 64 {
+		s.status = i18n.S("录屏区域太小（至少 64×64 像素）", "Record region must be at least 64×64 px")
+		s.invalidate()
+		return
+	}
+	s.finishing = true
+	s.closeWindow()
+	plug.mu.RLock()
+	h := plug.host
+	plug.mu.RUnlock()
+	if h != nil && h.Bus() != nil {
+		if err := purekit.CallScreenRecordRegion(context.Background(), h.Bus(), sel); err != nil && !plug.headless() {
+			plug.notify(i18n.S("录屏启动失败", "Failed to Start Recording"), err.Error())
+		}
+	}
 }
 
 func (s *captureSession) finalizeDraft(p core.Point) {
@@ -1383,10 +1470,10 @@ func (s *captureSession) toolbarPosition(dockW, dockH float32) (left, top float3
 
 func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 	mon := s.monitorDIPRect(s.monitorBoundsForRect(s.selection))
-	maxDockW := minf(860, maxf(240, mon.W-24))
+	maxDockW := minf(1080, maxf(240, mon.W-24))
 	estW := s.dockW
 	if estW <= 0 || estW > maxDockW {
-		estW = minf(800, maxDockW)
+		estW = minf(980, maxDockW)
 	}
 	estH := s.dockH
 	if estH <= 0 {
@@ -1431,6 +1518,10 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 			ui.Box(c).Width(1).Height(20).Background(pal.HudDivider)
 
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				s.actionPill(c, pureui.IconScrollLong, i18n.S("长截图", "Scroll"), i18n.S("滚动长截图 (L)", "Scrolling capture (L)"), false, pal, s.startScrollFromSelection)
+				if s.plugin != nil && s.plugin.canScreenRecord() {
+					s.actionPill(c, pureui.IconVideoRec, i18n.S("录屏", "Record"), i18n.S("录制选中区域 (R)", "Record selected region (R)"), false, pal, s.startRecordFromSelection)
+				}
 				s.actionPill(c, pureui.IconCopy, i18n.S("复制", "Copy"), i18n.S("复制到剪贴板 (Ctrl+C)", "Copy to clipboard (Ctrl+C)"), false, pal, func() { s.finish("copy") })
 				s.actionPill(c, pureui.IconSave, i18n.S("保存", "Save"), i18n.S("保存到文件 (Ctrl+S)", "Save to file (Ctrl+S)"), false, pal, func() { s.finish("save") })
 				s.actionPill(c, pureui.IconPin, i18n.S("贴图", "Pin"), i18n.S("贴到桌面", "Pin to screen"), false, pal, func() { s.finish("pin") })

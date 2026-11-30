@@ -3,6 +3,7 @@ package pureshot
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -300,14 +301,17 @@ func TestPureShotTrayCheckboxesAndCapImagePin(t *testing.T) {
 
 	// 0 pins: both toggle checkboxes disabled & unchecked
 	items := p.TrayItems()
-	if len(items) != 5 {
-		t.Fatalf("expected 5 tray items, got %d", len(items))
+	if len(items) != 6 {
+		t.Fatalf("expected 6 tray items, got %d", len(items))
 	}
-	if items[3].Label != "显示贴图" || !items[3].Disabled || items[3].Checked {
-		t.Fatalf("unexpected show_pins with 0 pins: %+v", items[3])
+	if items[2].ID != "pureshot.scroll" {
+		t.Fatalf("unexpected scroll tray item: %+v", items[2])
 	}
-	if items[4].Label != "贴图鼠标穿透" || !items[4].Disabled || items[4].Checked {
-		t.Fatalf("unexpected passthrough_pins with 0 pins: %+v", items[4])
+	if items[4].Label != "显示贴图" || !items[4].Disabled || items[4].Checked {
+		t.Fatalf("unexpected show_pins with 0 pins: %+v", items[4])
+	}
+	if items[5].Label != "贴图鼠标穿透" || !items[5].Disabled || items[5].Checked {
+		t.Fatalf("unexpected passthrough_pins with 0 pins: %+v", items[5])
 	}
 
 	// Pin text & image via Bus
@@ -319,23 +323,23 @@ func TestPureShotTrayCheckboxesAndCapImagePin(t *testing.T) {
 	}
 
 	items = p.TrayItems()
-	if items[3].Label != "显示贴图 (2)" || items[3].Disabled || !items[3].Checked {
-		t.Fatalf("unexpected show_pins with 2 pins: %+v", items[3])
+	if items[4].Label != "显示贴图 (2)" || items[4].Disabled || !items[4].Checked {
+		t.Fatalf("unexpected show_pins with 2 pins: %+v", items[4])
 	}
-	if items[4].Disabled || items[4].Checked {
-		t.Fatalf("unexpected passthrough_pins with 2 interactive pins: %+v", items[4])
+	if items[5].Disabled || items[5].Checked {
+		t.Fatalf("unexpected passthrough_pins with 2 interactive pins: %+v", items[5])
 	}
 
 	p.SetPinsPassthrough(true)
 	items = p.TrayItems()
-	if !items[4].Checked {
-		t.Fatalf("expected passthrough checkbox checked: %+v", items[4])
+	if !items[5].Checked {
+		t.Fatalf("expected passthrough checkbox checked: %+v", items[5])
 	}
 
 	p.TogglePins()
 	items = p.TrayItems()
-	if items[3].Checked {
-		t.Fatalf("expected show_pins unchecked after TogglePins: %+v", items[3])
+	if items[4].Checked {
+		t.Fatalf("expected show_pins unchecked after TogglePins: %+v", items[4])
 	}
 }
 
@@ -357,9 +361,9 @@ func TestPureShotSettingsTabPersistence(t *testing.T) {
 		ui.Column(c).Fill().Background(pal.Bg).Padding(16).Gap(12).Children(func() {
 			sv.Render(c, pal)
 		})
-	}, 720, 1100)
+	}, 720, 1800)
 	st.Frame()
-	if !st.HasText("默认操作与文件保存") || !st.HasText("悬浮贴图设置") {
+	if !st.HasText("默认操作与文件保存") || !st.HasText("滚动长截图") || !st.HasText("悬浮贴图设置") {
 		t.Fatalf("PureShot settings tab missing cards: %v", st.Texts())
 	}
 	if err := st.Click("保存到文件"); err != nil {
@@ -468,5 +472,155 @@ func TestPureShotCrossMonitorSelectionAndHUDClamping(t *testing.T) {
 	}
 	if top < 12 || top+92 > float32(mLeft.Bounds.H-12) {
 		t.Fatalf("toolbar top=%.1f escaped shorter left monitor dead-zone (H=%d)", top, mLeft.Bounds.H)
+	}
+}
+
+func TestHeadlessScrollingCapturePipeline(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	// Verify pureshot.scroll feature, tray item, hotkey spec, and CLI command registration.
+	foundFeature, foundTray, foundHotkey, foundCLI := false, false, false, false
+	for _, f := range p.Features() {
+		if f.ID == "pureshot.scroll" && f.Command == core.CmdCaptureScroll {
+			foundFeature = true
+		}
+	}
+	for _, ti := range p.TrayItems() {
+		if ti.ID == "pureshot.scroll" && ti.Command == core.CmdCaptureScroll {
+			foundTray = true
+		}
+	}
+	for _, hk := range p.Hotkeys() {
+		if hk.ID == "pureshot.scroll" && hk.Command == core.CmdCaptureScroll {
+			foundHotkey = true
+		}
+	}
+	for _, cmd := range p.CLICommands() {
+		if cmd.Command == core.CmdCaptureScroll {
+			foundCLI = true
+		}
+	}
+	if !foundFeature || !foundTray || !foundHotkey || !foundCLI {
+		t.Fatalf("scroll wiring incomplete: feature=%v tray=%v hotkey=%v cli=%v", foundFeature, foundTray, foundHotkey, foundCLI)
+	}
+
+	// Headless scroll session ingestion and copy-to-clipboard completion.
+	rect := core.RectI{X: 0, Y: 0, W: 320, H: 400}
+	p.StartScrollCaptureForRect(rect)
+	if p.scrollSess == nil || !p.HasOpenWindows() {
+		t.Fatal("expected headless scrollSess to be active")
+	}
+
+	makeSlice := func(offset int) *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, 320, 400))
+		for y := 0; y < 400; y++ {
+			row := offset + y
+			band := row / 24
+			for x := 0; x < 320; x++ {
+				r := uint8(240)
+				g := uint8(242)
+				b := uint8(248)
+				if band%2 == 1 {
+					r, g, b = 228, 232, 240
+				}
+				if x >= 20 && x < 60+((band*43)%210) && row%24 >= 5 && row%24 <= 18 {
+					r = uint8(40 + (band*31)%160)
+					g = uint8(90 + (band*47)%140)
+					b = uint8(160 + (band*23)%80)
+				}
+				img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		return img
+	}
+
+	p.scrollSess.ingestFrame(makeSlice(0))
+	p.scrollSess.ingestFrame(makeSlice(140))
+	p.scrollSess.ingestFrame(makeSlice(280))
+	if h := p.scrollSess.totalH; h != 680 {
+		t.Fatalf("stitched scroll height = %d, want 680", h)
+	}
+
+	p.scrollSess.finish("copy")
+	cur, err := h.clip.Read()
+	if err != nil || cur == nil || len(cur.ImagePNG) == 0 {
+		t.Fatalf("expected stitched PNG in clipboard, err=%v", err)
+	}
+	dec, err := png.Decode(bytes.NewReader(cur.ImagePNG))
+	if err != nil {
+		t.Fatalf("decode stitched PNG: %v", err)
+	}
+	if dec.Bounds().Dx() != 320 || dec.Bounds().Dy() != 680 {
+		t.Fatalf("decoded stitched PNG bounds = %v, want 320x680", dec.Bounds())
+	}
+}
+
+func TestPureShotOverlayDelegatesRecordViaBus(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	for _, f := range p.Features() {
+		if f.Command == core.CmdRecordRegion || f.Command == core.CmdRecordScreen || f.Command == core.CmdRecordGame || f.Command == core.CmdRecordWindow {
+			t.Fatalf("PureShot must not own recording feature %q", f.ID)
+		}
+	}
+	if p.canScreenRecord() {
+		t.Fatal("expected canScreenRecord()=false before CapScreenRecord is registered")
+	}
+
+	// Tiny selection without capability does nothing.
+	tinySess := &captureSession{
+		plugin:    p,
+		selection: core.RectI{X: 10, Y: 20, W: 32, H: 32},
+	}
+	tinySess.startRecordFromSelection()
+
+	var gotReq purekit.ScreenRecordRequest
+	called := 0
+	if err := h.bus.Register(purekit.CapScreenRecord, func(_ context.Context, payload any) (any, error) {
+		called++
+		req, ok := payload.(purekit.ScreenRecordRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected payload type %T", payload)
+		}
+		gotReq = req
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatalf("Register CapScreenRecord: %v", err)
+	}
+	if !p.canScreenRecord() {
+		t.Fatal("expected canScreenRecord()=true after CapScreenRecord is registered")
+	}
+
+	// Under 64x64 shows status and refuses dispatch.
+	smallSess := &captureSession{
+		plugin:    p,
+		selection: core.RectI{X: 10, Y: 20, W: 48, H: 48},
+	}
+	smallSess.startRecordFromSelection()
+	if called != 0 || smallSess.status == "" {
+		t.Fatalf("expected small selection rejected without Bus call: called=%d status=%q", called, smallSess.status)
+	}
+
+	wantRect := core.RectI{X: 100, Y: 120, W: 640, H: 480}
+	sess := &captureSession{
+		plugin:    p,
+		selection: wantRect,
+	}
+	sess.startRecordFromSelection()
+	if called != 1 {
+		t.Fatalf("expected 1 Bus call, got %d", called)
+	}
+	if gotReq.Action != "region_rect" || gotReq.Rect != wantRect {
+		t.Fatalf("got Bus request %+v, want action=region_rect rect=%+v", gotReq, wantRect)
 	}
 }

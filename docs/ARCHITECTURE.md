@@ -112,5 +112,6 @@ PureUtils 支持三层自由组合与裁剪：
 1. **新建包 `plugins/<myplugin>/`**：仅 import `pureutils/pkg/purekit/...`、`github.com/egoist/mygo` 与标准库，绝不 import `internal/*` 或其他 `plugins/*`；
 2. **实现 `purekit.Plugin` 接口**：定义 `ID()`、`Info()`、`Init(host)` / `Start()` / `Stop()`、可搜索 `Features()`、上下文 `Matchers()`、托盘 `TrayItems()`、热键 `Hotkeys()`、命令行 `CLICommands()` 以及自渲染 `SettingsTab()`；
 3. **注册配置与存储**：通过 `host.Config("<myplugin>")` 与 `host.Storage("<myplugin>")` 隔离读写配置、DB 与二进制文件；若需跨插件能力，在 `pkg/purekit/contracts.go` 声明契约并通过 `host.Bus()` 注册或调用；
-4. **接入条件编译桥**：在 `internal/host/` 新增 `builtin_<myplugin>.go`（`//go:build !no<myplugin>`）与 `builtin_<myplugin>_disabled.go`（`//go:build no<myplugin>`）并在 `builtin.go` 加入列表；
-5. **运行边界与单测**：执行 `go vet -unsafeptr=false ./...` 与 `.\build.ps1 test`，`arch_test.go` 将自动校验模块边界合规性。
+4. **遵循 Windows 11 Mica 界面规范**：所有窗口、对话框、悬浮控制条与面板必须开启 `Vibrancy: mygo.VibrancyMica`（无边框浮窗配合 `Transparent: true`、`CornerRadius: 8`、`BackgroundColor: "#00000000"`），视图内通过 `pureui.ApplyTheme(c)` 在 `pal.Vibrant` 时保持根背景 `ui.Transparent` 并全部采用自适应 `pal.*` token 适配深/浅色模式；
+5. **接入条件编译桥**：在 `internal/host/` 新增 `builtin_<myplugin>.go`（`//go:build !no<myplugin>`）与 `builtin_<myplugin>_disabled.go`（`//go:build no<myplugin>`）并在 `builtin.go` 加入列表；
+6. **运行边界与单测**：执行 `go vet -unsafeptr=false ./...` 与 `.\build.ps1 test`，`arch_test.go` 将自动校验模块边界合规性，UI 测试需同时覆盖 `SetVibrancy(true)`（深/浅色 Mica）与非透明回退模式。

@@ -708,7 +708,7 @@ func TestWinKeyTakeoverFallbackAndSettingsToggle(t *testing.T) {
 	}
 
 	// Toggling TakeoverWinKeys off rejects system-occupied Win combos cleanly.
-	tt.Scroll(450, 300, 0, 380)
+	tt.Scroll(450, 300, 0, 520)
 	tt.Frame()
 	if err := tt.Click("开关：接管系统 Win 组合键"); err != nil {
 		t.Fatalf("toggle TakeoverWinKeys off: %v", err)

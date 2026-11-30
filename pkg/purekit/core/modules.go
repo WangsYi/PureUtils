@@ -12,6 +12,7 @@ type ModuleID string
 
 const (
 	ModuleCapture ModuleID = "capture"
+	ModuleRecord  ModuleID = "record"
 	ModuleHistory ModuleID = "history"
 	ModuleViewer  ModuleID = "viewer"
 	ModuleZip     ModuleID = "zip"
@@ -24,6 +25,7 @@ const (
 // installed with selective components.
 type ModuleConfig struct {
 	Capture bool `json:"capture"`
+	Record  bool `json:"record"`
 	History bool `json:"history"`
 	Viewer  bool `json:"viewer"`
 	Zip     bool `json:"zip"`
@@ -35,6 +37,7 @@ type ModuleConfig struct {
 func DefaultModules(viewerCompiled bool) ModuleConfig {
 	return ModuleConfig{
 		Capture: true,
+		Record:  true,
 		History: true,
 		Viewer:  viewerCompiled,
 		Zip:     true,
@@ -48,6 +51,8 @@ func (m ModuleConfig) Enabled(id ModuleID) bool {
 	switch id {
 	case ModuleCapture:
 		return m.Capture
+	case ModuleRecord:
+		return m.Record
 	case ModuleHistory:
 		return m.History
 	case ModuleViewer:
@@ -65,7 +70,7 @@ func (m ModuleConfig) Enabled(id ModuleID) bool {
 
 // Any reports whether at least one module is enabled.
 func (m ModuleConfig) Any() bool {
-	return m.Capture || m.History || m.Viewer || m.Zip || m.Video || m.Monitor
+	return m.Capture || m.Record || m.History || m.Viewer || m.Zip || m.Video || m.Monitor
 }
 
 // Normalize enforces compile-time constraints and falls back to defaults if a

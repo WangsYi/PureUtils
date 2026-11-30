@@ -26,6 +26,10 @@ PureUtils builds upon and bundles the following third-party open-source packages
 
 ## Prebuilt Native Libraries / 内置可选原生动态库
 
+- `purerecord_engine.dll` (bundled when **PureRecord** is installed, fetched into `libs/recorder/purerecord_engine.dll`) — Unified Windows x64 screen recording & WeChat preset transcode library loaded at runtime via pure-Go `syscall.LazyDLL` (`CGO_ENABLED=0`) for zero-injection WGC/DXGI/GDI capture, WASAPI + Win10/11 Process Loopback audio, hardware H.264 (`h264_mf`), and palette GIF optimization:
+  - Reproducible from source via [`tools/build-purerecord-engine/build.sh`](tools/build-purerecord-engine/build.sh) and [`.github/workflows/build-purerecord-engine.yml`](.github/workflows/build-purerecord-engine.yml).
+  - Statically links trimmed encoder/filter builds of **FFmpeg** `n7.1.1` (GPL-2.0-or-later), **x264** (`stable`, GPL-2.0-or-later), and **zlib** `1.3.1` (zlib License), compatible with PureUtils' GNU AGPL-3.0 release. Full upstream license texts are distributed alongside in `LICENSES-purerecord-engine.txt`.
+
 - `pureimage_codecs.dll` (bundled when **PureImage** is installed, fetched into `libs/codecs/pureimage_codecs.dll`) — Unified Windows x64 decode-only native library loaded cleanly at runtime via pure-Go `syscall.LazyDLL` (`CGO_ENABLED=0`) for scaled JPEG and native SIMD decoding of WebP, AVIF, HEIC, and JPEG XL:
   - Reproducible from source via [`tools/build-pureimage-codecs/build.sh`](tools/build-pureimage-codecs/build.sh) and [`.github/workflows/build-pureimage-codecs.yml`](.github/workflows/build-pureimage-codecs.yml).
   - Statically links decode-only builds of **libjpeg-turbo** `3.2.1` (IJG / BSD-3-Clause / zlib), **libwebp** `v1.6.0` (BSD-3-Clause), **libavif** `v1.4.2` + **dav1d** `1.5.1` (BSD-2-Clause), **libheif** `v1.23.7` + **libde265** `v1.1.3` (GNU LGPL-3.0-or-later, zero GPL encoders/plugins), and **libjxl** `v0.13.0` + **highway** / **brotli** / **skcms** (BSD-3-Clause / Apache-2.0 / MIT), all compatible with PureUtils' GNU AGPL-3.0 release. Full upstream license texts are distributed alongside in `LICENSES-pureimage-codecs.txt`.

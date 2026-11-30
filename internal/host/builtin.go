@@ -18,6 +18,7 @@ type PluginFactory struct {
 func CompiledModules() core.ModuleConfig {
 	return core.ModuleConfig{
 		Capture: pureshotCompiled,
+		Record:  purerecordCompiled,
 		History: pureclipCompiled,
 		Viewer:  pureimageCompiled,
 		Zip:     purezipCompiled,
@@ -36,6 +37,9 @@ func ViewerCompiled() bool {
 func BuiltinPlugins() []PluginFactory {
 	var out []PluginFactory
 	if f, ok := builtinPureShot(); ok {
+		out = append(out, f)
+	}
+	if f, ok := builtinPureRecord(); ok {
 		out = append(out, f)
 	}
 	if f, ok := builtinPureClip(); ok {

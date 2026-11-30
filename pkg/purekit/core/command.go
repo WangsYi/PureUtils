@@ -14,6 +14,11 @@ type Command string
 const (
 	CmdCaptureRegion         Command = "capture-region"
 	CmdCaptureMonitor        Command = "capture-monitor"
+	CmdCaptureScroll         Command = "capture-scroll"
+	CmdRecordRegion          Command = "record-region"
+	CmdRecordWindow          Command = "record-window"
+	CmdRecordScreen          Command = "record-screen"
+	CmdRecordGame            Command = "record-game"
 	CmdPinClipboard          Command = "pin-clipboard"
 	CmdShowHistory           Command = "show-history"
 	CmdTogglePins            Command = "toggle-pins"
@@ -53,6 +58,11 @@ type Verb struct {
 var Verbs = []Verb{
 	{"--capture", CmdCaptureRegion, "Start region capture overlay"},
 	{"--capture-monitor", CmdCaptureMonitor, "Capture full monitor under cursor and copy"},
+	{"--capture-scroll", CmdCaptureScroll, "Start scrolling screenshot capture"},
+	{"--record-region", CmdRecordRegion, "Select a region to record video or WeChat GIF"},
+	{"--record-window", CmdRecordWindow, "Select an application window to record"},
+	{"--record-screen", CmdRecordScreen, "Record active monitor under cursor"},
+	{"--record-game", CmdRecordGame, "Record game or application window"},
 	{"--pin", CmdPinClipboard, "Pin clipboard image as floating window"},
 	{"--history", CmdShowHistory, "Open clipboard history panel"},
 	{"--toggle-pins", CmdTogglePins, "Show or hide all floating pins"},
@@ -86,6 +96,16 @@ func (v Verb) LocalizedDescription() string {
 		return i18n.S("进入区域截图遮罩", "Start region capture overlay")
 	case CmdCaptureMonitor:
 		return i18n.S("截取光标所在显示器整屏并复制", "Capture full monitor under cursor and copy")
+	case CmdCaptureScroll:
+		return i18n.S("进入滚动长截图模式", "Start scrolling screenshot capture")
+	case CmdRecordRegion:
+		return i18n.S("框选屏幕区域录屏并自动转换为微信格式", "Select region to record video or WeChat GIF")
+	case CmdRecordWindow:
+		return i18n.S("实时高亮并选择窗口进行录屏", "Pick a live application window to record")
+	case CmdRecordScreen:
+		return i18n.S("录制光标所在显示器整屏", "Record active monitor under cursor")
+	case CmdRecordGame:
+		return i18n.S("选择游戏或应用窗口进行录屏", "Record a game or application window")
 	case CmdPinClipboard:
 		return i18n.S("把剪贴板图片贴成悬浮贴图", "Pin clipboard image as floating window")
 	case CmdShowHistory:

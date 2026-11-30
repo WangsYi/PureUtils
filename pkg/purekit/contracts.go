@@ -20,6 +20,9 @@ const (
 	// CapVideoPreview is registered by PureVideo to open local videos and
 	// advertise supported video extensions.
 	CapVideoPreview = "video.preview"
+	// CapScreenRecord is registered by PureRecord to start region, window,
+	// full-screen, or game recording.
+	CapScreenRecord = "screen.record"
 )
 
 // ClipboardHistoryRequest is the typed request envelope for CapClipboardHistory.
@@ -194,4 +197,22 @@ func CallVideoPreviewSupportedExts(ctx context.Context, b *Bus) ([]string, error
 		return nil, fmt.Errorf("purekit: unexpected %s response type %T", CapVideoPreview, raw)
 	}
 	return res.Extensions, nil
+}
+
+// ScreenRecordRequest is the typed request envelope for CapScreenRecord.
+type ScreenRecordRequest struct {
+	Action string     `json:"action"` // "region" | "region_rect" | "window" | "screen" | "game"
+	Rect   core.RectI `json:"rect,omitempty"`
+}
+
+// CallScreenRecordRegion asks PureRecord to start recording inside physical rect.
+func CallScreenRecordRegion(ctx context.Context, b *Bus, rect core.RectI) error {
+	_, err := b.Call(ctx, CapScreenRecord, ScreenRecordRequest{Action: "region_rect", Rect: rect})
+	return err
+}
+
+// CallScreenRecordAction asks PureRecord to trigger a recording entry action.
+func CallScreenRecordAction(ctx context.Context, b *Bus, action string) error {
+	_, err := b.Call(ctx, CapScreenRecord, ScreenRecordRequest{Action: action})
+	return err
 }

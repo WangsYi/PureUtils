@@ -36,6 +36,13 @@ func TestRoundTripPluginAndHostSections(t *testing.T) {
 		t.Fatalf("SavePureShot: %v", err)
 	}
 
+	rec := DefaultPureRecordConfig()
+	rec.DefaultPreset = RecordPresetWeChatGIF1M
+	rec.ShowRecordingBorder = false
+	if err := SavePureRecord(mgr.Section(PluginPureRecord), rec); err != nil {
+		t.Fatalf("SavePureRecord: %v", err)
+	}
+
 	clip := DefaultPureClipConfig()
 	clip.History.MaxEntries = 88
 	clip.PreviewHeight = 140
@@ -98,6 +105,9 @@ func TestRoundTripPluginAndHostSections(t *testing.T) {
 	}
 	if got := LoadPureShot(reloaded.Section(PluginPureShot)); got.Capture.DefaultAction != CaptureActionSave || got.Pins.Opacity != 0.75 {
 		t.Fatalf("PureShot reload = %+v", got)
+	}
+	if got := LoadPureRecord(reloaded.Section(PluginPureRecord)); got.DefaultPreset != RecordPresetWeChatGIF1M || got.ShowRecordingBorder {
+		t.Fatalf("PureRecord reload = %+v", got)
 	}
 	if got := LoadPureClip(reloaded.Section(PluginPureClip)); got.History.MaxEntries != 88 || got.PreviewHeight != 140 {
 		t.Fatalf("PureClip reload = %+v", got)
@@ -302,5 +312,74 @@ func TestPluginSectionShadowsLegacy(t *testing.T) {
 	}
 	if _, ok := check["capture"]; !ok {
 		t.Fatal("expected untouched legacy key capture to be preserved when saving another plugin")
+	}
+}
+
+func TestPureShotScrollConfigUpgradeAndClamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	raw := `{"plugins":{"pureshot":{"capture":{"defaultAction":"copy"}}}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot := LoadPureShot(mgr.Section(PluginPureShot))
+	if !shot.Scroll.AutoScroll || shot.Scroll.MaxHeightPx != 16000 || shot.Scroll.StepNotches != 4 || shot.Scroll.StepDelayMs != 340 {
+		t.Fatalf("upgraded Scroll defaults = %+v", shot.Scroll)
+	}
+
+	shot.Scroll.AutoScroll = false
+	shot.Scroll.MaxHeightPx = 999999
+	shot.Scroll.StepNotches = 99
+	shot.Scroll.StepDelayMs = 10
+	shot.Normalize()
+	if shot.Scroll.AutoScroll {
+		t.Fatal("expected explicit AutoScroll=false to be preserved once scroll block is populated")
+	}
+	if shot.Scroll.MaxHeightPx != 40000 || shot.Scroll.StepNotches != 12 || shot.Scroll.StepDelayMs != 120 {
+		t.Fatalf("clamped Scroll = %+v", shot.Scroll)
+	}
+}
+
+func TestPureRecordConfigDefaultsAndNormalize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := LoadPureRecord(mgr.Section(PluginPureRecord))
+	if rec.DefaultPreset != RecordPresetWeChatVideo24M ||
+		!rec.RecordSystemAudio ||
+		!rec.ShowRecordingBorder ||
+		!rec.AutoCopyFile ||
+		!rec.AutoConvertWeChat ||
+		!rec.PreferHardwareEnc ||
+		rec.SaveFolder == "" ||
+		rec.FileNamePattern == "" {
+		t.Fatalf("default PureRecord = %+v", rec)
+	}
+
+	rec.DefaultPreset = "invalid_preset"
+	rec.AutoCopyFile = false
+	rec.ShowRecordingBorder = false
+	rec.SaveFolder = "   "
+	rec.ExternalFFmpegPath = "  C:\\ffmpeg\\bin\\ffmpeg.exe  "
+	rec.Normalize()
+	if rec.DefaultPreset != RecordPresetWeChatVideo24M {
+		t.Fatalf("DefaultPreset after invalid normalization = %q", rec.DefaultPreset)
+	}
+	if rec.AutoCopyFile || rec.ShowRecordingBorder {
+		t.Fatal("expected explicit AutoCopyFile=false and ShowRecordingBorder=false to be preserved")
+	}
+	if rec.SaveFolder != DefaultRecordFolder() {
+		t.Fatalf("SaveFolder after blank normalization = %q", rec.SaveFolder)
+	}
+	if rec.ExternalFFmpegPath != `C:\ffmpeg\bin\ffmpeg.exe` {
+		t.Fatalf("ExternalFFmpegPath = %q", rec.ExternalFFmpegPath)
 	}
 }
