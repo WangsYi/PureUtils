@@ -11,6 +11,9 @@
 #ifndef AppVersion
   #define AppVersion "1.7.1"
 #endif
+#ifndef AppFileVersion
+  #define AppFileVersion AppVersion + ".0"
+#endif
 
 [Setup]
 AppId={{6D9E4A1B-3C82-4F55-9A14-2B7E8C3D5F10}
@@ -47,9 +50,9 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
-VersionInfoVersion={#AppVersion}.0
+VersionInfoVersion={#AppFileVersion}
 VersionInfoProductName=PureUtils
-VersionInfoProductVersion={#AppVersion}
+VersionInfoProductVersion={#AppFileVersion}
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"

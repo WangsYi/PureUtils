@@ -295,11 +295,217 @@ func TestUpdaterUpToDateAndSettingsCardUI(t *testing.T) {
 		t.Fatalf("toggle AutoDownload: %v", err)
 	}
 	tt.Frame()
+	if err := tt.Click("测试版 (Beta)"); err != nil {
+		t.Fatalf("switch update channel to beta: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("保存"); err != nil {
 		t.Fatalf("save settings: %v", err)
 	}
 	tt.Frame()
 	if !a.HostConfig().Update.AutoDownload {
 		t.Fatal("expected Update.AutoDownload=true persisted")
+	}
+	if got := a.HostConfig().Update.Channel; got != UpdateChannelBeta {
+		t.Fatalf("Update.Channel = %q, want %q", got, UpdateChannelBeta)
+	}
+	if err := tt.Click("稳定版"); err != nil {
+		t.Fatalf("switch update channel back to stable: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("save settings after switching back to stable: %v", err)
+	}
+	tt.Frame()
+	if got := a.HostConfig().Update.Channel; got != UpdateChannelStable {
+		t.Fatalf("Update.Channel after switching back = %q, want %q", got, UpdateChannelStable)
+	}
+}
+
+func TestUpdaterBetaChannelAPISelectionAndFallback(t *testing.T) {
+	setupBytes, setupSHA := buildFakeSetupEXE(4096, 0x42)
+	var srvURL string
+	var includeFinal bool
+	var apiForbidden bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/latest":
+			fmt.Fprintf(w, `{
+				"tag_name": "v1.7.1",
+				"name": "PureUtils v1.7.1",
+				"assets": [{
+					"name": "PureUtils-1.7.1-setup.exe",
+					"size": %d,
+					"digest": "sha256:%s",
+					"browser_download_url": "%s/setup.exe"
+				}]
+			}`, len(setupBytes), setupSHA, srvURL)
+		case "/api/releases":
+			if apiForbidden {
+				http.Error(w, "rate limit", http.StatusForbidden)
+				return
+			}
+			extra := ""
+			if includeFinal {
+				extra = fmt.Sprintf(`,{
+					"tag_name": "v1.8.0",
+					"name": "PureUtils v1.8.0",
+					"prerelease": false,
+					"assets": [{
+						"name": "PureUtils-1.8.0-setup.exe",
+						"size": %d,
+						"digest": "sha256:%s",
+						"browser_download_url": "%s/setup-final.exe"
+					}]
+				}`, len(setupBytes), setupSHA, srvURL)
+			}
+			fmt.Fprintf(w, `[
+				{
+					"tag_name": "v9.0.0-beta.1",
+					"draft": true,
+					"prerelease": true,
+					"assets": [{
+						"name": "PureUtils-9.0.0-beta.1-setup.exe",
+						"size": %d,
+						"browser_download_url": "%s/setup.exe"
+					}]
+				},
+				{
+					"tag_name": "purerecord-engine",
+					"prerelease": true,
+					"assets": [{
+						"name": "purerecord-engine-x64.7z",
+						"size": %d,
+						"browser_download_url": "%s/dep.7z"
+					}]
+				},
+				{
+					"tag_name": "pureimage-codecs",
+					"prerelease": true,
+					"assets": [{
+						"name": "pureimage-codecs-x64.7z",
+						"size": %d,
+						"browser_download_url": "%s/dep2.7z"
+					}]
+				},
+				{
+					"tag_name": "v1.7.1",
+					"prerelease": false,
+					"assets": [{
+						"name": "PureUtils-1.7.1-setup.exe",
+						"size": %d,
+						"digest": "sha256:%s",
+						"browser_download_url": "%s/setup.exe"
+					}]
+				},
+				{
+					"tag_name": "v1.8.0-beta.1",
+					"prerelease": true,
+					"assets": [{
+						"name": "PureUtils-1.8.0-beta.1-setup.exe",
+						"size": %d,
+						"digest": "sha256:%s",
+						"browser_download_url": "%s/setup-b1.exe"
+					}]
+				},
+				{
+					"tag_name": "v1.8.0-beta.2",
+					"prerelease": true,
+					"assets": [{
+						"name": "PureUtils-1.8.0-beta.2-setup.exe",
+						"size": %d,
+						"digest": "sha256:%s",
+						"browser_download_url": "%s/setup-b2.exe"
+					}]
+				}%s
+			]`, len(setupBytes), srvURL, len(setupBytes), srvURL, len(setupBytes), srvURL,
+				len(setupBytes), setupSHA, srvURL,
+				len(setupBytes), setupSHA, srvURL,
+				len(setupBytes), setupSHA, srvURL, extra)
+		case "/releases":
+			fmt.Fprint(w, `<html><body>
+				<a href="/WangsYi/PureUtils/releases/tag/purerecord-engine">dep</a>
+				<a href="/WangsYi/PureUtils/releases/tag/v1.7.1">v1.7.1</a>
+				<a href="/WangsYi/PureUtils/releases/tag/v1.8.0-beta.1">v1.8.0-beta.1</a>
+			</body></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	u := NewUpdater(UpdaterOptions{
+		CurrentVersion:  "1.7.1",
+		DataDir:         filepath.Join(t.TempDir(), "updates"),
+		APIURL:          srvURL + "/api/latest",
+		ReleasesAPIURL:  srvURL + "/api/releases",
+		ReleasesPageURL: srvURL + "/releases",
+		MirrorPrefixes: map[string]string{
+			UpdateSourceGHProxy: "",
+			UpdateSourceGHFast:  "",
+		},
+		MinAssetBytes: 1024,
+	})
+
+	// Beta channel skips draft + dependency pre-releases and picks highest beta (v1.8.0-beta.2).
+	snap, err := u.Check(context.Background(), config.UpdateConfig{
+		Channel:        UpdateChannelBeta,
+		DownloadSource: UpdateSourceGitHub,
+	}, true)
+	if err != nil {
+		t.Fatalf("Beta Check failed: %v", err)
+	}
+	if snap.Status != UpdateAvailable || snap.Release == nil || snap.Release.TagName != "v1.8.0-beta.2" || !snap.Release.Prerelease {
+		t.Fatalf("unexpected Beta snapshot: %+v", snap)
+	}
+
+	// Beta channel also picks a newer stable release (v1.8.0 > v1.8.0-beta.2).
+	includeFinal = true
+	snap, err = u.Check(context.Background(), config.UpdateConfig{
+		Channel:        UpdateChannelBeta,
+		DownloadSource: UpdateSourceGitHub,
+	}, true)
+	if err != nil {
+		t.Fatalf("Beta->Stable Check failed: %v", err)
+	}
+	if snap.Status != UpdateAvailable || snap.Release == nil || snap.Release.TagName != "v1.8.0" || snap.Release.Prerelease {
+		t.Fatalf("expected v1.8.0 stable selected on beta channel: %+v", snap)
+	}
+	includeFinal = false
+
+	// Switching from v1.8.0-beta.1 to stable (v1.7.1) must not downgrade.
+	uBeta := NewUpdater(UpdaterOptions{
+		CurrentVersion:  "1.8.0-beta.1",
+		DataDir:         filepath.Join(t.TempDir(), "updates2"),
+		APIURL:          srvURL + "/api/latest",
+		ReleasesAPIURL:  srvURL + "/api/releases",
+		ReleasesPageURL: srvURL + "/releases",
+		MirrorPrefixes: map[string]string{
+			UpdateSourceGHProxy: "",
+			UpdateSourceGHFast:  "",
+		},
+		MinAssetBytes: 1024,
+	})
+	snapStable, err := uBeta.Check(context.Background(), config.UpdateConfig{
+		Channel:        UpdateChannelStable,
+		DownloadSource: UpdateSourceGitHub,
+	}, true)
+	if err != nil || snapStable.Status != UpdateUpToDate {
+		t.Fatalf("expected UpdateUpToDate when switching from beta to older stable, got (%+v, %v)", snapStable, err)
+	}
+
+	// When GitHub Releases API returns 403, Beta HTML fallback skips dependency tags and picks v1.8.0-beta.1.
+	apiForbidden = true
+	snapFB, err := u.Check(context.Background(), config.UpdateConfig{
+		Channel:        UpdateChannelBeta,
+		DownloadSource: UpdateSourceGitHub,
+	}, true)
+	if err != nil {
+		t.Fatalf("Beta HTML fallback failed: %v", err)
+	}
+	if snapFB.Status != UpdateAvailable || snapFB.Release == nil || snapFB.Release.TagName != "v1.8.0-beta.1" || !snapFB.Release.Prerelease {
+		t.Fatalf("unexpected Beta HTML fallback snapshot: %+v", snapFB)
 	}
 }

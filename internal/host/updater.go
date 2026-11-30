@@ -41,8 +41,30 @@ const (
 	UpdateSourceGHFast  = "ghfast"
 	UpdateSourceGitHub  = "github"
 
+	UpdateChannelStable = config.UpdateChannelStable
+	UpdateChannelBeta   = config.UpdateChannelBeta
+
 	defaultUpdateMinBytes int64 = 1 << 20 // 1 MiB minimum valid setup/binary payload
 )
+
+func normalizeUpdateChannel(ch string) string {
+	switch strings.ToLower(strings.TrimSpace(ch)) {
+	case UpdateChannelBeta:
+		return UpdateChannelBeta
+	case UpdateChannelStable:
+		return UpdateChannelStable
+	default:
+		return config.DefaultUpdateChannel()
+	}
+}
+
+// UpdateChannelLabel returns the localized UI label for an update channel ID.
+func UpdateChannelLabel(ch string) string {
+	if normalizeUpdateChannel(ch) == UpdateChannelBeta {
+		return i18n.S("测试版 (Beta)", "Beta")
+	}
+	return i18n.S("稳定版", "Stable")
+}
 
 // UpdateSourceInfo describes one selectable mirror source for GitHub releases.
 type UpdateSourceInfo struct {
@@ -109,12 +131,14 @@ type ReleaseInfo struct {
 	AssetSize   int64  `json:"assetSize"`
 	AssetSHA256 string `json:"assetSha256,omitempty"`
 	IsInstaller bool   `json:"isInstaller"`
+	Prerelease  bool   `json:"prerelease,omitempty"`
 }
 
 // UpdateSnapshot is an immutable snapshot of updater progress and state for UI/tray rendering.
 type UpdateSnapshot struct {
 	Status         UpdateStatus
 	CurrentVersion string
+	Channel        string
 	Release        *ReleaseInfo
 	DownloadedPath string
 	SourceID       string
@@ -136,7 +160,9 @@ type UpdaterOptions struct {
 	ExePath           string
 	HTTPClient        *http.Client
 	APIURL            string
+	ReleasesAPIURL    string
 	ReleasePageURL    string
+	ReleasesPageURL   string
 	MirrorPrefixes    map[string]string
 	MinAssetBytes     int64
 	LaunchInstallerFn func(installerPath, currentExe string) error
@@ -171,6 +197,8 @@ type githubReleasePayload struct {
 	Body        string               `json:"body"`
 	HTMLURL     string               `json:"html_url"`
 	PublishedAt string               `json:"published_at"`
+	Draft       bool                 `json:"draft"`
+	Prerelease  bool                 `json:"prerelease"`
 	Assets      []githubReleaseAsset `json:"assets"`
 }
 
@@ -189,7 +217,9 @@ type Updater struct {
 	exePath           string
 	httpClient        *http.Client
 	apiURL            string
+	releasesAPIURL    string
 	releasePageURL    string
+	releasesPageURL   string
 	mirrorPrefixes    map[string]string
 	minAssetBytes     int64
 	launchInstallerFn func(installerPath, currentExe string) error
@@ -224,9 +254,17 @@ func NewUpdater(opts UpdaterOptions) *Updater {
 	if apiURL == "" {
 		apiURL = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", owner, repo)
 	}
+	releasesAPIURL := strings.TrimSpace(opts.ReleasesAPIURL)
+	if releasesAPIURL == "" {
+		releasesAPIURL = fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=30", owner, repo)
+	}
 	pageURL := strings.TrimSpace(opts.ReleasePageURL)
 	if pageURL == "" {
 		pageURL = fmt.Sprintf("https://github.com/%s/%s/releases/latest", owner, repo)
+	}
+	releasesPageURL := strings.TrimSpace(opts.ReleasesPageURL)
+	if releasesPageURL == "" {
+		releasesPageURL = fmt.Sprintf("https://github.com/%s/%s/releases", owner, repo)
 	}
 	prefixes := make(map[string]string, len(defaultUpdateMirrorPrefixes))
 	for k, v := range defaultUpdateMirrorPrefixes {
@@ -260,7 +298,9 @@ func NewUpdater(opts UpdaterOptions) *Updater {
 		exePath:           opts.ExePath,
 		httpClient:        client,
 		apiURL:            apiURL,
+		releasesAPIURL:    releasesAPIURL,
 		releasePageURL:    pageURL,
+		releasesPageURL:   releasesPageURL,
 		mirrorPrefixes:    prefixes,
 		minAssetBytes:     minBytes,
 		launchInstallerFn: launchFn,
@@ -272,6 +312,7 @@ func NewUpdater(opts UpdaterOptions) *Updater {
 		snap: UpdateSnapshot{
 			Status:         UpdateIdle,
 			CurrentVersion: ver,
+			Channel:        config.DefaultUpdateChannel(),
 		},
 	}
 	u.loadState()
@@ -382,6 +423,9 @@ func (u *Updater) StartCheck(cfg config.UpdateConfig, manual bool) {
 
 // Check synchronously queries GitHub Releases (with HTML redirect fallback) and updates state.
 func (u *Updater) Check(ctx context.Context, cfg config.UpdateConfig, manual bool) (UpdateSnapshot, error) {
+	channel := normalizeUpdateChannel(cfg.Channel)
+	cfg.Channel = channel
+
 	u.mu.Lock()
 	if u.snap.Status == UpdateDownloading || u.snap.Status == UpdateInstalling {
 		snap := u.Snapshot()
@@ -389,6 +433,7 @@ func (u *Updater) Check(ctx context.Context, cfg config.UpdateConfig, manual boo
 		return snap, fmt.Errorf("%s", i18n.S("当前正在下载或安装更新", "An update download or installation is already in progress"))
 	}
 	u.lastCfg = cfg
+	u.snap.Channel = channel
 	u.snap.Status = UpdateChecking
 	u.snap.Err = ""
 	u.snap.Background = !manual
@@ -399,7 +444,7 @@ func (u *Updater) Check(ctx context.Context, cfg config.UpdateConfig, manual boo
 	checkCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
-	rel, err := u.fetchLatestRelease(checkCtx, cfg.DownloadSource)
+	rel, err := u.fetchLatestRelease(checkCtx, channel, cfg.DownloadSource)
 	if err != nil {
 		u.mu.Lock()
 		u.checkCancel = nil
@@ -458,7 +503,11 @@ func (u *Updater) Check(ctx context.Context, cfg config.UpdateConfig, manual boo
 
 	u.snap.Status = UpdateAvailable
 	u.snap.DownloadedPath = ""
-	u.snap.Stage = i18n.F("发现新版本 %s", "Update available: %s", rel.TagName)
+	if rel.Prerelease {
+		u.snap.Stage = i18n.F("发现测试版 %s", "Beta update available: %s", rel.TagName)
+	} else {
+		u.snap.Stage = i18n.F("发现新版本 %s", "Update available: %s", rel.TagName)
+	}
 	shouldAutoDL := !manual && cfg.AutoDownload && rel.TagName != cfg.SkippedVersion && rel.AssetURL != ""
 	shouldNotifyAvail := !manual && !shouldAutoDL && rel.TagName != cfg.SkippedVersion && u.state.NotifiedVersion != rel.TagName
 	if shouldNotifyAvail {
@@ -471,8 +520,12 @@ func (u *Updater) Check(ctx context.Context, cfg config.UpdateConfig, manual boo
 	if shouldAutoDL {
 		u.StartDownload(cfg.DownloadSource)
 	} else if shouldNotifyAvail && u.onNotify != nil {
+		notifyTitle := i18n.F("PureUtils 发现新版本 %s", "PureUtils Update Available: %s", rel.TagName)
+		if rel.Prerelease {
+			notifyTitle = i18n.F("PureUtils 发现测试版 %s", "PureUtils Beta Available: %s", rel.TagName)
+		}
 		u.onNotify(
-			i18n.F("PureUtils 发现新版本 %s", "PureUtils Update Available: %s", rel.TagName),
+			notifyTitle,
 			i18n.S("可在「设置 → 高级」中查看更新说明并一键下载安装。", "View release notes and download from Settings → Advanced."),
 		)
 	}
@@ -490,7 +543,18 @@ func (u *Updater) existingValidDownloadLocked(rel ReleaseInfo) (string, bool) {
 	return p, true
 }
 
-func (u *Updater) fetchLatestRelease(ctx context.Context, source string) (ReleaseInfo, error) {
+func (u *Updater) fetchLatestRelease(ctx context.Context, channel, source string) (ReleaseInfo, error) {
+	if normalizeUpdateChannel(channel) == UpdateChannelBeta {
+		if rel, err := u.fetchLatestBetaViaAPI(ctx); err == nil {
+			return rel, nil
+		} else {
+			fallback, fbErr := u.fetchLatestBetaViaHTML(ctx, source)
+			if fbErr == nil {
+				return fallback, nil
+			}
+			return ReleaseInfo{}, err
+		}
+	}
 	if rel, err := u.fetchLatestViaAPI(ctx); err == nil {
 		return rel, nil
 	} else {
@@ -499,6 +563,36 @@ func (u *Updater) fetchLatestRelease(ctx context.Context, source string) (Releas
 			return fallback, nil
 		}
 		return ReleaseInfo{}, err
+	}
+}
+
+func (u *Updater) buildReleaseInfoFromPayload(ctx context.Context, payload githubReleasePayload, asset githubReleaseAsset) ReleaseInfo {
+	tag := strings.TrimSpace(payload.TagName)
+	sha := parseSHA256Digest(asset.Digest)
+	if sha == "" {
+		if sumURL := findChecksumsAssetURL(payload.Assets); sumURL != "" {
+			if fetched, err := u.fetchChecksumForAsset(ctx, sumURL, asset.Name); err == nil {
+				sha = fetched
+			}
+		}
+	}
+	htmlURL := strings.TrimSpace(payload.HTMLURL)
+	if htmlURL == "" {
+		htmlURL = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", u.repoOwner, u.repoName, tag)
+	}
+	return ReleaseInfo{
+		TagName:     tag,
+		Version:     core.ShortVersion(tag),
+		Name:        strings.TrimSpace(payload.Name),
+		Body:        strings.TrimSpace(payload.Body),
+		HTMLURL:     htmlURL,
+		PublishedAt: payload.PublishedAt,
+		AssetName:   asset.Name,
+		AssetURL:    asset.BrowserDownloadURL,
+		AssetSize:   asset.Size,
+		AssetSHA256: sha,
+		IsInstaller: isInstallerAssetName(asset.Name),
+		Prerelease:  payload.Prerelease || core.IsPrereleaseVersion(tag),
 	}
 }
 
@@ -532,31 +626,118 @@ func (u *Updater) fetchLatestViaAPI(ctx context.Context) (ReleaseInfo, error) {
 	if !ok {
 		return ReleaseInfo{}, fmt.Errorf("%s", i18n.F("新版本 %s 未提供可用的 Windows 安装包或可执行文件", "Release %s has no Windows installer or executable", tag))
 	}
-	sha := parseSHA256Digest(asset.Digest)
-	if sha == "" {
-		if sumURL := findChecksumsAssetURL(payload.Assets); sumURL != "" {
-			if fetched, err := u.fetchChecksumForAsset(ctx, sumURL, asset.Name); err == nil {
-				sha = fetched
-			}
+	return u.buildReleaseInfoFromPayload(ctx, payload, asset), nil
+}
+
+func (u *Updater) fetchLatestBetaViaAPI(ctx context.Context) (ReleaseInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.releasesAPIURL, nil)
+	if err != nil {
+		return ReleaseInfo{}, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "PureUtils/"+core.ShortVersion(u.currentVersion))
+
+	resp, err := u.httpClient.Do(req)
+	if err != nil {
+		return ReleaseInfo{}, fmt.Errorf("%s: %w", i18n.S("连接 GitHub API 失败", "Failed to connect to GitHub API"), err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return ReleaseInfo{}, fmt.Errorf("%s", i18n.F("GitHub API 返回状态 %d", "GitHub API returned status %d", resp.StatusCode))
+	}
+	var payloads []githubReleasePayload
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payloads); err != nil {
+		return ReleaseInfo{}, fmt.Errorf("%s: %w", i18n.S("解析版本信息失败", "Failed to parse release info"), err)
+	}
+
+	exePath := u.resolvedExePath()
+	var best githubReleasePayload
+	var bestAsset githubReleaseAsset
+	var bestTag string
+	var hasBest bool
+	for _, p := range payloads {
+		if p.Draft {
+			continue
+		}
+		tag := strings.TrimSpace(p.TagName)
+		if !core.IsSemverReleaseTag(tag) {
+			continue
+		}
+		asset, ok := selectReleaseAsset(p.Assets, tag, exePath)
+		if !ok {
+			continue
+		}
+		if !hasBest || core.CompareVersions(tag, bestTag) > 0 {
+			best = p
+			bestAsset = asset
+			bestTag = tag
+			hasBest = true
 		}
 	}
-	htmlURL := strings.TrimSpace(payload.HTMLURL)
-	if htmlURL == "" {
-		htmlURL = fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", u.repoOwner, u.repoName, tag)
+	if !hasBest {
+		return ReleaseInfo{}, fmt.Errorf("%s", i18n.S("未找到可用的测试版或正式版安装包", "No beta or stable Windows release found"))
 	}
-	return ReleaseInfo{
-		TagName:     tag,
-		Version:     core.ShortVersion(tag),
-		Name:        strings.TrimSpace(payload.Name),
-		Body:        strings.TrimSpace(payload.Body),
-		HTMLURL:     htmlURL,
-		PublishedAt: payload.PublishedAt,
-		AssetName:   asset.Name,
-		AssetURL:    asset.BrowserDownloadURL,
-		AssetSize:   asset.Size,
-		AssetSHA256: sha,
-		IsInstaller: isInstallerAssetName(asset.Name),
-	}, nil
+	return u.buildReleaseInfoFromPayload(ctx, best, bestAsset), nil
+}
+
+func (u *Updater) fetchLatestBetaViaHTML(ctx context.Context, source string) (ReleaseInfo, error) {
+	candidates := buildUpdateMirrorCandidates(source, u.releasesPageURL, u.mirrorPrefixes)
+	var lastErr error
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			return ReleaseInfo{}, ctx.Err()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cand.URL, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("User-Agent", "PureUtils/"+core.ShortVersion(u.currentVersion))
+		resp, err := u.httpClient.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		resp.Body.Close()
+
+		var bestTag string
+		for _, m := range releaseTagRegex.FindAllStringSubmatch(string(bodyBytes), -1) {
+			if len(m) != 2 {
+				continue
+			}
+			tag := strings.TrimSpace(m[1])
+			if !core.IsSemverReleaseTag(tag) {
+				continue
+			}
+			if bestTag == "" || core.CompareVersions(tag, bestTag) > 0 {
+				bestTag = tag
+			}
+		}
+		if bestTag == "" {
+			lastErr = fmt.Errorf("%s", i18n.F("未从 %s 解析出可用测试版版本号 (HTTP %d)", "Could not parse beta release version from %s (HTTP %d)", cand.Label, resp.StatusCode))
+			continue
+		}
+		short := core.ShortVersion(bestTag)
+		assetName := fmt.Sprintf("PureUtils-%s-setup.exe", short)
+		assetURL := fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s", u.repoOwner, u.repoName, bestTag, assetName)
+		htmlURL := fmt.Sprintf("https://github.com/%s/%s/releases/tag/%s", u.repoOwner, u.repoName, bestTag)
+		return ReleaseInfo{
+			TagName:     bestTag,
+			Version:     short,
+			Name:        "PureUtils " + bestTag,
+			HTMLURL:     htmlURL,
+			AssetName:   assetName,
+			AssetURL:    assetURL,
+			IsInstaller: true,
+			Prerelease:  core.IsPrereleaseVersion(bestTag),
+		}, nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%s", i18n.S("检查测试版更新失败", "Failed to check for beta updates"))
+	}
+	return ReleaseInfo{}, lastErr
 }
 
 var releaseTagRegex = regexp.MustCompile(`/releases/tag/([^/?#"'\s<>]+)`)

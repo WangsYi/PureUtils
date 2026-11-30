@@ -463,9 +463,13 @@ try {
                 Copy-FileIfChanged $recDll (Join-Path $stage 'purerecord_engine.dll')
             }
 
+            $fileVer = '0.0.0.0'
+            if ($Version -match '^(\d+\.\d+\.\d+)') {
+                $fileVer = "$($Matches[1]).0"
+            }
             $iscc = Find-ISCC
             $iss = Join-Path $root 'installer\pureutils.iss'
-            $isccArgs = @("/DStageDir=$stage", "/DOutputDir=$outDir", "/DAppVersion=$Version", $iss)
+            $isccArgs = @("/DStageDir=$stage", "/DOutputDir=$outDir", "/DAppVersion=$Version", "/DAppFileVersion=$fileVer", $iss)
             & $iscc @isccArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Write-Host "已生成模块化安装包（内嵌 libmpv）：$outDir\PureUtils-$Version-setup.exe" -ForegroundColor Green

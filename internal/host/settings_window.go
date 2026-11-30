@@ -56,6 +56,7 @@ type settingsView struct {
 	hotkeys []hotkeyEntry
 
 	updateIntervalIdx int
+	updateChannelIdx  int
 
 	recorder         *platform.HotkeyRecorder
 	recordingID      string
@@ -234,6 +235,7 @@ func (h *settingsView) loadFromHost() {
 	h.langIdx = langIndex(hc.Appearance.Language)
 	h.launcherMax = float64(hc.Launcher.MaxResults)
 	h.updateIntervalIdx = updateIntervalIndex(hc.Update.CheckIntervalHours)
+	h.updateChannelIdx = updateChannelIndex(hc.Update.Channel)
 	for i := range h.hotkeys {
 		var cur string
 		if h.hotkeys[i].spec.CurrentGesture != nil {
@@ -741,6 +743,13 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 	})
 }
 
+func (h *settingsView) draftUpdateConfig() config.UpdateConfig {
+	cfg := h.hostDraft.Update
+	cfg.Channel = updateChannelFromIndex(h.updateChannelIdx)
+	cfg.CheckIntervalHours = updateIntervalFromIndex(h.updateIntervalIdx)
+	return cfg
+}
+
 func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 	var snap UpdateSnapshot
 	if h.app.updater != nil {
@@ -752,7 +761,7 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 		}
 	}
 
-	sub := i18n.F("当前版本 v%s", "Current v%s", core.ShortVersion(snap.CurrentVersion))
+	sub := i18n.F("当前版本 v%s · %s", "Current v%s · %s", core.ShortVersion(snap.CurrentVersion), UpdateChannelLabel(updateChannelFromIndex(h.updateChannelIdx)))
 	if !snap.LastCheck.IsZero() {
 		sub += i18n.S(" · 上次检查 ", " · Last checked ") + snap.LastCheck.Format("01-02 15:04")
 	}
@@ -775,7 +784,13 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 			badgeLabel = i18n.S("有新版本", "Update Available")
 			badgeFg, badgeBg = pal.Accent, pal.AccentSoft
 			if snap.Release != nil {
-				statusTitle = i18n.S("发现新版本 ", "New Version ") + snap.Release.TagName
+				if snap.Release.Prerelease {
+					badgeLabel = i18n.S("有测试版", "Beta Available")
+					badgeFg, badgeBg = pal.Warning, pal.WarningSoft
+					statusTitle = i18n.S("发现测试版 ", "New Beta ") + snap.Release.TagName
+				} else {
+					statusTitle = i18n.S("发现新版本 ", "New Version ") + snap.Release.TagName
+				}
 				if snap.Release.AssetSize > 0 {
 					statusDesc = i18n.F("安装包：%s（%.1f MB）", "Package: %s (%.1f MB)", snap.Release.AssetName, float64(snap.Release.AssetSize)/(1024*1024))
 				} else {
@@ -896,12 +911,12 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 					}).Border(0, ui.Transparent)
 				}
 				ui.Button(c, i18n.S("重新检查", "Recheck")).OnClick(func() {
-					h.app.CheckForUpdates(true)
+					h.app.CheckForUpdatesWithConfig(h.draftUpdateConfig(), true)
 				}).Border(0, ui.Transparent)
 			default:
 				busy := snap.Status == UpdateChecking || snap.Status == UpdateInstalling
 				ui.PrimaryButton(c, i18n.S("检查更新", "Check for Updates")).Disabled(busy).OnClick(func() {
-					h.app.CheckForUpdates(true)
+					h.app.CheckForUpdatesWithConfig(h.draftUpdateConfig(), true)
 				})
 			}
 		})
@@ -913,6 +928,14 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 		ui.Divider(c)
 		pureui.SettingRowTip(c, i18n.S("发现新版本后自动下载", "Auto-Download Updates"), i18n.S("在后台通过所选镜像提前下载并校验安装包，待您点击安装时一键升级", "Pre-download and verify installers in the background for one-click install"), pal, func() {
 			ui.Switch(c, &h.hostDraft.Update.AutoDownload).Label(i18n.S("开关：自动下载更新", "Toggle: Auto-Download Updates"))
+		})
+		ui.Divider(c)
+		pureui.SettingRowTip(c, i18n.S("更新渠道", "Update Channel"), i18n.S("稳定版仅推送正式版本；测试版（Beta）可抢先体验新功能与性能优化", "Stable receives official releases only; Beta includes pre-releases for early testing"), pal, func() {
+			seg := ui.Segmented(c, &h.updateChannelIdx, i18n.S("稳定版", "Stable"), i18n.S("测试版 (Beta)", "Beta")).Label(i18n.S("更新渠道", "Update Channel"))
+			seg.Border(0, ui.Transparent)
+			if seg.Changed() {
+				h.hostDraft.Update.Channel = updateChannelFromIndex(h.updateChannelIdx)
+			}
 		})
 		ui.Divider(c)
 		opts := UpdateDownloadSourceLabels()
@@ -1039,6 +1062,7 @@ func (h *settingsView) isDirty() bool {
 		h.hostDraft.Update.AutoCheck != h.hostOrig.Update.AutoCheck ||
 		h.hostDraft.Update.AutoDownload != h.hostOrig.Update.AutoDownload ||
 		h.hostDraft.Update.CheckIntervalHours != h.hostOrig.Update.CheckIntervalHours ||
+		h.hostDraft.Update.Channel != h.hostOrig.Update.Channel ||
 		h.hostDraft.Update.DownloadSource != h.hostOrig.Update.DownloadSource ||
 		(!h.app.custom && h.modDraft != h.modOrig) {
 		return true
@@ -1142,6 +1166,9 @@ func (h *settingsView) save(c *ui.Context) {
 	nextHost.Update.AutoCheck = h.hostDraft.Update.AutoCheck
 	nextHost.Update.AutoDownload = h.hostDraft.Update.AutoDownload
 	nextHost.Update.CheckIntervalHours = updateIntervalFromIndex(h.updateIntervalIdx)
+	nextChannel := updateChannelFromIndex(h.updateChannelIdx)
+	channelChanged := nextChannel != h.hostOrig.Update.Channel
+	nextHost.Update.Channel = nextChannel
 	nextHost.Update.DownloadSource = h.hostDraft.Update.DownloadSource
 	if !h.app.custom {
 		installed := h.app.InstalledModules()
@@ -1205,6 +1232,9 @@ func (h *settingsView) save(c *ui.Context) {
 	h.status = i18n.S("设置已保存", "Settings saved")
 	if c != nil {
 		c.Toast(h.status)
+	}
+	if channelChanged && !h.app.headless && h.app.updater != nil {
+		h.app.CheckForUpdates(true)
 	}
 	h.invalidate()
 }
@@ -1304,6 +1334,20 @@ func updateIntervalFromIndex(idx int) int {
 	default:
 		return 24
 	}
+}
+
+func updateChannelIndex(ch string) int {
+	if normalizeUpdateChannel(ch) == UpdateChannelBeta {
+		return 1
+	}
+	return 0
+}
+
+func updateChannelFromIndex(idx int) string {
+	if idx == 1 {
+		return UpdateChannelBeta
+	}
+	return UpdateChannelStable
 }
 
 func truncateUpdateNotes(body string, maxRunes int) string {

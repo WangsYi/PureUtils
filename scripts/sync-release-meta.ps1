@@ -1,17 +1,25 @@
 ﻿param(
     [Parameter(Mandatory)]
     [string]$Version,
-    [string]$InstallerSizeMB = ''
+    [string]$InstallerSizeMB = '',
+    [switch]$BinaryMetaOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $clean = $Version.Trim() -replace '^[vV]+', ''
-if ($clean -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
-    throw "Invalid semantic version '$Version'; expected X.Y.Z (e.g. 1.2.0)"
+if ($BinaryMetaOnly) {
+    if ($clean -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$') {
+        throw "Invalid semantic version '$Version'; expected X.Y.Z or X.Y.Z-beta.N"
+    }
+} else {
+    if ($clean -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
+        throw "Invalid semantic version '$Version'; expected X.Y.Z (e.g. 1.2.0)"
+    }
 }
 $major = [int]$Matches[1]
 $minor = [int]$Matches[2]
 $patch = [int]$Matches[3]
+$coreVer = "$major.$minor.$patch"
 
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
@@ -38,34 +46,40 @@ function Update-TextFile([string]$RelPath, [scriptblock]$Transform) {
 
 Update-TextFile 'pkg\purekit\core\version.go' {
     param($s)
-    [regex]::Replace($s, '(?m)^var AppVersion = "\d+\.\d+\.\d+"', "var AppVersion = `"$clean`"")
+    [regex]::Replace($s, '(?m)^var AppVersion = "[^"]+"', "var AppVersion = `"$clean`"")
 }
 
-Update-TextFile 'installer\pureutils.iss' {
-    param($s)
-    [regex]::Replace($s, '(?m)^(\s*#define AppVersion\s+)"\d+\.\d+\.\d+"', "`${1}`"$clean`"")
-}
+if (-not $BinaryMetaOnly) {
+    Update-TextFile 'installer\pureutils.iss' {
+        param($s)
+        [regex]::Replace($s, '(?m)^(\s*#define AppVersion\s+)"\d+\.\d+\.\d+"', "`${1}`"$clean`"")
+    }
 
-Update-TextFile 'build.ps1' {
-    param($s)
-    $s = [regex]::Replace($s, '(?m)^(\s*\[string\]\$Version\s*=\s*)''\d+\.\d+\.\d+''', "`${1}'$clean'")
-    $s = [regex]::Replace($s, '-Version \d+\.\d+\.\d+', "-Version $clean")
-    return $s
-}
+    Update-TextFile 'build.ps1' {
+        param($s)
+        $s = [regex]::Replace($s, '(?m)^(\s*\[string\]\$Version\s*=\s*)''\d+\.\d+\.\d+''', "`${1}'$clean'")
+        $s = [regex]::Replace($s, '-Version \d+\.\d+\.\d+', "-Version $clean")
+        return $s
+    }
 
-Update-TextFile '.github\workflows\ci.yml' {
-    param($s)
-    [regex]::Replace($s, '-Version "\d+\.\d+\.\d+-ci"', "-Version `"$clean-ci`"")
+    Update-TextFile '.github\workflows\ci.yml' {
+        param($s)
+        [regex]::Replace($s, '-Version "\d+\.\d+\.\d+-ci"', "-Version `"$clean-ci`"")
+    }
 }
 
 Update-TextFile 'tools\genicon\main.go' {
     param($s)
-    $s = [regex]::Replace($s, '(name="com\.pureutils\.app"\s+version=")\d+\.\d+\.\d+\.0(")', "`${1}$clean.0`${2}")
+    $s = [regex]::Replace($s, '(name="com\.pureutils\.app"\s+version=")\d+\.\d+\.\d+\.0(")', "`${1}$coreVer.0`${2}")
     $s = [regex]::Replace($s, 'le\.PutUint32\(fixed\[8:\],\s*uint32\(\d+\)<<16\|uint32\(\d+\)\)', "le.PutUint32(fixed[8:], uint32($major)<<16|uint32($minor))")
     $s = [regex]::Replace($s, 'le\.PutUint32\(fixed\[12:\],\s*uint32\(\d+\)<<16\|uint32\(0\)\)', "le.PutUint32(fixed[12:], uint32($patch)<<16|uint32(0))")
-    $s = [regex]::Replace($s, '\{"FileVersion",\s*"\d+\.\d+\.\d+"\}', "{`"FileVersion`", `"$clean`"}")
-    $s = [regex]::Replace($s, '\{"ProductVersion",\s*"\d+\.\d+\.\d+"\}', "{`"ProductVersion`", `"$clean`"}")
+    $s = [regex]::Replace($s, '\{"FileVersion",\s*"[^"]+"\}', "{`"FileVersion`", `"$clean`"}")
+    $s = [regex]::Replace($s, '\{"ProductVersion",\s*"[^"]+"\}', "{`"ProductVersion`", `"$clean`"}")
     return $s
+}
+
+if ($BinaryMetaOnly) {
+    return
 }
 
 foreach ($readme in @('README.md', 'README.en.md')) {

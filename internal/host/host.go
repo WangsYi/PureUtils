@@ -649,7 +649,7 @@ func (a *App) scheduleIdleMemoryTrim() {
 	if a.trimTimer != nil {
 		a.trimTimer.Stop()
 	}
-	a.trimTimer = time.AfterFunc(2*time.Second, func() {
+	a.trimTimer = time.AfterFunc(30*time.Second, func() {
 		if a.shuttingDown.Load() || a.HasOpenWindows() {
 			return
 		}
@@ -697,7 +697,10 @@ func (a *App) ShouldStayInTray() bool {
 
 // HasOpenWindows reports whether the host or any active plugin currently has an open window.
 func (a *App) HasOpenWindows() bool {
-	if a.settingsWin != nil || a.launcherWin != nil {
+	if a.settingsWin != nil {
+		return true
+	}
+	if a.launcherWin != nil && !a.launcherWin.IsDestroyed() && a.launcherWin.IsVisible() {
 		return true
 	}
 	for _, p := range a.snapshotPlugins() {
@@ -980,12 +983,17 @@ func (a *App) applyStartupSetting(interactive bool) error {
 // Updater returns the host self-updater instance.
 func (a *App) Updater() *Updater { return a.updater }
 
-// CheckForUpdates starts an asynchronous release check.
+// CheckForUpdates starts an asynchronous release check using saved update settings.
 func (a *App) CheckForUpdates(manual bool) {
+	a.CheckForUpdatesWithConfig(a.HostConfig().Update, manual)
+}
+
+// CheckForUpdatesWithConfig starts an asynchronous release check using uc.
+func (a *App) CheckForUpdatesWithConfig(uc config.UpdateConfig, manual bool) {
 	if a.updater == nil || a.shuttingDown.Load() {
 		return
 	}
-	a.updater.StartCheck(a.HostConfig().Update, manual)
+	a.updater.StartCheck(uc, manual)
 }
 
 // DownloadUpdate starts downloading the discovered release using configured mirror settings.
@@ -1105,7 +1113,7 @@ func (a *App) Shutdown() {
 	}
 	if !a.headless {
 		mygo.GlobalShortcut.UnregisterAll()
-		if a.launcherWin != nil {
+		if a.launcherWin != nil && !a.launcherWin.IsDestroyed() {
 			a.launcherWin.Close()
 		}
 		if a.settingsWin != nil {

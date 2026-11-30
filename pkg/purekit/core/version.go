@@ -1,6 +1,8 @@
 package core
 
 import (
+	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -81,6 +83,40 @@ func IsNewerVersion(current, latest string) bool {
 		return false
 	}
 	return CompareVersions(latest, current) > 0
+}
+
+// IsPrereleaseVersion reports whether v contains a semantic version prerelease suffix.
+func IsPrereleaseVersion(v string) bool {
+	return len(parseSemver(v).pre) > 0
+}
+
+var semverReleaseTagRegex = regexp.MustCompile(`^[vV]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$`)
+
+// IsSemverReleaseTag reports whether tag represents a PureUtils application release tag
+// (e.g. v1.7.1, v1.8.0-beta.1), rejecting dependency asset tags such as purerecord-engine.
+func IsSemverReleaseTag(tag string) bool {
+	tag = strings.TrimSpace(tag)
+	if !semverReleaseTagRegex.MatchString(tag) {
+		return false
+	}
+	if idx := strings.IndexByte(tag, '-'); idx >= 0 {
+		for _, seg := range strings.Split(tag[idx+1:], ".") {
+			if seg == "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// NumericFileVersion formats v into a 4-part numeric Windows file version (X.Y.Z.0).
+func NumericFileVersion(v string) string {
+	p := parseSemver(v)
+	var nums [4]int
+	for i := 0; i < 3 && i < len(p.core); i++ {
+		nums[i] = p.core[i]
+	}
+	return fmt.Sprintf("%d.%d.%d.%d", nums[0], nums[1], nums[2], nums[3])
 }
 
 type parsedSemver struct {

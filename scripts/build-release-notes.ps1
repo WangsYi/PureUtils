@@ -8,7 +8,8 @@
     [string]$NotesZh = '',
     [string]$NotesEn = '',
     [string]$NotesFile = '',
-    [string]$Repo = 'WangsYi/PureUtils'
+    [string]$Repo = 'WangsYi/PureUtils',
+    [switch]$Prerelease
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,25 +18,85 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
 $ver = $Version.Trim() -replace '^[vV]+', ''
-if ($ver -notmatch '^\d+\.\d+\.\d+$') {
-    throw "Invalid release version '$Version'; expected X.Y.Z"
+if ($ver -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$') {
+    throw "Invalid release version '$Version'; expected X.Y.Z or X.Y.Z-beta.N"
 }
 $tag = "v$ver"
-$targetSemver = [version]$ver
+$isPrerelease = [bool]$Prerelease -or (-not [string]::IsNullOrWhiteSpace($Matches[4]))
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+
+function Parse-SemVer([string]$Raw) {
+    $clean = $Raw.Trim() -replace '^[vV]+', ''
+    if ($clean -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$') {
+        return $null
+    }
+    $preParts = @()
+    if (-not [string]::IsNullOrWhiteSpace($Matches[4])) {
+        $preParts = @($Matches[4].Split('.') | Where-Object { $_ -ne '' })
+    }
+    return [pscustomobject]@{
+        Major = [int]$Matches[1]
+        Minor = [int]$Matches[2]
+        Patch = [int]$Matches[3]
+        Pre   = $preParts
+    }
+}
+
+function Compare-SemVer($a, $b) {
+    foreach ($field in @('Major', 'Minor', 'Patch')) {
+        if ($a.$field -lt $b.$field) { return -1 }
+        if ($a.$field -gt $b.$field) { return 1 }
+    }
+    if ($a.Pre.Count -eq 0 -and $b.Pre.Count -eq 0) { return 0 }
+    if ($a.Pre.Count -eq 0) { return 1 }
+    if ($b.Pre.Count -eq 0) { return -1 }
+    $minLen = [Math]::Min($a.Pre.Count, $b.Pre.Count)
+    for ($i = 0; $i -lt $minLen; $i++) {
+        $pa = $a.Pre[$i]
+        $pb = $b.Pre[$i]
+        $aNum = $pa -match '^\d+$'
+        $bNum = $pb -match '^\d+$'
+        if ($aNum -and $bNum) {
+            $na = [int]$pa
+            $nb = [int]$pb
+            if ($na -lt $nb) { return -1 }
+            if ($na -gt $nb) { return 1 }
+        } elseif ($aNum) {
+            return -1
+        } elseif ($bNum) {
+            return 1
+        } else {
+            $cmp = [string]::Compare($pa.ToLowerInvariant(), $pb.ToLowerInvariant(), [System.StringComparison]::Ordinal)
+            if ($cmp -ne 0) {
+                if ($cmp -lt 0) { return -1 }
+                return 1
+            }
+        }
+    }
+    if ($a.Pre.Count -lt $b.Pre.Count) { return -1 }
+    if ($a.Pre.Count -gt $b.Pre.Count) { return 1 }
+    return 0
+}
+
+$targetSemver = Parse-SemVer $ver
 
 # Find the highest semantic version tag strictly below $ver
 $allTags = @(& git -C $root tag --list 'v[0-9]*.[0-9]*.[0-9]*' 2>$null)
 $prevTag = $null
 $bestPrevVer = $null
 foreach ($t in $allTags) {
-    if ($t -match '^v(\d+\.\d+\.\d+)$') {
-        $cand = [version]$Matches[1]
-        if ($cand -lt $targetSemver) {
-            if ($null -eq $bestPrevVer -or $cand -gt $bestPrevVer) {
-                $bestPrevVer = $cand
-                $prevTag = $t
-            }
+    $isCandidate = if ($isPrerelease) {
+        $t -match '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$'
+    } else {
+        $t -match '^v\d+\.\d+\.\d+$'
+    }
+    if (-not $isCandidate) { continue }
+    $cand = Parse-SemVer $t
+    if ($null -eq $cand) { continue }
+    if ((Compare-SemVer $cand $targetSemver) -lt 0) {
+        if ($null -eq $bestPrevVer -or (Compare-SemVer $cand $bestPrevVer) -gt 0) {
+            $bestPrevVer = $cand
+            $prevTag = $t
         }
     }
 }
@@ -136,6 +197,13 @@ $shaLower = $Sha256.Trim().ToLowerInvariant()
 $sizeLabel = $InstallerSizeMB.Trim()
 
 $lines = New-Object System.Collections.Generic.List[string]
+if ($isPrerelease) {
+    $lines.Add('> [!NOTE]')
+    $lines.Add('> **Beta 预发布测试版本**：可在「设置 → 高级 → 软件更新」中将 **更新渠道** 切换为 **测试版 (Beta)** 自动获取后续测试更新；如需稳定正式版，请使用 Latest 正式发行版或切回 **稳定版** 渠道。')
+    $lines.Add('>')
+    $lines.Add('> **Beta Pre-release**: Switch **Update Channel** to **Beta** in *Settings → Advanced → Software Updates* to receive beta updates, or stay on **Stable** for production builds.')
+    $lines.Add('')
+}
 $lines.Add('### 更新内容')
 $lines.Add('')
 $lines.Add($zhBody)

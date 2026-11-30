@@ -1,0 +1,230 @@
+name: Release Beta
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Beta release version (e.g. 1.8.0-beta.1, without leading v)"
+        required: true
+        type: string
+      notes_zh:
+        description: "Optional Chinese release highlights (Markdown)"
+        required: false
+        default: ""
+        type: string
+      notes_en:
+        description: "Optional English release highlights (Markdown)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: release-beta-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: auto
+  CGO_ENABLED: "0"
+  GOSUMDB: sum.golang.org
+
+jobs:
+  ci:
+    name: Verify CI Gates Before Beta Release
+    uses: ./.github/workflows/ci.yml
+
+  package-and-release-beta:
+    name: Package Installer & Publish Beta Pre-release
+    needs: [ci]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve beta version and tag
+        id: meta
+        shell: pwsh
+        run: |
+          $raw = '${{ github.event.inputs.version }}'
+          if ('${{ github.event_name }}' -eq 'push') {
+            $raw = '${{ github.ref_name }}'
+          }
+          $ver = $raw.Trim() -replace '^[vV]+', ''
+          if ($ver -notmatch '^\d+\.\d+\.\d+-(beta|rc)\.\d+$') {
+            throw "Invalid beta version '$raw'; expected X.Y.Z-beta.N or X.Y.Z-rc.N"
+          }
+          $tag = "v$ver"
+          Write-Host "Resolved beta release version=$ver tag=$tag"
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Sync binary metadata and rebuild Windows PE resources
+        shell: pwsh
+        run: |
+          .\scripts\sync-release-meta.ps1 -Version '${{ steps.meta.outputs.version }}' -BinaryMetaOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go run -buildvcs=false ./tools/genicon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download and verify Tier 1 libmpv-2.dll and pureimage_codecs.dll
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $sevenZip -and (Test-Path 'C:\Program Files\7-Zip\7z.exe')) {
+            $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+          }
+          if (-not $sevenZip) { throw '7z.exe not found on runner' }
+
+          function Assert-Sha256([string[]]$Sums, [string]$FilePath, [string]$AssetName) {
+            $line = $Sums | Where-Object { $_ -match ("^([0-9a-fA-F]{64})\s+" + [regex]::Escape($AssetName) + "$") } | Select-Object -First 1
+            if (-not $line) { throw "Missing checksum for $AssetName" }
+            $line -match '^([0-9a-fA-F]{64})\s+' | Out-Null
+            $expected = $Matches[1].ToLowerInvariant()
+            $actual = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) {
+              throw "SHA-256 mismatch for $AssetName`: expected $expected, got $actual"
+            }
+            Write-Host "Verified $AssetName SHA-256: $actual"
+          }
+
+          $deps = @(
+            @{ Tag = 'libmpv-tier1'; Dir = 'libs\mpv'; Archive = 'libmpv-2-tier1-x64.7z'; Dll = 'libmpv-2.dll' },
+            @{ Tag = 'pureimage-codecs'; Dir = 'libs\codecs'; Archive = 'pureimage-codecs-x64.7z'; Dll = 'pureimage_codecs.dll' }
+          )
+          foreach ($d in $deps) {
+            New-Item -ItemType Directory -Force -Path $d.Dir | Out-Null
+            gh release download $d.Tag `
+              --dir $d.Dir `
+              --pattern $d.Archive `
+              --pattern 'SHA256SUMS.txt' `
+              --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $sums = Get-Content -LiteralPath (Join-Path $d.Dir 'SHA256SUMS.txt') -Encoding UTF8
+            $arcPath = Join-Path $d.Dir $d.Archive
+            Assert-Sha256 $sums $arcPath $d.Archive
+            & $sevenZip e -y $arcPath ("-o$($d.Dir)") $d.Dll
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Assert-Sha256 $sums (Join-Path $d.Dir $d.Dll) $d.Dll
+          }
+
+          gh release view purerecord-engine *> $null
+          if ($LASTEXITCODE -eq 0) {
+            New-Item -ItemType Directory -Force -Path 'libs\recorder' | Out-Null
+            gh release download purerecord-engine `
+              --dir 'libs\recorder' `
+              --pattern 'purerecord-engine-x64.7z' `
+              --pattern 'SHA256SUMS.txt' `
+              --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $rSums = Get-Content -LiteralPath 'libs\recorder\SHA256SUMS.txt' -Encoding UTF8
+            $rArc = 'libs\recorder\purerecord-engine-x64.7z'
+            Assert-Sha256 $rSums $rArc 'purerecord-engine-x64.7z'
+            & $sevenZip e -y $rArc '-olibs\recorder' 'purerecord_engine.dll'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Assert-Sha256 $rSums 'libs\recorder\purerecord_engine.dll' 'purerecord_engine.dll'
+          } else {
+            Write-Host 'Optional purerecord-engine pre-release not published yet; skipping purerecord_engine.dll bundling'
+          }
+
+      - name: Ensure Inno Setup (ISCC.exe) is installed
+        shell: pwsh
+        run: |
+          $found = @($env:INNO_SETUP_ISCC, 'C:\Program Files (x86)\Inno Setup 7\ISCC.exe', 'C:\Program Files\Inno Setup 7\ISCC.exe', 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe') |
+            Where-Object { $_ -and (Test-Path -LiteralPath $_) } |
+            Select-Object -First 1
+          if (-not $found) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $found = $cmd.Source }
+          }
+          if (-not $found) {
+            Write-Host 'Installing Inno Setup via Chocolatey...'
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "Found ISCC at $found"
+          }
+
+      - name: Pack modular installer and write SHA256SUMS.txt
+        id: pack
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.meta.outputs.version }}'
+          .\build.ps1 pack -Version $ver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = "artifacts\installer\PureUtils-$ver-setup.exe"
+          if (-not (Test-Path -LiteralPath $installer)) {
+            throw "Installer not found at $installer"
+          }
+          $fi = Get-Item -LiteralPath $installer
+          $bytes = $fi.Length
+          $mb = ('{0:F1}' -f ($bytes / 1MB))
+          $sha = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText((Resolve-Path 'artifacts\installer').Path + '\SHA256SUMS.txt', "$sha  PureUtils-$ver-setup.exe`n", [System.Text.UTF8Encoding]::new($false))
+
+          "bytes=$bytes" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "mb=$mb" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "bytes_fmt=$($bytes.ToString('N0'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Packed $installer ($mb MB, $bytes bytes, sha256=$sha)"
+
+      - name: Smoke-test silent install and uninstall
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.meta.outputs.version }}'
+          .\scripts\test-installer-smoke.ps1 -InstallerPath "artifacts\installer\PureUtils-$ver-setup.exe" -Version $ver -AllowOverwrite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate Release Notes and publish GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUSTOM_NOTES_ZH: ${{ github.event.inputs.notes_zh }}
+          CUSTOM_NOTES_EN: ${{ github.event.inputs.notes_en }}
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.meta.outputs.version }}'
+          $tag = '${{ steps.meta.outputs.tag }}'
+          $mb = '${{ steps.pack.outputs.mb }}'
+          $sha = '${{ steps.pack.outputs.sha256 }}'
+
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes-$tag.md"
+          .\scripts\build-release-notes.ps1 `
+            -Version $ver `
+            -InstallerSizeMB $mb `
+            -InstallerBytes ([long]'${{ steps.pack.outputs.bytes }}') `
+            -Sha256 $sha `
+            -NotesZh $env:CUSTOM_NOTES_ZH `
+            -NotesEn $env:CUSTOM_NOTES_EN `
+            -Prerelease `
+            -OutputPath $notesPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $installer = "artifacts\installer\PureUtils-$ver-setup.exe"
+          $sums = "artifacts\installer\SHA256SUMS.txt"
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $installer $sums --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --title "PureUtils $tag (Beta)" --notes-file $notesPath --prerelease
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag $installer $sums --target "${{ github.sha }}" --title "PureUtils $tag (Beta)" --notes-file $notesPath --prerelease
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

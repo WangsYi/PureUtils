@@ -23,7 +23,19 @@ const (
 	RecordPresetWeChatGIF1M    = "wechat_gif_1m"
 	RecordPresetWeChatGIF5M    = "wechat_gif_5m"
 	RecordPresetArchive60FPS   = "archive_60fps"
+
+	UpdateChannelStable = "stable"
+	UpdateChannelBeta   = "beta"
 )
+
+// DefaultUpdateChannel returns UpdateChannelBeta when running a prerelease build,
+// or UpdateChannelStable otherwise.
+func DefaultUpdateChannel() string {
+	if core.IsPrereleaseVersion(core.AppVersion) {
+		return UpdateChannelBeta
+	}
+	return UpdateChannelStable
+}
 
 // HotkeyConfig holds global shortcuts configured by the user.
 type HotkeyConfig struct {
@@ -69,12 +81,13 @@ type LauncherConfig struct {
 	MaxResults int    `json:"maxResults"`
 }
 
-// UpdateConfig controls automatic update checking and download mirrors.
+// UpdateConfig controls automatic update checking, release channel, and download mirrors.
 type UpdateConfig struct {
 	AutoCheck          bool   `json:"autoCheck"`
 	AutoDownload       bool   `json:"autoDownload"`
 	CheckIntervalHours int    `json:"checkIntervalHours"`
-	DownloadSource     string `json:"downloadSource"` // "auto" | "ghproxy" | "ghfast" | "github"
+	Channel            string `json:"channel,omitempty"` // "stable" | "beta"
+	DownloadSource     string `json:"downloadSource"`    // "auto" | "ghproxy" | "ghfast" | "github"
 	SkippedVersion     string `json:"skippedVersion,omitempty"`
 }
 
@@ -120,6 +133,7 @@ func DefaultHostConfig() HostConfig {
 			AutoCheck:          true,
 			AutoDownload:       false,
 			CheckIntervalHours: 24,
+			Channel:            DefaultUpdateChannel(),
 			DownloadSource:     "auto",
 		},
 	}
@@ -194,6 +208,12 @@ func (h *HostConfig) Normalize() {
 	}
 	if h.Update.CheckIntervalHours > 168 {
 		h.Update.CheckIntervalHours = 168
+	}
+	switch strings.ToLower(strings.TrimSpace(h.Update.Channel)) {
+	case UpdateChannelStable, UpdateChannelBeta:
+		h.Update.Channel = strings.ToLower(strings.TrimSpace(h.Update.Channel))
+	default:
+		h.Update.Channel = DefaultUpdateChannel()
 	}
 	switch strings.ToLower(strings.TrimSpace(h.Update.DownloadSource)) {
 	case "ghproxy", "ghfast", "github", "auto":
