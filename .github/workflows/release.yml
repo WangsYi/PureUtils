@@ -121,6 +121,25 @@ jobs:
             Assert-Sha256 $sums (Join-Path $d.Dir $d.Dll) $d.Dll
           }
 
+          gh release view purerecord-engine *> $null
+          if ($LASTEXITCODE -eq 0) {
+            New-Item -ItemType Directory -Force -Path 'libs\recorder' | Out-Null
+            gh release download purerecord-engine `
+              --dir 'libs\recorder' `
+              --pattern 'purerecord-engine-x64.7z' `
+              --pattern 'SHA256SUMS.txt' `
+              --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $rSums = Get-Content -LiteralPath 'libs\recorder\SHA256SUMS.txt' -Encoding UTF8
+            $rArc = 'libs\recorder\purerecord-engine-x64.7z'
+            Assert-Sha256 $rSums $rArc 'purerecord-engine-x64.7z'
+            & $sevenZip e -y $rArc '-olibs\recorder' 'purerecord_engine.dll'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Assert-Sha256 $rSums 'libs\recorder\purerecord_engine.dll' 'purerecord_engine.dll'
+          } else {
+            Write-Host 'Optional purerecord-engine pre-release not published yet; skipping purerecord_engine.dll bundling'
+          }
+
       - name: Ensure Inno Setup (ISCC.exe) is installed
         shell: pwsh
         run: |

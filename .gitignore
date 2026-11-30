@@ -8,6 +8,7 @@ ShotClip.exe
 artifacts/
 libs/mpv/
 libs/codecs/
+libs/recorder/
 
 # Local runtime data & caches
 .tmp-*

@@ -1,12 +1,12 @@
-﻿# PureUtils（PureShot + PureClip + PureImage + PureVideo + PureZip）Go/MyGo 开发与打包脚本：build / test / run / publish / pack / clean
+﻿# PureUtils（PureShot + PureRecord + PureClip + PureImage + PureVideo + PureZip + PureMonitor）Go/MyGo 开发与打包脚本：build / test / run / publish / pack / clean
 param(
     [ValidateSet('build', 'test', 'ui', 'e2e', 'coverage', 'ci', 'run', 'publish', 'pack', 'clean', 'help')]
     [string]$Command = 'build',
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
-    [string]$Version = '1.6.0',
+    [string]$Version = '1.7.0',
     [switch]$CoreOnly,
-    [ValidateSet('pureshot', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor')]
+    [ValidateSet('pureshot', 'purerecord', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor')]
     [string[]]$Exclude = @(),
     [string]$ShotDir = '',
     [string]$CovDir = '',
@@ -116,6 +116,26 @@ try {
         return $codecsDll
     }
 
+    function Ensure-PureRecordEngine([bool]$Optional = $true) {
+        $recDir = Join-Path $root 'libs\recorder'
+        $recDll = Join-Path $recDir 'purerecord_engine.dll'
+        if (-not (Test-Path $recDll) -or ((Get-Item $recDll).Length -lt 1048576)) {
+            Write-Host '未检测到 libs\recorder\purerecord_engine.dll，正在尝试下载并解压...' -ForegroundColor Cyan
+            try {
+                & go run './tools/fetchrecorder' '-out' $recDir | Out-Host
+            } catch {
+            }
+        }
+        if (-not (Test-Path $recDll) -or ((Get-Item $recDll).Length -lt 1048576)) {
+            if ($Optional) {
+                Write-Warning "未找到可用的 purerecord_engine.dll（用户仍可在运行期下载或使用本机 FFmpeg）：$recDll"
+                return $null
+            }
+            throw "未找到 purerecord_engine.dll：$recDll"
+        }
+        return $recDll
+    }
+
     function Copy-FileIfChanged([string]$Src, [string]$Dst) {
         $need = -not (Test-Path $Dst)
         if (-not $need) {
@@ -161,6 +181,7 @@ try {
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './pkg/purekit/ui')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/pureclip', '-run', '^(TestEnglishPureClipLayout|TestChinesePureClipLayout|TestPureClipHistoryViewBusAndSettingsTab)$')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/pureshot', '-run', '^(TestEnglishPureShotLayout|TestChinesePureShotLayout|TestPureShotSettingsTabPersistence)$')
+            Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/purerecord', '-run', '^(TestEnglishPureRecordLayout|TestChinesePureRecordLayout|TestPureRecordSettingsTabPersistence)$')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/pureimage', '-run', '^(TestEnglishPureImageLayout|TestChinesePureImageLayout|TestViewerHeadlessEmptyMenusToolbarAndPin)$')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/purevideo', '-run', '^(TestEnglishPureVideoLayout|TestChinesePureVideoLayout|TestPlayer|TestPureVideoPluginContractAndSettingsUI)')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/purezip', '-run', '^(TestEnglishPureZipLayout|TestChinesePureZipLayout|TestZipView|TestCompressAndExtractDialogsHeadless|TestZipJobViewsAndSettingsTabPersistence)')
@@ -390,6 +411,10 @@ try {
             Copy-Item -Force $codecsDll (Join-Path $out 'pureimage_codecs.dll')
             $mpvDll = Ensure-LibMPV
             Copy-Item -Force $mpvDll (Join-Path $out 'libmpv-2.dll')
+            $recDll = Ensure-PureRecordEngine $true
+            if ($recDll) {
+                Copy-Item -Force $recDll (Join-Path $out 'purerecord_engine.dll')
+            }
 
             Build-Binary (Join-Path $outCore 'PureUtils.exe') $true
             Copy-Item -Force (Join-Path $root 'resources\icon.png') (Join-Path $outCore 'resources\icon.png')
@@ -401,7 +426,10 @@ try {
             Copy-Item -Force (Join-Path $root 'resources\monitor.ico') (Join-Path $outCore 'resources\monitor.ico')
             Copy-Item -Force (Join-Path $root 'resources\monitor.png') (Join-Path $outCore 'resources\monitor.png')
             Copy-Item -Force $mpvDll (Join-Path $outCore 'libmpv-2.dll')
-            Set-Content -Encoding UTF8 (Join-Path $outCore 'modules.json') "{`n  `"capture`": true,`n  `"history`": true,`n  `"viewer`": false,`n  `"video`": true,`n  `"zip`": true,`n  `"monitor`": true`n}"
+            if ($recDll) {
+                Copy-Item -Force $recDll (Join-Path $outCore 'purerecord_engine.dll')
+            }
+            Set-Content -Encoding UTF8 (Join-Path $outCore 'modules.json') "{`n  `"capture`": true,`n  `"record`": true,`n  `"history`": true,`n  `"viewer`": false,`n  `"video`": true,`n  `"zip`": true,`n  `"monitor`": true`n}"
 
             Write-Host "已发布完整版到 $out，精简版到 $outCore" -ForegroundColor Green
         }
@@ -430,6 +458,10 @@ try {
             Copy-FileIfChanged $codecsDll (Join-Path $stage 'pureimage_codecs.dll')
             $mpvDll = Ensure-LibMPV
             Copy-FileIfChanged $mpvDll (Join-Path $stage 'libmpv-2.dll')
+            $recDll = Ensure-PureRecordEngine $true
+            if ($recDll) {
+                Copy-FileIfChanged $recDll (Join-Path $stage 'purerecord_engine.dll')
+            }
 
             $iscc = Find-ISCC
             $iss = Join-Path $root 'installer\pureutils.iss'
@@ -453,7 +485,7 @@ try {
             Write-Host '已清理构建产物' -ForegroundColor Green
         }
         'help' {
-            Write-Host '用法: .\build.ps1 [-Command build|test|ui|e2e|coverage|ci|run|publish|pack|clean] [-Version 1.6.0] [-CoreOnly] [-Exclude pureshot,pureclip,pureimage,purevideo,purezip,puremonitor] [-ShotDir ...] [-CovDir ...] [-MinCoverage 50] [-AppArgs ...]'
+            Write-Host '用法: .\build.ps1 [-Command build|test|ui|e2e|coverage|ci|run|publish|pack|clean] [-Version 1.7.0] [-CoreOnly] [-Exclude pureshot,purerecord,pureclip,pureimage,purevideo,purezip,puremonitor] [-ShotDir ...] [-CovDir ...] [-MinCoverage 50] [-AppArgs ...]'
             Write-Host '  build     编译 PureUtils.exe（加 -CoreOnly 不含 PureImage 看图，或用 -Exclude 裁剪指定插件）'
             Write-Host '  test      运行 go test -count=1 ./...（支持 -CoreOnly 与 -Exclude）'
             Write-Host '  ui        运行中英文/深浅色 UI 布局、交互与 i18n 审计测试并导出截图'
