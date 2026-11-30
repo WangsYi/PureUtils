@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -122,6 +123,11 @@ type backend interface {
 	openEntry(idx int) (io.ReadCloser, error)
 	setPassword(pw string) error
 	close() error
+}
+
+// parallelBackend is an optional backend capability for non-solid multi-worker reads.
+type parallelBackend interface {
+	walkParallel(ctx context.Context, workers int, want func(idx int) bool, fn func(idx int, r io.Reader) error) error
 }
 
 // Archive is an opened archive. Its methods are safe for concurrent use but
@@ -357,20 +363,70 @@ func (a *Archive) selection(paths []string) []int {
 }
 
 type progressTracker struct {
-	fn   ProgressFunc
-	p    Progress
-	last time.Time
+	mu     sync.Mutex
+	emitMu sync.Mutex
+	fn     ProgressFunc
+	p      Progress
+	last   time.Time
+}
+
+func (t *progressTracker) setTotals(bytes int64, files int) {
+	t.mu.Lock()
+	t.p.TotalBytes = bytes
+	t.p.TotalFiles = files
+	t.mu.Unlock()
+}
+
+func (t *progressTracker) setCurrent(name string) {
+	t.mu.Lock()
+	t.p.Current = name
+	t.mu.Unlock()
+	t.emit(false)
+}
+
+func (t *progressTracker) addBytes(n int64) {
+	if n == 0 {
+		return
+	}
+	t.mu.Lock()
+	t.p.DoneBytes += n
+	t.mu.Unlock()
+}
+
+func (t *progressTracker) addDoneFile() {
+	t.mu.Lock()
+	t.p.DoneFiles++
+	t.mu.Unlock()
+}
+
+func (t *progressTracker) addSkipped(size int64) {
+	t.mu.Lock()
+	t.p.DoneBytes += size
+	t.p.DoneFiles++
+	t.mu.Unlock()
 }
 
 func (t *progressTracker) emit(force bool) {
 	if t.fn == nil {
 		return
 	}
+	if force {
+		t.emitMu.Lock()
+		defer t.emitMu.Unlock()
+	} else if !t.emitMu.TryLock() {
+		return
+	} else {
+		defer t.emitMu.Unlock()
+	}
+	t.mu.Lock()
 	if !force && time.Since(t.last) < 30*time.Millisecond {
+		t.mu.Unlock()
 		return
 	}
 	t.last = time.Now()
-	t.fn(t.p)
+	p := t.p
+	t.mu.Unlock()
+	t.fn(p)
 }
 
 // copyCtx copies src to dst in chunks, honoring ctx and reporting progress.
@@ -391,7 +447,7 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, t *progressTrack
 			}
 			total += int64(n)
 			if t != nil {
-				t.p.DoneBytes += int64(n)
+				t.addBytes(int64(n))
 				t.emit(false)
 			}
 		}
@@ -487,6 +543,8 @@ func (a *Archive) Extract(ctx context.Context, opt ExtractOptions) (ExtractResul
 		t time.Time
 	}
 	var dirTimes []dirTime
+	var totalBytes int64
+	var totalFiles int
 	for _, i := range sel {
 		e := a.entries[i]
 		r, ok := rel(e.Path)
@@ -512,69 +570,91 @@ func (a *Archive) Extract(ctx context.Context, opt ExtractOptions) (ExtractResul
 			continue
 		}
 		byIdx[e.idx] = i
-		tracker.p.TotalBytes += e.Size
-		tracker.p.TotalFiles++
+		totalBytes += e.Size
+		totalFiles++
 	}
+	tracker.setTotals(totalBytes, totalFiles)
 	tracker.emit(true)
 
-	err = a.be.walk(ctx, func(idx int) bool { _, ok := byIdx[idx]; return ok }, func(idx int, r io.Reader) error {
+	var stateMu sync.Mutex
+	var conflictMu sync.Mutex
+	reserved := map[string]bool{}
+	wantFn := func(idx int) bool { _, ok := byIdx[idx]; return ok }
+	visitFn := func(idx int, r io.Reader) error {
 		e := a.entries[byIdx[idx]]
 		relPath, _ := rel(e.Path)
 		out, err := target(relPath)
 		if err != nil {
 			return err
 		}
-		tracker.p.Current = e.Path
-		tracker.emit(true)
-		if fi, statErr := os.Lstat(out); statErr == nil {
+		tracker.setCurrent(e.Path)
+		conflictMu.Lock()
+		fi, statErr := os.Lstat(out)
+		taken := statErr == nil || reserved[strings.ToLower(out)]
+		if taken {
 			mode := opt.Overwrite
 			if mode == OverwriteAsk {
 				mode = OverwriteSkip
-				if opt.OnConflict != nil {
+				if statErr == nil && opt.OnConflict != nil {
 					if m := opt.OnConflict(out, fi, e); m != OverwriteAsk {
 						mode = m
 					}
 				}
 				if err := ctxErr(ctx); err != nil {
+					conflictMu.Unlock()
 					return err
 				}
 			}
 			switch mode {
 			case OverwriteSkip:
+				conflictMu.Unlock()
+				stateMu.Lock()
 				res.Skipped++
-				tracker.p.DoneBytes += e.Size
-				tracker.p.DoneFiles++
+				stateMu.Unlock()
+				tracker.addSkipped(e.Size)
+				tracker.emit(false)
 				return nil
 			case OverwriteNewer:
-				if !e.Modified.After(fi.ModTime()) {
+				if statErr == nil && !e.Modified.After(fi.ModTime()) {
+					conflictMu.Unlock()
+					stateMu.Lock()
 					res.Skipped++
-					tracker.p.DoneBytes += e.Size
-					tracker.p.DoneFiles++
+					stateMu.Unlock()
+					tracker.addSkipped(e.Size)
+					tracker.emit(false)
 					return nil
 				}
 			case OverwriteRename:
-				out = UniquePath(out)
+				out = uniquePath(out, func(cand string) bool {
+					if reserved[strings.ToLower(cand)] {
+						return true
+					}
+					_, lerr := os.Lstat(cand)
+					return lerr == nil
+				})
+				reserved[strings.ToLower(out)] = true
 			}
-			if fi.IsDir() && mode != OverwriteRename {
+			if statErr == nil && fi.IsDir() && mode != OverwriteRename {
+				conflictMu.Unlock()
 				return errors.New(i18n.F("无法覆盖同名文件夹：%s", "Cannot overwrite existing folder: %s", out))
 			}
 		}
+		conflictMu.Unlock()
 		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 			return writeError{err}
 		}
-		tmp := out + ".ynmtmp"
+		tmp := fmt.Sprintf("%s.%d.ynmtmp", out, idx)
 		f, err := os.Create(tmp)
 		if err != nil {
 			return writeError{err}
 		}
-		before := tracker.p.DoneBytes
 		n, cerr := copyCtx(ctx, f, r, tracker)
 		if closeErr := f.Close(); cerr == nil && closeErr != nil {
 			cerr = writeError{closeErr}
 		}
 		if cerr != nil {
 			_ = os.Remove(tmp)
-			tracker.p.DoneBytes = before
+			tracker.addBytes(-n)
 			return classify(cerr, e.Path)
 		}
 		if _, err := os.Lstat(out); err == nil {
@@ -591,17 +671,25 @@ func (a *Archive) Extract(ctx context.Context, opt ExtractOptions) (ExtractResul
 		if opt.PreserveTime && !e.Modified.IsZero() {
 			_ = os.Chtimes(out, e.Modified, e.Modified)
 		}
+		stateMu.Lock()
 		res.Files++
 		res.Bytes += n
-		tracker.p.DoneFiles++
-		tracker.emit(false)
 		if filepath.Dir(out) == dest {
 			created[out] = true
 		} else {
 			topOf(relPath)
 		}
+		stateMu.Unlock()
+		tracker.addDoneFile()
+		tracker.emit(false)
 		return nil
-	})
+	}
+	if pb, ok := a.be.(parallelBackend); ok && len(byIdx) > 1 {
+		workers := max(runtime.GOMAXPROCS(0), 2)
+		err = pb.walkParallel(ctx, workers, wantFn, visitFn)
+	} else {
+		err = a.be.walk(ctx, wantFn, visitFn)
+	}
 	for i := len(dirTimes) - 1; i >= 0; i-- {
 		_ = os.Chtimes(dirTimes[i].p, dirTimes[i].t, dirTimes[i].t)
 	}
@@ -611,7 +699,7 @@ func (a *Archive) Extract(ctx context.Context, opt ExtractOptions) (ExtractResul
 		}
 	}
 	sort.Strings(res.Created)
-	tracker.p.Current = ""
+	tracker.setCurrent("")
 	tracker.emit(true)
 	if err != nil {
 		return res, classify(err, "")
@@ -631,24 +719,35 @@ func (a *Archive) Test(ctx context.Context, progress ProgressFunc) error {
 	}
 	tracker := &progressTracker{fn: progress}
 	names := map[int]string{}
+	var totalBytes int64
+	var totalFiles int
 	for _, e := range a.entries {
 		if !e.IsDir && e.idx >= 0 {
 			names[e.idx] = e.Path
-			tracker.p.TotalBytes += e.Size
-			tracker.p.TotalFiles++
+			totalBytes += e.Size
+			totalFiles++
 		}
 	}
+	tracker.setTotals(totalBytes, totalFiles)
 	tracker.emit(true)
-	err := a.be.walk(ctx, func(idx int) bool { _, ok := names[idx]; return ok }, func(idx int, r io.Reader) error {
-		tracker.p.Current = names[idx]
-		tracker.emit(true)
+	wantFn := func(idx int) bool { _, ok := names[idx]; return ok }
+	visitFn := func(idx int, r io.Reader) error {
+		tracker.setCurrent(names[idx])
 		if _, err := copyCtx(ctx, io.Discard, r, tracker); err != nil {
 			return classify(err, names[idx])
 		}
-		tracker.p.DoneFiles++
+		tracker.addDoneFile()
+		tracker.emit(false)
 		return nil
-	})
-	tracker.p.Current = ""
+	}
+	var err error
+	if pb, ok := a.be.(parallelBackend); ok && len(names) > 1 {
+		workers := max(runtime.GOMAXPROCS(0), 2)
+		err = pb.walkParallel(ctx, workers, wantFn, visitFn)
+	} else {
+		err = a.be.walk(ctx, wantFn, visitFn)
+	}
+	tracker.setCurrent("")
 	tracker.emit(true)
 	return classify(err, "")
 }
@@ -670,7 +769,14 @@ func SmartDestination(archivePath string, entries []Entry) (dest string, creates
 
 // UniquePath returns path, or "name (2).ext", "name (3).ext"… if it exists.
 func UniquePath(p string) string {
-	if _, err := os.Lstat(p); err != nil {
+	return uniquePath(p, func(cand string) bool {
+		_, err := os.Lstat(cand)
+		return err == nil
+	})
+}
+
+func uniquePath(p string, taken func(string) bool) string {
+	if !taken(p) {
 		return p
 	}
 	dir, name := filepath.Split(p)
@@ -691,7 +797,7 @@ func UniquePath(p string) string {
 	}
 	for i := 2; ; i++ {
 		cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
-		if _, err := os.Lstat(cand); err != nil {
+		if !taken(cand) {
 			return cand
 		}
 	}

@@ -2,11 +2,14 @@ package purezip
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -14,6 +17,7 @@ import (
 	"pureutils/pkg/purekit/clipboard"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
+	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/storage"
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/purezip/archive"
@@ -518,5 +522,253 @@ func TestPureZipVibrantAndTitleBarRender(t *testing.T) {
 		if r, ok := tt.Find(wantTitle); !ok || r.X+r.W > 960-138 {
 			t.Fatalf("vibrant archive dark=%v titlebar overlapped caption buttons: ok=%v rect=%+v", dark, ok, r)
 		}
+	}
+}
+
+func TestZipLargeDragPlanNoSizeCap(t *testing.T) {
+	p, _ := newTestPlugin(t)
+	arcPath := seedTestArchive(t, archive.Format7z, "")
+	v := newZipView(p)
+	t.Cleanup(func() { v.closed = true; v.closeArchive() })
+	v.load(arcPath, "")
+
+	// Simulate a 3.5 GiB archive/folder layout and verify drag plans have no 1 GiB cap.
+	bigEntries := []archive.Entry{
+		{Path: "bigdir", Name: "bigdir", IsDir: true},
+		{Path: "bigdir/huge.bin", Name: "huge.bin", Size: 2 << 30},
+		{Path: "bigdir/extra.pak", Name: "extra.pak", Size: 3 << 29},
+	}
+	res := buildZipIndex(bigEntries)
+	v.entries = res.entries
+	v.index = res.index
+	v.kids = res.kids
+	v.sortedSubdirs = res.sortedSubdirs
+	v.subdirPaths = res.subdirPaths
+	v.dirSize = res.dirSize
+	v.lowerNames = res.lowerNames
+	v.info.Files = 2
+	v.info.Dirs = 1
+	v.info.TotalSize = (2 << 30) + (3 << 29)
+	v.rowsKey = ""
+	v.computeRows()
+
+	dirPlan, ok := v.buildDirDragPlan("")
+	if !ok {
+		t.Fatal("buildDirDragPlan('') rejected large >3 GiB archive")
+	}
+	if dirPlan.totalSize != v.info.TotalSize || !dirPlan.isDirRoot || len(dirPlan.groups) != 1 {
+		t.Fatalf("unexpected root drag plan: %+v", dirPlan)
+	}
+
+	subPlan, ok := v.buildDirDragPlan("bigdir")
+	if !ok || subPlan.totalSize != v.info.TotalSize {
+		t.Fatalf("buildDirDragPlan('bigdir') failed or size mismatch: ok=%v plan=%+v", ok, subPlan)
+	}
+
+	rowPlan, ok := v.buildRowDragPlan(0)
+	if !ok || rowPlan.totalSize != v.info.TotalSize {
+		t.Fatalf("buildRowDragPlan(0) failed or size mismatch: ok=%v plan=%+v", ok, rowPlan)
+	}
+
+	// DragData in headless mode still prompts instead of silent failure when encrypted without pw.
+	v.info.Encrypted = true
+	v.password = ""
+	_ = v.dragDirData("")
+	if !v.pwPrompt {
+		t.Fatal("expected password prompt when dragging encrypted archive with empty password")
+	}
+}
+
+func TestZipNaturalLessAnd25kSortPerformance(t *testing.T) {
+	items := []string{"file10.txt", "file2.txt", "File01.txt", "a", "a1", "设计2.md", "设计10.md", "003b", "03a"}
+	sorted := append([]string(nil), items...)
+	sort.Slice(sorted, func(i, j int) bool { return zipNaturalLess(sorted[i], sorted[j]) })
+	wantPrefix := []string{"03a", "003b", "a", "a1"}
+	for i, w := range wantPrefix {
+		if sorted[i] != w {
+			t.Fatalf("natural sort[%d] = %q, want %q (all=%v)", i, sorted[i], w, sorted)
+		}
+	}
+	for i := range items {
+		for j := range items {
+			if zipNaturalLess(items[i], items[j]) && zipNaturalLess(items[j], items[i]) {
+				t.Fatalf("antisymmetry violated for %q vs %q", items[i], items[j])
+			}
+		}
+	}
+
+	entries := make([]archive.Entry, 0, 25500)
+	for d := 0; d < 500; d++ {
+		dir := fmt.Sprintf("dir_%03d", 500-d)
+		entries = append(entries, archive.Entry{Path: dir, Name: dir, IsDir: true})
+		for f := 0; f < 50; f++ {
+			name := fmt.Sprintf("item_%02d.dat", 50-f)
+			entries = append(entries, archive.Entry{Path: dir + "/" + name, Name: name, Size: int64(f * 1024)})
+		}
+	}
+
+	p, _ := newTestPlugin(t)
+	v := newZipView(p)
+	t.Cleanup(func() { v.closed = true; v.closeArchive() })
+
+	start := time.Now()
+	idx := buildZipIndex(entries)
+	v.entries = idx.entries
+	v.index = idx.index
+	v.kids = idx.kids
+	v.sortedSubdirs = idx.sortedSubdirs
+	v.subdirPaths = idx.subdirPaths
+	v.dirSize = idx.dirSize
+	v.lowerNames = idx.lowerNames
+	v.query = "item_25"
+	v.computeRows()
+	elapsed := time.Since(start)
+
+	if len(v.rows) != 500 {
+		t.Fatalf("search matches = %d, want 500", len(v.rows))
+	}
+	if len(v.subdirs("")) != 500 {
+		t.Fatalf("subdirs('') = %d, want 500", len(v.subdirs("")))
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("25k index+search+sort took too long: %v", elapsed)
+	}
+}
+
+func TestZipJobMicaAndBilingualLayout(t *testing.T) {
+	prevLang := i18n.Current()
+	t.Cleanup(func() { i18n.Set(prevLang) })
+
+	p, _ := newTestPlugin(t)
+	for _, lang := range []i18n.Lang{i18n.LangZH, i18n.LangEN} {
+		i18n.Set(lang)
+		j := newZipJob(p, "extract", "app-64.7z")
+		j.report(archive.Progress{
+			Current:    "resources/app.asar",
+			DoneBytes:  150 << 20,
+			TotalBytes: 300 << 20,
+			DoneFiles:  120,
+			TotalFiles: 250,
+		})
+
+		tt := ui.NewTester(j.view, 480, 292)
+		tt.SetTitleBar(ui.TitleBar{Height: 36, Right: 138})
+		for _, vibrant := range []bool{true, false} {
+			tt.SetVibrancy(vibrant)
+			for _, dark := range []bool{true, false} {
+				tt.SetDark(dark)
+				tt.Advance(500 * time.Millisecond)
+				tt.Frame()
+
+				texts := tt.Texts()
+				if len(texts) == 0 {
+					t.Fatalf("empty zipJob texts lang=%v vibrant=%v dark=%v", lang, vibrant, dark)
+				}
+				if lang == i18n.LangEN {
+					for _, txt := range texts {
+						for _, r := range txt {
+							if unicode.Is(unicode.Han, r) {
+								t.Fatalf("unexpected Han char in EN zipJob UI (%q): vibrant=%v dark=%v", txt, vibrant, dark)
+							}
+						}
+					}
+					if !tt.HasText("50%") || !tt.HasText("Cancel") {
+						t.Fatalf("EN zipJob missing expected controls: %v", texts)
+					}
+				} else if !tt.HasText("50%") || !tt.HasText("取消") {
+					t.Fatalf("ZH zipJob missing expected controls: %v", texts)
+				}
+			}
+		}
+	}
+}
+
+func TestZipOutlineTreeNavigationAndLargeFolderClickSpeed(t *testing.T) {
+	p, _ := newTestPlugin(t)
+	arcPath := seedTestArchive(t, archive.FormatZip, "")
+	v := newZipView(p)
+	t.Cleanup(func() { v.closed = true; v.closeArchive() })
+
+	// 1. Verify tree clicks in virtualized ui.Outline navigate folders cleanly.
+	tt := ui.NewTester(v.view, 960, 620)
+	v.load(arcPath, "")
+	tt.Frame()
+	if err := tt.Click("docs"); err != nil {
+		t.Fatalf("click 'docs' in outline tree: %v", err)
+	}
+	tt.Frame()
+	if v.cwd != "docs" || !tt.HasText("notes.txt") {
+		t.Fatalf("expected cwd='docs' and notes.txt after outline click, got cwd=%q texts=%v", v.cwd, tt.Texts())
+	}
+
+	// Clicking outline item while search is active clears search and navigates to that folder.
+	v.query = "notes"
+	tt.Frame()
+	if err := tt.Click(filepath.Base(arcPath)); err != nil {
+		t.Fatalf("click archive root in outline while searching: %v", err)
+	}
+	tt.Frame()
+	if v.cwd != "" || v.query != "" {
+		t.Fatalf("expected root cwd and cleared query after clicking root, got cwd=%q query=%q", v.cwd, v.query)
+	}
+
+	// 2. Benchmark 20k-entry / 1,200-folder tree + 5,000-file folder switching speed.
+	entries := make([]archive.Entry, 0, 20000)
+	entries = append(entries, archive.Entry{Path: "bigroot", Name: "bigroot", IsDir: true})
+	for d := 0; d < 1000; d++ {
+		dir := fmt.Sprintf("bigroot/sub_%04d", d)
+		entries = append(entries, archive.Entry{Path: dir, Name: fmt.Sprintf("sub_%04d", d), IsDir: true})
+		for f := 0; f < 10; f++ {
+			name := fmt.Sprintf("f_%02d.bin", f)
+			entries = append(entries, archive.Entry{Path: dir + "/" + name, Name: name, Size: 1024})
+		}
+	}
+	entries = append(entries, archive.Entry{Path: "flat", Name: "flat", IsDir: true})
+	for f := 0; f < 5000; f++ {
+		name := fmt.Sprintf("asset_%04d.dat", f)
+		entries = append(entries, archive.Entry{Path: "flat/" + name, Name: name, Size: 2048})
+	}
+
+	res := buildZipIndex(entries)
+	v.entries = res.entries
+	v.index = res.index
+	v.kids = res.kids
+	v.sortedSubdirs = res.sortedSubdirs
+	v.subdirPaths = res.subdirPaths
+	v.dirSize = res.dirSize
+	v.lowerNames = res.lowerNames
+	v.cwd = ""
+	v.query = ""
+	v.rowsKey = ""
+	v.treeOutline = ui.OutlineState[string]{}
+	v.treeOutline.Open.Add("")
+	v.treeOutline.Open.Add("bigroot") // 1,000 expanded sibling folders in the outline tree
+	v.treeRow = 0
+	v.treeNeedSync = true
+
+	bigTT := ui.NewTester(v.view, 1000, 660)
+	bigTT.Frame()
+
+	start := time.Now()
+	targets := []string{"flat", "bigroot", "bigroot/sub_0000", "bigroot/sub_0500", "bigroot/sub_0999", ""}
+	for round := 0; round < 3; round++ {
+		for _, dir := range targets {
+			v.navigate(dir)
+			bigTT.Frame()
+		}
+	}
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("18 folder clicks across 1,000-expanded-node tree + 5,000-file folder took too long: %v", elapsed)
+	}
+	v.navigate("flat")
+	bigTT.Frame()
+	if len(v.rows) != 5000 {
+		t.Fatalf("expected 5000 rows in 'flat', got %d", len(v.rows))
+	}
+	v.chosen.Add("flat/asset_0042.dat")
+	cnt, total := v.selectedStats()
+	if cnt != 1 || total != 2048 {
+		t.Fatalf("selectedStats() = (%d, %d), want (1, 2048)", cnt, total)
 	}
 }

@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"image"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -29,32 +32,37 @@ type zipView struct {
 	plugin *Plugin
 	win *mygo.Window
 
-	path     string
-	password string
-	arc      *archive.Archive
-	arcMu    sync.Mutex
-	info     archive.Info
-	entries  []archive.Entry
-	index    map[string]int
-	kids     map[string][]int
-	dirSize  map[string]int64
+	path          string
+	password      string
+	arc           *archive.Archive
+	arcMu         sync.Mutex
+	info          archive.Info
+	entries       []archive.Entry
+	index         map[string]int
+	kids          map[string][]int
+	sortedSubdirs map[string][]int
+	subdirPaths   map[string][]string
+	dirSize       map[string]int64
+	lowerNames    []string
 
-	cwd        string
-	restoreCwd string
-	encoding   string
-	query      string
-	rows       []int
-	rowsKey    string
-	list       ui.ListState
-	chosen     ui.Selection[string]
-	current    int
-	anchorRow  int
-	sort       ui.SortOrder
-	crumb      int
-	treeOpen   map[string]*bool
-	backStack  []string
-	fwdStack   []string
-	split      float32
+	cwd          string
+	restoreCwd   string
+	encoding     string
+	query        string
+	rows         []int
+	rowsKey      string
+	list         ui.ListState
+	chosen       ui.Selection[string]
+	current      int
+	anchorRow    int
+	sort         ui.SortOrder
+	crumb        int
+	treeOutline  ui.OutlineState[string]
+	treeRow      int
+	treeNeedSync bool
+	backStack    []string
+	fwdStack     []string
+	split        float32
 
 	searchHandle ui.Handle
 
@@ -75,17 +83,69 @@ type zipView struct {
 	confirmDel  bool
 	infoOpen    bool
 
-	tempDirs []string
-	closed   bool
+	opsMu      sync.Mutex
+	opsCtx     context.Context
+	opsCancel  context.CancelFunc
+	loadSeq    uint64
+	tempMu     sync.Mutex
+	tempDirs   []string
+	dragActive atomic.Bool
+	closed     bool
+}
+
+// zipDragNoPreviewOpts skips mygo's software-rasterized window snapshot on
+// 4px click-jitter since Windows drag-out runs through native OLE DoDragDrop.
+var zipDragNoPreviewOpts = transfer.DragOptions{
+	Operations: transfer.Copy,
+	Preview:    image.NewRGBA(image.Rect(0, 0, 1, 1)),
 }
 
 func newZipView(a *Plugin) *zipView {
-	return &zipView{
-		plugin:   a,
-		split:    230,
-		treeOpen: map[string]*bool{},
-		sort:     ui.SortOrder{Column: "name"},
+	v := &zipView{
+		plugin:  a,
+		split:   230,
+		sort:    ui.SortOrder{Column: "name"},
+		treeRow: 0,
 	}
+	v.resetOpsCtx()
+	return v
+}
+
+func (v *zipView) resetOpsCtx() {
+	v.opsMu.Lock()
+	if v.opsCancel != nil {
+		v.opsCancel()
+	}
+	v.opsCtx, v.opsCancel = context.WithCancel(context.Background())
+	v.opsMu.Unlock()
+}
+
+func (v *zipView) currentOpsCtx() context.Context {
+	v.opsMu.Lock()
+	ctx := v.opsCtx
+	if ctx == nil {
+		ctx, v.opsCancel = context.WithCancel(context.Background())
+		v.opsCtx = ctx
+	}
+	v.opsMu.Unlock()
+	return ctx
+}
+
+func (v *zipView) cancelOps() {
+	v.opsMu.Lock()
+	if v.opsCancel != nil {
+		v.opsCancel()
+	}
+	v.opsMu.Unlock()
+}
+
+func (v *zipView) addTempDir(dir string) {
+	if dir == "" {
+		return
+	}
+	v.tempMu.Lock()
+	v.tempDirs = append(v.tempDirs, dir)
+	v.tempMu.Unlock()
 }
 
 func zipViewContent(v *zipView) *ui.Content { return ui.View(v.view) }
@@ -110,30 +170,120 @@ func (v *zipView) invalidate() {
 	}
 }
 
-func (v *zipView) closeArchive() {
-	v.arcMu.Lock()
-	if v.arc != nil {
-		_ = v.arc.Close()
-		v.arc = nil
+type zipLoadResult struct {
+	arc           *archive.Archive
+	info          archive.Info
+	entries       []archive.Entry
+	index         map[string]int
+	kids          map[string][]int
+	sortedSubdirs map[string][]int
+	subdirPaths   map[string][]string
+	dirSize       map[string]int64
+	lowerNames    []string
+}
+
+func buildZipIndex(entries []archive.Entry) *zipLoadResult {
+	index := make(map[string]int, len(entries))
+	kids := map[string][]int{}
+	dirSize := map[string]int64{}
+	lowerNames := make([]string, len(entries))
+	for i, e := range entries {
+		index[e.Path] = i
+		lowerNames[i] = strings.ToLower(e.Name)
+		parent := zipParent(e.Path)
+		kids[parent] = append(kids[parent], i)
+		if !e.IsDir {
+			for p := parent; ; p = zipParent(p) {
+				dirSize[p] += e.Size
+				if p == "" {
+					break
+				}
+			}
+		}
 	}
+	sortedSubdirs := make(map[string][]int, len(kids))
+	subdirPaths := make(map[string][]string, len(kids))
+	for dir, children := range kids {
+		if len(children) > 1 {
+			sort.Slice(children, func(a, b int) bool {
+				ea, eb := entries[children[a]], entries[children[b]]
+				if ea.IsDir != eb.IsDir {
+					return ea.IsDir
+				}
+				return zipNaturalLess(ea.Name, eb.Name)
+			})
+		}
+		var subIdx []int
+		var subPath []string
+		for _, i := range children {
+			if !entries[i].IsDir {
+				break // sorted directories always precede files
+			}
+			subIdx = append(subIdx, i)
+			subPath = append(subPath, entries[i].Path)
+		}
+		if len(subIdx) > 0 {
+			sortedSubdirs[dir] = subIdx
+			subdirPaths[dir] = subPath
+		}
+	}
+	return &zipLoadResult{
+		entries:       entries,
+		index:         index,
+		kids:          kids,
+		sortedSubdirs: sortedSubdirs,
+		subdirPaths:   subdirPaths,
+		dirSize:       dirSize,
+		lowerNames:    lowerNames,
+	}
+}
+
+func (v *zipView) closeArchive() {
+	v.cancelOps()
+	v.arcMu.Lock()
+	arc := v.arc
+	v.arc = nil
 	v.arcMu.Unlock()
+
+	var dirs []string
 	if v.closed {
-		for _, d := range v.tempDirs {
+		v.tempMu.Lock()
+		dirs = v.tempDirs
+		v.tempDirs = nil
+		v.tempMu.Unlock()
+	}
+	if arc == nil && len(dirs) == 0 {
+		return
+	}
+	cleanup := func() {
+		if arc != nil {
+			_ = arc.Close()
+		}
+		for _, d := range dirs {
 			_ = os.RemoveAll(d)
 		}
-		v.tempDirs = nil
 	}
+	if v.plugin.headless() {
+		cleanup()
+		return
+	}
+	go cleanup()
 }
 
 // load opens path (asynchronously) and replaces the current archive.
 func (v *zipView) load(path, pw string) {
 	v.closeArchive()
+	v.resetOpsCtx()
+	v.loadSeq++
+	seq := v.loadSeq
 	if v.path != path {
 		v.cwd, v.query = "", ""
 		v.chosen.Clear()
 		v.current, v.anchorRow = 0, 0
 		v.backStack, v.fwdStack = nil, nil
-		v.treeOpen = map[string]*bool{}
+		v.treeOutline = ui.OutlineState[string]{}
+		v.treeRow = 0
+		v.treeNeedSync = true
 		v.encoding = v.plugin.Config().NameEncoding
 	}
 	if v.encoding == "" {
@@ -143,20 +293,40 @@ func (v *zipView) load(path, pw string) {
 	v.loading = true
 	v.errText = ""
 	v.entries = nil
+	v.index = nil
+	v.kids = nil
+	v.sortedSubdirs = nil
+	v.subdirPaths = nil
+	v.dirSize = nil
+	v.lowerNames = nil
 	v.rowsKey = ""
 	enc := v.encoding
 	v.updateTitle()
-	zipAsync(v.plugin, func() (*archive.Archive, error) {
-		return archive.Open(path, archive.OpenOptions{Password: pw, Encoding: enc})
-	}, func(arc *archive.Archive, err error) {
-		v.loaded(path, pw, arc, err)
+	zipAsync(v.plugin, func() (*zipLoadResult, error) {
+		arc, err := archive.Open(path, archive.OpenOptions{Password: pw, Encoding: enc})
+		if err != nil {
+			return nil, err
+		}
+		info := arc.Info()
+		entries := arc.Entries()
+		res := buildZipIndex(entries)
+		res.arc = arc
+		res.info = info
+		return res, nil
+	}, func(res *zipLoadResult, err error) {
+		v.loaded(path, pw, seq, res, err)
 	})
 }
 
-func (v *zipView) loaded(path, pw string, arc *archive.Archive, err error) {
-	if v.closed || v.path != path {
-		if arc != nil {
-			_ = arc.Close()
+func (v *zipView) loaded(path, pw string, seq uint64, res *zipLoadResult, err error) {
+	if v.closed || v.path != path || seq != v.loadSeq {
+		if res != nil && res.arc != nil {
+			if v.plugin.headless() {
+				_ = res.arc.Close()
+			} else {
+				arc := res.arc
+				go func() { _ = arc.Close() }()
+			}
 		}
 		return
 	}
@@ -172,12 +342,17 @@ func (v *zipView) loaded(path, pw string, arc *archive.Archive, err error) {
 		return
 	}
 	v.arcMu.Lock()
-	v.arc = arc
+	v.arc = res.arc
 	v.arcMu.Unlock()
 	v.password = pw
-	v.info = arc.Info()
-	v.entries = arc.Entries()
-	v.buildIndex()
+	v.info = res.info
+	v.entries = res.entries
+	v.index = res.index
+	v.kids = res.kids
+	v.sortedSubdirs = res.sortedSubdirs
+	v.subdirPaths = res.subdirPaths
+	v.dirSize = res.dirSize
+	v.lowerNames = res.lowerNames
 	if v.restoreCwd != "" {
 		if _, ok := v.index[v.restoreCwd]; ok {
 			v.cwd = v.restoreCwd
@@ -187,6 +362,11 @@ func (v *zipView) loaded(path, pw string, arc *archive.Archive, err error) {
 	if _, ok := v.index[v.cwd]; !ok {
 		v.cwd = ""
 	}
+	v.treeOutline.Open.Add("")
+	for p := zipParent(v.cwd); p != ""; p = zipParent(p) {
+		v.treeOutline.Open.Add(p)
+	}
+	v.treeNeedSync = true
 	v.rowsKey = ""
 	v.plugin.rememberArchive(path)
 	v.updateTitle()
@@ -205,22 +385,13 @@ func (v *zipView) updateTitle() {
 }
 
 func (v *zipView) buildIndex() {
-	v.index = make(map[string]int, len(v.entries))
-	v.kids = map[string][]int{}
-	v.dirSize = map[string]int64{}
-	for i, e := range v.entries {
-		v.index[e.Path] = i
-		parent := zipParent(e.Path)
-		v.kids[parent] = append(v.kids[parent], i)
-		if !e.IsDir {
-			for p := parent; ; p = zipParent(p) {
-				v.dirSize[p] += e.Size
-				if p == "" {
-					break
-				}
-			}
-		}
-	}
+	res := buildZipIndex(v.entries)
+	v.index = res.index
+	v.kids = res.kids
+	v.sortedSubdirs = res.sortedSubdirs
+	v.subdirPaths = res.subdirPaths
+	v.dirSize = res.dirSize
+	v.lowerNames = res.lowerNames
 }
 
 func (v *zipView) editable() bool {
@@ -253,10 +424,12 @@ func (v *zipView) navigateWithHistory(dir string, recordHistory bool) {
 	v.current = 0
 	v.anchorRow = 0
 	v.rowsKey = ""
-	for p := dir; p != ""; p = zipParent(p) {
-		*v.openPtr(p) = true
+	v.list.ScrollTo(0, ui.Start)
+	v.treeOutline.Open.Add("")
+	for p := zipParent(dir); p != ""; p = zipParent(p) {
+		v.treeOutline.Open.Add(p)
 	}
-	*v.openPtr("") = true
+	v.treeNeedSync = true
 	v.invalidate()
 }
 
@@ -384,25 +557,8 @@ func (v *zipView) clickTableRow(row int, mods ui.Modifiers) {
 	}
 }
 
-func (v *zipView) openPtr(dir string) *bool {
-	p, ok := v.treeOpen[dir]
-	if !ok {
-		b := dir == ""
-		p = &b
-		v.treeOpen[dir] = p
-	}
-	return p
-}
-
 func (v *zipView) subdirs(dir string) []int {
-	var out []int
-	for _, i := range v.kids[dir] {
-		if v.entries[i].IsDir {
-			out = append(out, i)
-		}
-	}
-	sort.Slice(out, func(a, b int) bool { return zipNaturalLess(v.entries[out[a]].Name, v.entries[out[b]].Name) })
-	return out
+	return v.sortedSubdirs[dir]
 }
 
 // computeRows rebuilds the visible listing when the folder, search or sort changes.
@@ -413,6 +569,15 @@ func (v *zipView) computeRows() {
 	}
 	v.rowsKey = key
 	q := strings.ToLower(strings.TrimSpace(v.query))
+	col, desc := v.sort.Column, v.sort.Descending
+	if q == "" && (col == "" || col == "name") && !desc {
+		// kids[cwd] is already sorted in default folder-first natural-name order off-thread.
+		v.rows = v.kids[v.cwd]
+		if total := v.tableRowCount(); v.current >= total || v.current < 0 {
+			v.current = 0
+		}
+		return
+	}
 	var rows []int
 	if q == "" {
 		rows = append(rows, v.kids[v.cwd]...)
@@ -422,13 +587,21 @@ func (v *zipView) computeRows() {
 			prefix += "/"
 		}
 		for i, e := range v.entries {
-			if strings.HasPrefix(e.Path, prefix) && strings.Contains(strings.ToLower(e.Name), q) {
+			if !strings.HasPrefix(e.Path, prefix) {
+				continue
+			}
+			lower := ""
+			if i < len(v.lowerNames) {
+				lower = v.lowerNames[i]
+			} else {
+				lower = strings.ToLower(e.Name)
+			}
+			if strings.Contains(lower, q) {
 				rows = append(rows, i)
 			}
 		}
 	}
 	ents := v.entries
-	col, desc := v.sort.Column, v.sort.Descending
 	sort.SliceStable(rows, func(a, b int) bool {
 		ea, eb := ents[rows[a]], ents[rows[b]]
 		if ea.IsDir != eb.IsDir {
@@ -475,7 +648,65 @@ func (v *zipView) entrySize(e archive.Entry) int64 {
 	return e.Size
 }
 
+func (v *zipView) entryVisibleInCurrentView(e archive.Entry, idx int) bool {
+	q := strings.ToLower(strings.TrimSpace(v.query))
+	if q == "" {
+		return zipParent(e.Path) == v.cwd
+	}
+	prefix := v.cwd
+	if prefix != "" {
+		prefix += "/"
+	}
+	if !strings.HasPrefix(e.Path, prefix) {
+		return false
+	}
+	lower := ""
+	if idx < len(v.lowerNames) {
+		lower = v.lowerNames[idx]
+	} else {
+		lower = strings.ToLower(e.Name)
+	}
+	return strings.Contains(lower, q)
+}
+
+func (v *zipView) selectedStats() (count int, total int64) {
+	if v.chosen.Len() == 0 {
+		return 0, 0
+	}
+	for p := range v.chosen.All() {
+		idx, ok := v.index[p]
+		if !ok {
+			continue
+		}
+		e := v.entries[idx]
+		if !v.entryVisibleInCurrentView(e, idx) {
+			continue
+		}
+		count++
+		total += v.entrySize(e)
+	}
+	return count, total
+}
+
 func (v *zipView) selectedEntries() []archive.Entry {
+	n := v.chosen.Len()
+	if n == 0 {
+		return nil
+	}
+	if n*4 < len(v.rows) {
+		out := make([]archive.Entry, 0, n)
+		for p := range v.chosen.All() {
+			idx, ok := v.index[p]
+			if !ok {
+				continue
+			}
+			e := v.entries[idx]
+			if v.entryVisibleInCurrentView(e, idx) {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
 	var out []archive.Entry
 	for _, idx := range v.rows {
 		if e := v.entries[idx]; v.chosen.Has(e.Path) {
@@ -526,115 +757,258 @@ func (v *zipView) tempBaseDir() (string, error) {
 	return base, nil
 }
 
-// extractTemp extracts entries into a fresh temp folder and returns their paths.
-func (v *zipView) extractTemp(es []archive.Entry) ([]string, error) {
+type zipDragPlan struct {
+	archivePath string
+	password    string
+	encoding    string
+	format      archive.Format
+	solid       bool
+	isDirRoot   bool
+	hasDir      bool
+	rootFolder  string
+	groups      []zipExtractGroup
+	outRels     []string
+	dirFlags    []bool
+	itemCount   int
+	totalSize   int64
+}
+
+func sanitizedArchiveFolderName(archivePath string) string {
+	folderName := strings.TrimSpace(archive.BaseName(archivePath))
+	folderName = strings.Map(func(r rune) rune {
+		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return '_'
+		}
+		return r
+	}, folderName)
+	folderName = strings.TrimRight(folderName, ". ")
+	if folderName == "" {
+		folderName = "archive"
+	}
+	return folderName
+}
+
+func (v *zipView) buildEntriesDragPlan(es []archive.Entry) (zipDragPlan, bool) {
+	if len(es) == 0 {
+		return zipDragPlan{}, false
+	}
 	v.arcMu.Lock()
-	defer v.arcMu.Unlock()
-	if v.arc == nil || len(es) == 0 {
-		return nil, errors.New(i18n.S("压缩文件未打开", "Archive is not open"))
+	arc := v.arc
+	arcPath, pw, enc, info := v.path, v.password, v.encoding, v.info
+	v.arcMu.Unlock()
+	if arc == nil {
+		return zipDragPlan{}, false
+	}
+	order := make([]string, 0, 4)
+	groupsMap := make(map[string][]archive.Entry)
+	var total int64
+	hasDir := false
+	for _, e := range es {
+		total += v.entrySize(e)
+		if e.IsDir {
+			hasDir = true
+		}
+		p := zipParent(e.Path)
+		if _, ok := groupsMap[p]; !ok {
+			order = append(order, p)
+		}
+		groupsMap[p] = append(groupsMap[p], e)
+	}
+	groups := make([]zipExtractGroup, 0, len(order))
+	for _, parent := range order {
+		groups = append(groups, zipExtractGroup{
+			Paths:   entryPaths(groupsMap[parent]),
+			BaseDir: parent,
+		})
+	}
+	seen := make(map[string]bool, len(es))
+	outRels := make([]string, 0, len(es))
+	dirFlags := make([]bool, 0, len(es))
+	for _, e := range es {
+		k := strings.ToLower(e.Name)
+		if !seen[k] {
+			seen[k] = true
+			outRels = append(outRels, e.Name)
+			dirFlags = append(dirFlags, e.IsDir)
+		}
+	}
+	return zipDragPlan{
+		archivePath: arcPath,
+		password:    pw,
+		encoding:    enc,
+		format:      info.Format,
+		solid:       info.Solid,
+		hasDir:      hasDir,
+		groups:      groups,
+		outRels:     outRels,
+		dirFlags:    dirFlags,
+		itemCount:   len(es),
+		totalSize:   total,
+	}, true
+}
+
+func (v *zipView) buildRowDragPlan(row int) (zipDragPlan, bool) {
+	if v.isParentRow(row) {
+		return zipDragPlan{}, false
+	}
+	return v.buildEntriesDragPlan(v.targetEntries(row))
+}
+
+func (v *zipView) buildDirDragPlan(dir string) (zipDragPlan, bool) {
+	v.arcMu.Lock()
+	arc := v.arc
+	arcPath, pw, enc, info := v.path, v.password, v.encoding, v.info
+	v.arcMu.Unlock()
+	if arc == nil {
+		return zipDragPlan{}, false
+	}
+	if dir == "" {
+		folder := sanitizedArchiveFolderName(arcPath)
+		return zipDragPlan{
+			archivePath: arcPath,
+			password:    pw,
+			encoding:    enc,
+			format:      info.Format,
+			solid:       info.Solid,
+			isDirRoot:   true,
+			hasDir:      true,
+			rootFolder:  folder,
+			groups:      []zipExtractGroup{{Paths: nil, BaseDir: ""}},
+			outRels:     []string{folder},
+			dirFlags:    []bool{true},
+			itemCount:   info.Files + info.Dirs,
+			totalSize:   info.TotalSize,
+		}, true
+	}
+	if !v.validDir(dir) {
+		return zipDragPlan{}, false
+	}
+	base := zipBase(dir)
+	return zipDragPlan{
+		archivePath: arcPath,
+		password:    pw,
+		encoding:    enc,
+		format:      info.Format,
+		solid:       info.Solid,
+		hasDir:      true,
+		groups:      []zipExtractGroup{{Paths: []string{dir}, BaseDir: zipParent(dir)}},
+		outRels:     []string{base},
+		dirFlags:    []bool{true},
+		itemCount:   len(v.kids[dir]),
+		totalSize:   v.dirSize[dir],
+	}, true
+}
+
+func (v *zipView) extractPlanToTemp(ctx context.Context, plan zipDragPlan, progress archive.ProgressFunc, onConflict archive.ConflictFunc) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	arc, err := archive.Open(plan.archivePath, archive.OpenOptions{Password: plan.password, Encoding: plan.encoding})
+	if err != nil {
+		return nil, err
+	}
+	defer arc.Close()
+	if plan.password != "" {
+		arc.SetPassword(plan.password)
 	}
 	base, err := v.tempBaseDir()
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp(base, "x")
+	prefix := "x"
+	if plan.isDirRoot || plan.hasDir {
+		prefix = "d"
+	}
+	tmpDir, err := os.MkdirTemp(base, prefix)
 	if err != nil {
 		return nil, err
 	}
-	v.tempDirs = append(v.tempDirs, dir)
-	if v.password != "" {
-		v.arc.SetPassword(v.password)
-	}
-	order := make([]string, 0, 4)
-	groups := make(map[string][]archive.Entry)
-	for _, e := range es {
-		p := zipParent(e.Path)
-		if _, ok := groups[p]; !ok {
-			order = append(order, p)
+	v.addTempDir(tmpDir)
+
+	extractDest := tmpDir
+	if plan.isDirRoot {
+		extractDest = filepath.Join(tmpDir, plan.rootFolder)
+		if err := os.MkdirAll(extractDest, 0o755); err != nil {
+			return nil, err
 		}
-		groups[p] = append(groups[p], e)
 	}
-	for _, parent := range order {
-		grp := groups[parent]
-		if _, err := v.arc.Extract(context.Background(), archive.ExtractOptions{
-			Dest: dir, Paths: entryPaths(grp), BaseDir: parent,
-			Overwrite: archive.OverwriteAll, PreserveTime: true,
+	for _, grp := range plan.groups {
+		if _, err := arc.Extract(ctx, archive.ExtractOptions{
+			Dest:         extractDest,
+			Paths:        grp.Paths,
+			BaseDir:      grp.BaseDir,
+			Overwrite:    archive.OverwriteAll,
+			OnConflict:   onConflict,
+			Progress:     progress,
+			PreserveTime: true,
 		}); err != nil {
 			return nil, err
 		}
 	}
-	seen := make(map[string]bool, len(es))
-	out := make([]string, 0, len(es))
-	for _, e := range es {
-		p := filepath.Join(dir, e.Name)
-		if e.IsDir {
+	if plan.isDirRoot {
+		return []string{extractDest}, nil
+	}
+	out := make([]string, 0, len(plan.outRels))
+	for i, rel := range plan.outRels {
+		p := filepath.Join(tmpDir, filepath.FromSlash(rel))
+		if i < len(plan.dirFlags) && plan.dirFlags[i] {
 			_ = os.MkdirAll(p, 0o755)
 		}
-		k := strings.ToLower(p)
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, p)
-		}
+		out = append(out, p)
 	}
 	return out, nil
+}
+
+// extractTemp extracts entries into a fresh temp folder and returns their paths.
+func (v *zipView) extractTemp(es []archive.Entry) ([]string, error) {
+	return v.extractTempCtx(v.currentOpsCtx(), es)
+}
+
+func (v *zipView) extractTempCtx(ctx context.Context, es []archive.Entry) ([]string, error) {
+	plan, ok := v.buildEntriesDragPlan(es)
+	if !ok {
+		return nil, errors.New(i18n.S("压缩文件未打开", "Archive is not open"))
+	}
+	return v.extractPlanToTemp(ctx, plan, nil, nil)
 }
 
 // extractDirTemp extracts an entire folder node (or archive root when dir=="")
 // into a named folder inside a fresh temp directory for direct Explorer drag-out.
 func (v *zipView) extractDirTemp(dir string) ([]string, error) {
 	v.arcMu.Lock()
-	defer v.arcMu.Unlock()
-	if v.arc == nil {
+	hasArc := v.arc != nil
+	v.arcMu.Unlock()
+	if !hasArc {
 		return nil, errors.New(i18n.S("压缩文件未打开", "Archive is not open"))
 	}
-	base, err := v.tempBaseDir()
-	if err != nil {
-		return nil, err
-	}
-	tmpDir, err := os.MkdirTemp(base, "d")
-	if err != nil {
-		return nil, err
-	}
-	v.tempDirs = append(v.tempDirs, tmpDir)
-	if v.password != "" {
-		v.arc.SetPassword(v.password)
-	}
-	if dir == "" {
-		folderName := strings.TrimSpace(archive.BaseName(v.path))
-		folderName = strings.Map(func(r rune) rune {
-			if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
-				return '_'
-			}
-			return r
-		}, folderName)
-		folderName = strings.TrimRight(folderName, ". ")
-		if folderName == "" {
-			folderName = "archive"
-		}
-		rootDir := filepath.Join(tmpDir, folderName)
-		if err := os.MkdirAll(rootDir, 0o755); err != nil {
-			return nil, err
-		}
-		if _, err := v.arc.Extract(context.Background(), archive.ExtractOptions{
-			Dest: rootDir, Paths: nil, BaseDir: "",
-			Overwrite: archive.OverwriteAll, PreserveTime: true,
-		}); err != nil {
-			return nil, err
-		}
-		return []string{rootDir}, nil
-	}
-	if !v.validDir(dir) {
+	if dir != "" && !v.validDir(dir) {
 		return nil, errors.New(i18n.F("文件夹不存在: %s", "Folder does not exist: %s", dir))
 	}
-	if _, err := v.arc.Extract(context.Background(), archive.ExtractOptions{
-		Dest: tmpDir, Paths: []string{dir}, BaseDir: zipParent(dir),
-		Overwrite: archive.OverwriteAll, PreserveTime: true,
-	}); err != nil {
-		return nil, err
+	plan, ok := v.buildDirDragPlan(dir)
+	if !ok {
+		return nil, errors.New(i18n.S("压缩文件未打开", "Archive is not open"))
 	}
-	outDir := filepath.Join(tmpDir, zipBase(dir))
-	_ = os.MkdirAll(outDir, 0o755)
-	return []string{outDir}, nil
+	return v.extractPlanToTemp(v.currentOpsCtx(), plan, nil, nil)
+}
+
+func (v *zipView) openExtractedPath(p string) {
+	switch {
+	case archive.IsArchivePath(p):
+		v.plugin.OpenZipManager(p)
+	case zipCategory(p, false) == zipCatImage && v.plugin.Config().ImagePreview && v.plugin.host != nil && v.plugin.host.Bus().Has(purekit.CapImagePreview):
+		if err := purekit.CallImagePreviewPath(context.Background(), v.plugin.host.Bus(), p); err != nil && !v.plugin.headless() {
+			if err2 := mygo.Shell.OpenPath(p); err2 != nil {
+				v.status = i18n.S("打开失败：", "Open failed: ") + err2.Error()
+			}
+		}
+	default:
+		if v.plugin.headless() {
+			return
+		}
+		if err := mygo.Shell.OpenPath(p); err != nil {
+			v.status = i18n.S("打开失败：", "Open failed: ") + err.Error()
+		}
+	}
 }
 
 // openEntry opens a folder in place, or extracts a file to temp and opens it
@@ -644,9 +1018,53 @@ func (v *zipView) openEntry(e archive.Entry) {
 		v.navigate(e.Path)
 		return
 	}
+	if !v.plugin.headless() && (e.Size > 4<<20 || v.info.Solid) {
+		base, err := v.tempBaseDir()
+		if err != nil {
+			v.status = i18n.S("打开失败：", "Open failed: ") + err.Error()
+			v.invalidate()
+			return
+		}
+		dir, err := os.MkdirTemp(base, "o")
+		if err != nil {
+			v.status = i18n.S("打开失败：", "Open failed: ") + err.Error()
+			v.invalidate()
+			return
+		}
+		v.addTempDir(dir)
+		outPath := filepath.Join(dir, e.Name)
+		v.plugin.startExtract(zipExtractRequest{
+			Archive:   v.path,
+			Mode:      zipExtractCustom,
+			Dest:      dir,
+			Paths:     []string{e.Path},
+			BaseDir:   zipParent(e.Path),
+			Password:  v.password,
+			Overwrite: archive.OverwriteAll,
+			OnDone: func(err error) {
+				if v.closed {
+					return
+				}
+				if err != nil && !errors.Is(err, archive.ErrCanceled) {
+					v.status = i18n.S("打开失败：", "Open failed: ") + zipErrText(err)
+					v.invalidate()
+					return
+				}
+				if err == nil {
+					v.openExtractedPath(outPath)
+					v.invalidate()
+				}
+			},
+		})
+		return
+	}
 	v.status = i18n.F("正在提取 %s…", "Extracting %s…", e.Name)
 	pw := v.password
-	zipAsync(v.plugin, func() ([]string, error) { return v.extractTemp([]archive.Entry{e}) }, func(paths []string, err error) {
+	ctx := v.currentOpsCtx()
+	zipAsync(v.plugin, func() ([]string, error) { return v.extractTempCtx(ctx, []archive.Entry{e}) }, func(paths []string, err error) {
+		if v.closed {
+			return
+		}
 		v.status = ""
 		if errors.Is(err, archive.ErrPasswordRequired) || errors.Is(err, archive.ErrWrongPassword) {
 			v.requestPassword(pw != "" || errors.Is(err, archive.ErrWrongPassword), func(next string) {
@@ -656,7 +1074,7 @@ func (v *zipView) openEntry(e archive.Entry) {
 			v.invalidate()
 			return
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, archive.ErrCanceled) {
 			v.status = i18n.S("打开失败：", "Open failed: ") + zipErrText(err)
 			v.invalidate()
 			return
@@ -665,86 +1083,85 @@ func (v *zipView) openEntry(e archive.Entry) {
 		if len(paths) == 0 {
 			return
 		}
-		p := paths[0]
-		switch {
-		case archive.IsArchivePath(p):
-			v.plugin.OpenZipManager(p)
-		case zipCategory(p, false) == zipCatImage && v.plugin.Config().ImagePreview && v.plugin.host != nil && v.plugin.host.Bus().Has(purekit.CapImagePreview):
-			if err := purekit.CallImagePreviewPath(context.Background(), v.plugin.host.Bus(), p); err != nil && !v.plugin.headless() {
-				if err2 := mygo.Shell.OpenPath(p); err2 != nil {
-					v.status = i18n.S("打开失败：", "Open failed: ") + err2.Error()
-				}
-			}
-		default:
-			if v.plugin.headless() {
-				return
-			}
-			if err := mygo.Shell.OpenPath(p); err != nil {
-				v.status = i18n.S("打开失败：", "Open failed: ") + err.Error()
-			}
-		}
+		v.openExtractedPath(paths[0])
 	})
 }
 
-// dragData extracts the dragged entries synchronously for a drag to Explorer.
-func (v *zipView) dragData(row int) transfer.Data {
-	if v.isParentRow(row) {
+func (v *zipView) startDragDirectExtract(plan zipDragPlan, destDir string) {
+	if v.closed || destDir == "" {
+		return
+	}
+	targetDest := destDir
+	if plan.isDirRoot {
+		folder := plan.rootFolder
+		if folder == "" {
+			folder = sanitizedArchiveFolderName(plan.archivePath)
+		}
+		targetDest = filepath.Join(destDir, folder)
+	}
+	s := v.plugin.Config()
+	v.plugin.startExtract(zipExtractRequest{
+		Archive:    plan.archivePath,
+		Mode:       zipExtractCustom,
+		Dest:       targetDest,
+		Groups:     plan.groups,
+		Password:   plan.password,
+		Overwrite:  zipOverwriteMode(s.OverwriteMode),
+		OpenFolder: false,
+	})
+}
+
+func (v *zipView) startDragData(plan zipDragPlan) transfer.Data {
+	if v.info.Encrypted && plan.password == "" {
+		v.requestPassword(false, func(next string) { v.password = next })
+		v.invalidate()
 		return transfer.New()
 	}
-	es := v.targetEntries(row)
-	var total int64
-	for _, e := range es {
-		total += v.entrySize(e)
-	}
-	if len(es) == 0 || total > 1<<30 {
-		v.status = i18n.S("选中内容较大，请使用“解压”", "Selection is large; use Extract instead")
+	if !v.plugin.headless() && hasNativeZipDrag {
+		if !v.dragActive.CompareAndSwap(false, true) {
+			return transfer.New()
+		}
+		// Start OLE DoDragDrop on the main thread immediately after mygo ends its gesture.
+		go func() {
+			mygo.RunOnMain(func() { v.runNativeDrag(plan) })
+		}()
 		return transfer.New()
 	}
-	paths, err := v.extractTemp(es)
+	paths, err := v.extractPlanToTemp(v.currentOpsCtx(), plan, nil, nil)
 	if err != nil {
 		if errors.Is(err, archive.ErrPasswordRequired) || errors.Is(err, archive.ErrWrongPassword) {
 			v.requestPassword(v.password != "", func(next string) { v.password = next })
 		} else {
 			v.status = i18n.S("拖出失败：", "Drag out failed: ") + zipErrText(err)
 		}
+		v.invalidate()
 		return transfer.New()
 	}
 	data, err := transfer.FileData(paths...)
 	if err != nil {
 		v.status = i18n.S("拖出失败：", "Drag out failed: ") + err.Error()
+		v.invalidate()
 		return transfer.New()
 	}
 	return data
 }
 
-// dragDirData extracts an archive folder node (or root when dir=="") for drag to Explorer.
+// dragData initiates a non-blocking drag to Explorer or other applications.
+func (v *zipView) dragData(row int) transfer.Data {
+	plan, ok := v.buildRowDragPlan(row)
+	if !ok {
+		return transfer.New()
+	}
+	return v.startDragData(plan)
+}
+
+// dragDirData initiates a non-blocking drag of an archive folder node (or root).
 func (v *zipView) dragDirData(dir string) transfer.Data {
-	if v.arc == nil {
+	plan, ok := v.buildDirDragPlan(dir)
+	if !ok {
 		return transfer.New()
 	}
-	total := v.dirSize[dir]
-	if dir == "" {
-		total = v.info.TotalSize
-	}
-	if total > 1<<30 {
-		v.status = i18n.S("文件夹内容较大，请使用“解压”", "Folder is large; use Extract instead")
-		return transfer.New()
-	}
-	paths, err := v.extractDirTemp(dir)
-	if err != nil {
-		if errors.Is(err, archive.ErrPasswordRequired) || errors.Is(err, archive.ErrWrongPassword) {
-			v.requestPassword(v.password != "", func(next string) { v.password = next })
-		} else {
-			v.status = i18n.S("拖出失败：", "Drag out failed: ") + zipErrText(err)
-		}
-		return transfer.New()
-	}
-	data, err := transfer.FileData(paths...)
-	if err != nil {
-		v.status = i18n.S("拖出失败：", "Drag out failed: ") + err.Error()
-		return transfer.New()
-	}
-	return data
+	return v.startDragData(plan)
 }
 
 func (v *zipView) openDialog() {
@@ -1021,7 +1438,8 @@ func (v *zipView) toolbar(c *ui.Context, pal pureui.Palette) {
 				v.plugin.pickFiles(v.win, i18n.S("添加文件夹到压缩包", "Add Folder to Archive"), true, true, nil, v.addSources)
 			}
 		})
-		v.toolButton(c, pal, pureui.IconTrash, i18n.S("删除", "Delete"), i18n.S("删除选中项 (Del)", "Delete selected items (Del)"), !v.editable() || len(v.selectedEntries()) == 0, func() { v.confirmDel = true })
+		selCount, _ := v.selectedStats()
+		v.toolButton(c, pal, pureui.IconTrash, i18n.S("删除", "Delete"), i18n.S("删除选中项 (Del)", "Delete selected items (Del)"), !v.editable() || selCount == 0, func() { v.confirmDel = true })
 		v.toolButton(c, pal, iconShieldCheck, i18n.S("测试", "Test"), i18n.S("测试压缩文件完整性", "Test archive integrity"), !hasArc, func() { v.plugin.startTestArchive(v.path, v.password) })
 		v.toolButton(c, pal, iconInfo, i18n.S("信息", "Info"), i18n.S("压缩文件信息", "Archive properties"), !hasArc, func() { v.infoOpen = true })
 		ui.Box(c).Grow(1)
@@ -1097,45 +1515,93 @@ func (v *zipView) pathBar(c *ui.Context, pal pureui.Palette) {
 	})
 }
 
+func (v *zipView) treeDirLabel(dir string) string {
+	if dir == "" {
+		return filepath.Base(v.path)
+	}
+	if idx, ok := v.index[dir]; ok {
+		return v.entries[idx].Name
+	}
+	return zipBase(dir)
+}
+
 func (v *zipView) treePane(c *ui.Context, pal pureui.Palette) {
 	treeBg := pal.SidebarBg
 	if pal.Vibrant {
 		treeBg = ui.Transparent
 	}
+	searching := strings.TrimSpace(v.query) != ""
+	if searching {
+		v.treeRow = -1
+	} else if v.treeRow < 0 {
+		v.treeNeedSync = true
+	}
+	v.treeOutline.List.Selected = &v.treeRow
+	v.treeOutline.List.Label = func(i int) string {
+		if i < 0 || i >= v.treeOutline.Rows() {
+			return ""
+		}
+		return v.treeDirLabel(v.treeOutline.Item(i))
+	}
 	ui.Column(c).Fill().Background(treeBg).Children(func() {
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Padding(6).Children(func() {
-				ui.Tree(c, func() { v.treeNode(c, "", filepath.Base(v.path)) })
+		out := ui.Outline(c, &v.treeOutline, []string{""}, func(dir string) []string {
+			return v.subdirPaths[dir]
+		}, func(dir string) {
+			rowEl := ui.Row(c).FillWidth().AlignItems(ui.Center).MinWidth(0)
+			rowEl.Children(func() {
+				ui.Text(c, v.treeDirLabel(dir)).SingleLine().Shrink(1).MinWidth(0)
 			})
-		})
-	})
-}
+			rowEl.DragDataFrom(func() transfer.Data { return v.dragDirData(dir) }, zipDragNoPreviewOpts)
+			rowEl.ContextMenu(func(m *ui.Menu) { v.treeMenu(m, dir) })
+			if rowEl.DoubleClicked() {
+				if len(v.subdirPaths[dir]) > 0 {
+					if v.treeOutline.Open.Has(dir) {
+						v.treeOutline.Open.Remove(dir)
+					} else {
+						v.treeOutline.Open.Add(dir)
+					}
+				}
+				v.navigate(dir)
+				v.treeOutline.List.Focus(c)
+			} else if rowEl.Clicked() {
+				v.navigate(dir)
+				v.treeOutline.List.Focus(c)
+			}
+		}).Grow(1).Padding(6).Label(i18n.S("文件夹树", "Folder Tree"))
 
-func (v *zipView) treeNode(c *ui.Context, dir, label string) {
-	subs := v.subdirs(dir)
-	open := v.openPtr(dir)
-	var children func()
-	if len(subs) > 0 {
-		children = func() {
-			for _, i := range subs {
-				e := v.entries[i]
-				v.treeNode(c.Key(e.Path), e.Path, e.Name)
+		if out.Submitted() && v.treeRow >= 0 && v.treeRow < v.treeOutline.Rows() {
+			dir := v.treeOutline.Item(v.treeRow)
+			if len(v.subdirPaths[dir]) > 0 {
+				if v.treeOutline.Open.Has(dir) {
+					v.treeOutline.Open.Remove(dir)
+				} else {
+					v.treeOutline.Open.Add(dir)
+				}
+			}
+			if v.cwd != dir || searching {
+				v.navigate(dir)
+			}
+		} else if out.Changed() && v.treeRow >= 0 && v.treeRow < v.treeOutline.Rows() {
+			dir := v.treeOutline.Item(v.treeRow)
+			if v.cwd != dir || searching {
+				v.navigate(dir)
 			}
 		}
-	} else {
-		open = nil
-	}
-	ti := ui.TreeItem(c, label, open, children).Selected(v.cwd == dir && v.query == "")
-	ti.DragDataFrom(func() transfer.Data { return v.dragDirData(dir) })
-	ti.ContextMenu(func(m *ui.Menu) { v.treeMenu(m, dir) })
-	if ti.DoubleClicked() {
-		if open != nil {
-			*open = !*open
+
+		if v.treeNeedSync && !searching {
+			v.treeNeedSync = false
+			for i := 0; i < v.treeOutline.Rows(); i++ {
+				if v.treeOutline.Item(i) == v.cwd {
+					if v.treeRow != i {
+						v.treeRow = i
+						v.treeOutline.List.ScrollIntoView(i)
+						v.invalidate()
+					}
+					break
+				}
+			}
 		}
-		v.navigate(dir)
-	} else if ti.Clicked() {
-		v.navigate(dir)
-	}
+	})
 }
 
 func (v *zipView) treeMenu(m *ui.Menu, dir string) {
@@ -1271,7 +1737,7 @@ func (v *zipView) tablePane(c *ui.Context, pal pureui.Palette, over bool) {
 					}
 				}
 			})
-			cell.DragDataFrom(func() transfer.Data { return v.dragData(row) })
+			cell.DragDataFrom(func() transfer.Data { return v.dragData(row) }, zipDragNoPreviewOpts)
 			if cell.DoubleClicked() {
 				v.clickTableRow(row, 0)
 				v.openRow(row)
@@ -1296,8 +1762,10 @@ func (v *zipView) tablePane(c *ui.Context, pal pureui.Palette, over bool) {
 				}
 			}
 		}
-		if tbl.Shortcut(0, ui.KeyDelete) && v.editable() && len(v.selectedEntries()) > 0 {
-			v.confirmDel = true
+		if tbl.Shortcut(0, ui.KeyDelete) && v.editable() && v.chosen.Len() > 0 {
+			if n, _ := v.selectedStats(); n > 0 {
+				v.confirmDel = true
+			}
 		}
 		if len(v.rows) == 0 && (searching || !v.hasParentRow()) {
 			ui.Column(c).Absolute().Top(40).Left(0).Right(0).AlignItems(ui.Center).Children(func() {
@@ -1370,12 +1838,8 @@ func (v *zipView) statusBar(c *ui.Context, pal pureui.Palette) {
 		case v.arc != nil:
 			n := len(v.rows)
 			left = i18n.F("%d 个项目", "%d items", n)
-			if sel := v.selectedEntries(); len(sel) > 0 {
-				var total int64
-				for _, e := range sel {
-					total += v.entrySize(e)
-				}
-				left += i18n.F(" · 已选择 %d 个（%s）", " · %d selected (%s)", len(sel), zipSize(total))
+			if cnt, total := v.selectedStats(); cnt > 0 {
+				left += i18n.F(" · 已选择 %d 个（%s）", " · %d selected (%s)", cnt, zipSize(total))
 			}
 		case v.path == "":
 			left = i18n.S("拖放压缩文件以打开，拖放其他文件以压缩", "Drop an archive to open, or other files to compress")
@@ -1492,7 +1956,7 @@ func (v *zipView) modals(c *ui.Context, pal pureui.Palette) {
 	})
 
 	if v.confirmDel {
-		n := len(v.selectedEntries())
+		n, _ := v.selectedStats()
 		if res := ui.AlertDialog(c, &v.confirmDel, i18n.F("从压缩包中删除 %d 个项目？", "Delete %d items from archive?", n),
 			i18n.S("删除后会重写压缩文件，此操作无法撤销。", "Deleting items rewrites the archive and cannot be undone."), i18n.S("取消", "Cancel"), i18n.S("删除", "Delete")); res == 1 {
 			v.deleteSelected()
@@ -1574,36 +2038,89 @@ func (v *zipView) modals(c *ui.Context, pal pureui.Palette) {
 	})
 }
 
+func zipLowerRune(s string, pos int) (rune, int) {
+	b := s[pos]
+	if b < utf8.RuneSelf {
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		return rune(b), pos + 1
+	}
+	r, w := utf8.DecodeRuneInString(s[pos:])
+	return unicode.ToLower(r), pos + w
+}
+
+func zipIsDigit(r rune) bool {
+	if r >= '0' && r <= '9' {
+		return true
+	}
+	return r >= utf8.RuneSelf && unicode.IsDigit(r)
+}
+
+func zipScanDigits(s string, start int) (sigStart, end, sigCount int) {
+	pos := start
+	sigStart = -1
+	for pos < len(s) {
+		b := s[pos]
+		if b < utf8.RuneSelf {
+			if b < '0' || b > '9' {
+				break
+			}
+			if b != '0' {
+				if sigStart < 0 {
+					sigStart = pos
+				}
+				sigCount++
+			} else if sigStart >= 0 {
+				sigCount++
+			}
+			pos++
+			continue
+		}
+		r, w := utf8.DecodeRuneInString(s[pos:])
+		if !unicode.IsDigit(r) {
+			break
+		}
+		if sigStart < 0 {
+			sigStart = pos
+		}
+		sigCount++
+		pos += w
+	}
+	if sigStart < 0 {
+		sigStart = pos
+	}
+	return sigStart, pos, sigCount
+}
+
 // zipNaturalLess compares names case-insensitively with numeric runs by value.
 func zipNaturalLess(a, b string) bool {
-	ra, rb := []rune(strings.ToLower(a)), []rune(strings.ToLower(b))
 	i, j := 0, 0
-	for i < len(ra) && j < len(rb) {
-		ca, cb := ra[i], rb[j]
-		if unicode.IsDigit(ca) && unicode.IsDigit(cb) {
-			si := i
-			for i < len(ra) && unicode.IsDigit(ra[i]) {
-				i++
+	for i < len(a) && j < len(b) {
+		ca, ni := zipLowerRune(a, i)
+		cb, nj := zipLowerRune(b, j)
+		if zipIsDigit(ca) && zipIsDigit(cb) {
+			sa, ea, cntA := zipScanDigits(a, i)
+			sb, eb, cntB := zipScanDigits(b, j)
+			if cntA != cntB {
+				return cntA < cntB
 			}
-			sj := j
-			for j < len(rb) && unicode.IsDigit(rb[j]) {
-				j++
+			pa, pb := sa, sb
+			for pa < ea && pb < eb {
+				ra, na := zipLowerRune(a, pa)
+				rb, nb := zipLowerRune(b, pb)
+				if ra != rb {
+					return ra < rb
+				}
+				pa, pb = na, nb
 			}
-			na := strings.TrimLeft(string(ra[si:i]), "0")
-			nb := strings.TrimLeft(string(rb[sj:j]), "0")
-			if len(na) != len(nb) {
-				return len(na) < len(nb)
-			}
-			if na != nb {
-				return na < nb
-			}
+			i, j = ea, eb
 			continue
 		}
 		if ca != cb {
 			return ca < cb
 		}
-		i++
-		j++
+		i, j = ni, nj
 	}
-	return len(ra)-i < len(rb)-j
+	return i == len(a) && j < len(b)
 }

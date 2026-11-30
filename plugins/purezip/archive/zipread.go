@@ -10,6 +10,8 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"sort"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/klauspost/compress/flate"
@@ -296,6 +298,80 @@ func (z *zipBackend) walk(ctx context.Context, want func(int) bool, fn func(int,
 		}
 	}
 	return nil
+}
+
+func (z *zipBackend) walkParallel(ctx context.Context, workers int, want func(int) bool, fn func(int, io.Reader) error) error {
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > 8 {
+		workers = 8
+	}
+	var wanted []int
+	for i := range z.r.File {
+		if want(i) {
+			wanted = append(wanted, i)
+		}
+	}
+	if len(wanted) <= 1 || workers == 1 {
+		return z.walk(ctx, want, fn)
+	}
+	sort.Slice(wanted, func(i, j int) bool {
+		return z.r.File[wanted[i]].UncompressedSize64 > z.r.File[wanted[j]].UncompressedSize64
+	})
+	if workers > len(wanted) {
+		workers = len(wanted)
+	}
+
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ch := make(chan int)
+	var once sync.Once
+	var firstErr error
+	setErr := func(err error) {
+		once.Do(func() {
+			firstErr = err
+			cancel()
+		})
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range ch {
+				if err := ctxErr(wctx); err != nil {
+					setErr(err)
+					return
+				}
+				rc, err := z.openFile(z.r.File[idx])
+				if err != nil {
+					setErr(err)
+					return
+				}
+				err = fn(idx, rc)
+				_ = rc.Close()
+				if err != nil {
+					setErr(err)
+					return
+				}
+			}
+		}()
+	}
+sendLoop:
+	for _, idx := range wanted {
+		select {
+		case ch <- idx:
+		case <-wctx.Done():
+			break sendLoop
+		}
+	}
+	close(ch)
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctxErr(ctx)
 }
 
 // isZipCryptoHeader is used by tests to build legacy archives.

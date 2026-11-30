@@ -226,6 +226,7 @@ type zipJob struct {
 	hasAll      bool
 
 	keepOpen  bool // stay on the success page instead of auto-closing
+	silent    bool // suppress completion notification banner when closing before shown
 	lastPoke  atomic.Int64
 	win       *mygo.Window
 	shown     bool
@@ -423,12 +424,14 @@ func (j *zipJob) createWindow() {
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:             zipJobVerbLabel(j.verb) + " - " + j.subject,
 		Width:             480,
-		Height:            268,
+		Height:            292,
 		Hidden:            true,
 		DisableResize:     true,
 		DisableMaximize:   true,
 		DisableFullScreen: true,
 		Vibrancy:          mygo.VibrancyMica,
+		TitleBarStyle:     mygo.TitleBarHidden,
+		TitleBarHeight:    36,
 		Content:           ui.View(j.view),
 	})
 	j.plugin.applyZipWindowIdentity(win)
@@ -525,7 +528,7 @@ func (j *zipJob) finish(summary string, err error) {
 		}
 	default:
 		j.closeWindow()
-		if summary != "" && !j.shown {
+		if summary != "" && !j.shown && !j.silent {
 			// Quick jobs finish before the window shows; confirm with a toast-like notification.
 			a.notify("PureZip "+zipJobDoneTitle(j.verb), summary)
 		}
@@ -557,39 +560,55 @@ func (j *zipJob) view(c *ui.Context) {
 	pal := pureui.ApplyTheme(c)
 	prog, paused, elapsed, state, err, summary, prompt := j.snapshot()
 
-	ui.Column(c).Fill().Background(pal.Bg).Padding(18, 20, 16, 20).Gap(12).Children(func() {
-		if prompt != nil {
-			j.promptView(c, pal, prompt)
-			return
-		}
-		switch state {
-		case zipJobFailed:
-			j.resultHeader(c, pal, pureui.IconAlertCircle, pal.Danger, pal.DangerSoft, zipJobFailedTitle(j.verb), j.subject)
-			ui.Column(c).Grow(1).Padding(10, 12).Radius(10).Background(pal.DangerSoft).Children(func() {
-				msg := i18n.S("未知错误", "Unknown error")
-				if err != nil {
-					msg = err.Error()
-				}
-				ui.Text(c, msg).FontSize(12).LineHeight(1.45).TextColor(pal.Text).Selectable()
-			})
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				ui.PrimaryButton(c, i18n.S("关闭", "Close")).OnClick(func() { j.closeWindow() })
-			})
-		case zipJobDone:
-			j.resultHeader(c, pal, pureui.IconCheck, pal.Success, pal.SuccessSoft, zipJobDoneTitle(j.verb), j.subject)
-			ui.Text(c, summary).FontSize(12).LineHeight(1.45).TextColor(pal.TextSecondary).Grow(1)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if j.target != "" {
-					ui.Button(c, i18n.S("打开所在位置", "Open Location")).OnClick(func() {
-						mygo.Shell.ShowItemInFolder(j.target)
-						j.closeWindow()
-					})
-				}
-				ui.PrimaryButton(c, i18n.S("关闭", "Close")).OnClick(func() { j.closeWindow() })
-			})
-		default:
-			j.progressView(c, pal, prog, paused, elapsed)
-		}
+	barIcon := iconExtract
+	switch parseZipJobOp(j.verb) {
+	case zipOpCompress, zipOpAdd:
+		barIcon = iconCompress
+	case zipOpTest:
+		barIcon = iconShieldCheck
+	}
+	shell := ui.Column(c).Fill()
+	if pal.Vibrant {
+		shell.Background(ui.Transparent)
+	} else {
+		shell.Background(pal.Bg)
+	}
+	shell.Children(func() {
+		pureui.WindowTitleBar(c, pal, barIcon, ui.Hex("#FBBF24"), ui.Hex("#EA580C"), zipJobVerbLabel(j.verb)+" — "+j.subject, "", 36, nil)
+		ui.Column(c).Grow(1).FillWidth().Padding(8, 20, 16, 20).Gap(12).Children(func() {
+			if prompt != nil {
+				j.promptView(c, pal, prompt)
+				return
+			}
+			switch state {
+			case zipJobFailed:
+				j.resultHeader(c, pal, pureui.IconAlertCircle, pal.Danger, pal.DangerSoft, zipJobFailedTitle(j.verb), j.subject)
+				ui.Column(c).Grow(1).Padding(10, 12).Radius(10).Background(pal.DangerSoft).Children(func() {
+					msg := i18n.S("未知错误", "Unknown error")
+					if err != nil {
+						msg = err.Error()
+					}
+					ui.Text(c, msg).FontSize(12).LineHeight(1.45).TextColor(pal.Text).Selectable()
+				})
+				ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+					ui.PrimaryButton(c, i18n.S("关闭", "Close")).OnClick(func() { j.closeWindow() })
+				})
+			case zipJobDone:
+				j.resultHeader(c, pal, pureui.IconCheck, pal.Success, pal.SuccessSoft, zipJobDoneTitle(j.verb), j.subject)
+				ui.Text(c, summary).FontSize(12).LineHeight(1.45).TextColor(pal.TextSecondary).Grow(1)
+				ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+					if j.target != "" {
+						ui.Button(c, i18n.S("打开所在位置", "Open Location")).OnClick(func() {
+							mygo.Shell.ShowItemInFolder(j.target)
+							j.closeWindow()
+						})
+					}
+					ui.PrimaryButton(c, i18n.S("关闭", "Close")).OnClick(func() { j.closeWindow() })
+				})
+			default:
+				j.progressView(c, pal, prog, paused, elapsed)
+			}
+		})
 	})
 	if c.Shortcut(0, ui.KeyEscape) && prompt == nil {
 		if state == zipJobRunning {

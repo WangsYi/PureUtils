@@ -7,6 +7,8 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"sort"
+	"sync"
 
 	"github.com/bodgit/sevenzip"
 	"github.com/nwaples/rardecode/v2"
@@ -78,7 +80,7 @@ func (b *sevenBackend) list() ([]Entry, Info, error) {
 	info := Info{HeaderEncrypted: b.headerEnc, MultiVolume: len(b.rc.Volumes()) > 1}
 	streams := map[int]int{}
 	out := make([]Entry, 0, len(b.rc.File))
-	firstData := -1
+	nonEmpty := make([]int, 0, len(b.rc.File))
 	for i, f := range b.rc.File {
 		fi := f.FileInfo()
 		isDir := fi.IsDir()
@@ -89,9 +91,7 @@ func (b *sevenBackend) list() ([]Entry, Info, error) {
 		}
 		if !isDir && f.UncompressedSize > 0 {
 			streams[f.Stream]++
-			if firstData < 0 {
-				firstData = i
-			}
+			nonEmpty = append(nonEmpty, i)
 		}
 		out = append(out, e)
 	}
@@ -100,7 +100,20 @@ func (b *sevenBackend) list() ([]Entry, Info, error) {
 			info.Solid = true
 		}
 	}
-	// Probe encryption by reading one byte of the first non-empty file.
+	// Pick the smallest non-empty entry (preferring a non-solid stream) so probing encryption is instant.
+	firstData := -1
+	bestSolid := true
+	var bestSize uint64
+	for _, i := range nonEmpty {
+		f := b.rc.File[i]
+		solid := streams[f.Stream] > 1
+		if firstData < 0 || (!solid && bestSolid) || (solid == bestSolid && f.UncompressedSize < bestSize) {
+			firstData = i
+			bestSolid = solid
+			bestSize = f.UncompressedSize
+		}
+	}
+	// Probe encryption by reading one byte of the selected probe file.
 	if firstData >= 0 {
 		enc := false
 		if b.password == "" {
@@ -211,6 +224,108 @@ func (b *sevenBackend) walk(ctx context.Context, want func(int) bool, fn func(in
 		}
 	}
 	return nil
+}
+
+// walkParallel extracts independent 7z streams concurrently while keeping each
+// solid stream strictly sequential so LZMA2 solid blocks decode in a single pass.
+func (b *sevenBackend) walkParallel(ctx context.Context, workers int, want func(int) bool, fn func(int, io.Reader) error) error {
+	if b.rc == nil {
+		return ErrPasswordRequired
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > 6 {
+		workers = 6
+	}
+	type streamGroup struct {
+		indices []int
+		bytes   uint64
+	}
+	byStream := map[int]*streamGroup{}
+	var order []int
+	for i, f := range b.rc.File {
+		if !want(i) {
+			continue
+		}
+		g, ok := byStream[f.Stream]
+		if !ok {
+			g = &streamGroup{}
+			byStream[f.Stream] = g
+			order = append(order, f.Stream)
+		}
+		g.indices = append(g.indices, i)
+		g.bytes += f.UncompressedSize
+	}
+	if len(order) <= 1 || workers == 1 {
+		return b.walk(ctx, want, fn)
+	}
+	groups := make([]streamGroup, 0, len(order))
+	for _, s := range order {
+		groups = append(groups, *byStream[s])
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		return groups[i].bytes > groups[j].bytes
+	})
+	if workers > len(groups) {
+		workers = len(groups)
+	}
+
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ch := make(chan streamGroup)
+	var once sync.Once
+	var firstErr error
+	setErr := func(err error) {
+		once.Do(func() {
+			firstErr = err
+			cancel()
+		})
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for grp := range ch {
+				for _, idx := range grp.indices {
+					if err := ctxErr(wctx); err != nil {
+						setErr(err)
+						return
+					}
+					r, err := b.openEntry(idx)
+					if err != nil {
+						setErr(err)
+						return
+					}
+					err = fn(idx, r)
+					cerr := r.Close()
+					if err != nil {
+						setErr(err)
+						return
+					}
+					if cerr != nil {
+						setErr(map7zErr(cerr, b.password))
+						return
+					}
+				}
+			}
+		}()
+	}
+sendLoop:
+	for _, grp := range groups {
+		select {
+		case ch <- grp:
+		case <-wctx.Done():
+			break sendLoop
+		}
+	}
+	close(ch)
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctxErr(ctx)
 }
 
 // ---------------------------------------------------------------------------

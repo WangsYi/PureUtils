@@ -39,16 +39,23 @@ const (
 	zipExtractCustom                       // Dest as given
 )
 
+type zipExtractGroup struct {
+	Paths   []string
+	BaseDir string
+}
+
 type zipExtractRequest struct {
 	Archive    string
 	Mode       zipExtractMode
 	Dest       string
 	Paths      []string
 	BaseDir    string
+	Groups     []zipExtractGroup
 	Password   string
 	Overwrite  archive.OverwriteMode
 	OpenFolder bool
 	DeleteArc  bool
+	OnDone     func(error)
 }
 
 type zipCompressRequest struct {
@@ -341,6 +348,7 @@ func (p *Plugin) openArchiveForJob(j *zipJob, path, pw string) (*archive.Archive
 // startExtract extracts an archive in the background with a progress window.
 func (p *Plugin) startExtract(req zipExtractRequest) {
 	j := newZipJob(p, "extract", filepath.Base(req.Archive))
+	j.onDone = req.OnDone
 	p.startZipJob(j, func(j *zipJob) (string, error) {
 		arc, pw, err := p.openArchiveForJob(j, req.Archive, req.Password)
 		if err != nil {
@@ -373,27 +381,50 @@ func (p *Plugin) startExtract(req zipExtractRequest) {
 		if dest == "" {
 			dest = dir
 		}
-		opts := archive.ExtractOptions{
-			Dest:         dest,
-			Paths:        req.Paths,
-			BaseDir:      req.BaseDir,
-			Overwrite:    req.Overwrite,
-			OnConflict:   j.askConflict,
-			Progress:     j.report,
-			PreserveTime: true,
+		groups := req.Groups
+		if len(groups) == 0 {
+			groups = []zipExtractGroup{{Paths: req.Paths, BaseDir: req.BaseDir}}
 		}
-		var res archive.ExtractResult
+		var totalRes archive.ExtractResult
+		seenCreated := map[string]bool{}
 		_, err = j.withPassword(filepath.Base(req.Archive), arc.Password(), func(pw string) error {
 			if pw != "" {
 				arc.SetPassword(pw)
 			}
-			var err error
-			res, err = arc.Extract(j.ctx, opts)
-			return err
+			totalRes = archive.ExtractResult{}
+			seenCreated = map[string]bool{}
+			for _, grp := range groups {
+				opts := archive.ExtractOptions{
+					Dest:         dest,
+					Paths:        grp.Paths,
+					BaseDir:      grp.BaseDir,
+					Overwrite:    req.Overwrite,
+					OnConflict:   j.askConflict,
+					Progress:     j.report,
+					PreserveTime: true,
+				}
+				r, err := arc.Extract(j.ctx, opts)
+				if err != nil {
+					return err
+				}
+				totalRes.Files += r.Files
+				totalRes.Dirs += r.Dirs
+				totalRes.Skipped += r.Skipped
+				totalRes.Bytes += r.Bytes
+				for _, c := range r.Created {
+					if !seenCreated[c] {
+						seenCreated[c] = true
+						totalRes.Created = append(totalRes.Created, c)
+					}
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			return "", err
 		}
+		sort.Strings(totalRes.Created)
+		res := totalRes
 		j.target = dest
 		if !createsFolder && len(res.Created) == 1 {
 			j.target = res.Created[0]

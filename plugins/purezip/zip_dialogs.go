@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -17,15 +18,80 @@ import (
 // ---------------------------------------------------------------------------
 // Shell icons
 
+type zipIconTask struct {
+	key string
+	dir bool
+}
+
 type zipIconCache struct {
-	mu      sync.Mutex
-	icons   map[string]*ui.Bitmap
-	pending map[string]bool
-	app     *ui.Bitmap
+	mu       sync.Mutex
+	icons    map[string]*ui.Bitmap
+	pending  map[string]bool
+	queue    chan zipIconTask
+	workers  sync.Once
+	dirtyMu  sync.Mutex
+	dirtyTmr *time.Timer
+	app      *ui.Bitmap
+}
+
+func (a *Plugin) scheduleIconInvalidate() {
+	ic := &a.icons
+	ic.dirtyMu.Lock()
+	defer ic.dirtyMu.Unlock()
+	if ic.dirtyTmr != nil {
+		return
+	}
+	ic.dirtyTmr = time.AfterFunc(45*time.Millisecond, func() {
+		ic.dirtyMu.Lock()
+		ic.dirtyTmr = nil
+		ic.dirtyMu.Unlock()
+		mygo.RunOnMain(func() {
+			for _, v := range a.views {
+				v.invalidate()
+			}
+		})
+	})
+}
+
+func (a *Plugin) startIconWorkers() {
+	ic := &a.icons
+	ic.mu.Lock()
+	if ic.queue == nil {
+		ic.queue = make(chan zipIconTask, 256)
+	}
+	q := ic.queue
+	ic.mu.Unlock()
+	for w := 0; w < 2; w++ {
+		go func() {
+			base := filepath.Join(os.TempDir(), "pureutils-zip", "icons")
+			_ = os.MkdirAll(base, 0o755)
+			for task := range q {
+				var bm *ui.Bitmap
+				target := base
+				if !task.dir {
+					target = filepath.Join(base, "icon")
+					if task.key != "<none>" {
+						target += "." + task.key
+					}
+					if _, err := os.Stat(target); err != nil {
+						_ = os.WriteFile(target, nil, 0o644)
+					}
+				}
+				if data, err := mygo.Shell.FileIcon(target, 32); err == nil {
+					bm, _ = ui.DecodeBitmap(data)
+				}
+				ic.mu.Lock()
+				ic.icons[task.key] = bm
+				delete(ic.pending, task.key)
+				ic.mu.Unlock()
+				a.scheduleIconInvalidate()
+			}
+		}()
+	}
 }
 
 // zipShellIcon returns Explorer's icon for a file type (loaded asynchronously
-// and cached per extension); nil until loaded or when unavailable.
+// via a bounded worker pool and cached per extension); nil until loaded or when unavailable.
 func (a *Plugin) zipShellIcon(name string, dir bool) *ui.Bitmap {
 	if a.headless() {
 		return nil
@@ -39,45 +105,33 @@ func (a *Plugin) zipShellIcon(name string, dir bool) *ui.Bitmap {
 	}
 	ic := &a.icons
 	ic.mu.Lock()
-	defer ic.mu.Unlock()
 	if bm, ok := ic.icons[key]; ok {
+		ic.mu.Unlock()
 		return bm
 	}
 	if ic.pending[key] {
+		ic.mu.Unlock()
 		return nil
 	}
 	if ic.pending == nil {
 		ic.pending = map[string]bool{}
 		ic.icons = map[string]*ui.Bitmap{}
 	}
+	if ic.queue == nil {
+		ic.queue = make(chan zipIconTask, 256)
+	}
 	ic.pending[key] = true
-	go func() {
-		var bm *ui.Bitmap
-		base := filepath.Join(os.TempDir(), "pureutils-zip", "icons")
-		_ = os.MkdirAll(base, 0o755)
-		target := base
-		if !dir {
-			target = filepath.Join(base, "icon")
-			if key != "<none>" {
-				target += "." + key
-			}
-			if _, err := os.Stat(target); err != nil {
-				_ = os.WriteFile(target, nil, 0o644)
-			}
-		}
-		if data, err := mygo.Shell.FileIcon(target, 32); err == nil {
-			bm, _ = ui.DecodeBitmap(data)
-		}
+	q := ic.queue
+	ic.mu.Unlock()
+
+	ic.workers.Do(a.startIconWorkers)
+	select {
+	case q <- zipIconTask{key: key, dir: dir}:
+	default:
 		ic.mu.Lock()
-		ic.icons[key] = bm
 		delete(ic.pending, key)
 		ic.mu.Unlock()
-		mygo.RunOnMain(func() {
-			for _, v := range a.views {
-				v.invalidate()
-			}
-		})
-	}()
+	}
 	return nil
 }
 
