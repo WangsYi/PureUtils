@@ -109,6 +109,11 @@ func (p *Plugin) Init(host purekit.Host) error {
 				l.Debugf(format, args...)
 			}
 		},
+		LogInfof: func(format string, args ...any) {
+			if l := host.Log(); l != nil {
+				l.Infof(format, args...)
+			}
+		},
 		Headless: host.Headless(),
 	})
 	p.viewer = v
@@ -130,6 +135,9 @@ func (p *Plugin) Start() error {
 	p.mu.RUnlock()
 	if v != nil && space && host != nil && !host.Headless() {
 		v.SetSpacePreview(true)
+	}
+	if host != nil && !host.Headless() && os.Getenv("PUREUTILS_INSTANCE_ID") == "" {
+		go SyncDropTargetAssoc()
 	}
 	return nil
 }

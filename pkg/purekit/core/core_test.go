@@ -138,4 +138,11 @@ func TestStripWaitPIDAndParseArgs(t *testing.T) {
 	if !req.HasCommand || req.Command != CmdShowSettings || len(req.Paths) != 0 {
 		t.Fatalf("ParseArgs with --wait-pid = %+v", req)
 	}
+
+	for _, flag := range []string{"--com-server", "-Embedding", "/Embedding"} {
+		comReq := ParseArgs([]string{flag})
+		if !comReq.COMServer || !comReq.Background || comReq.HasCommand || len(comReq.Paths) != 0 {
+			t.Fatalf("ParseArgs(%q) = %+v, want COMServer=true Background=true", flag, comReq)
+		}
+	}
 }

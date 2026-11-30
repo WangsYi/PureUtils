@@ -285,12 +285,16 @@ Root: HKCU; Subkey: "Software\Classes\PureUtils.Image"; ValueType: string; Value
 Root: HKCU; Subkey: "Software\Classes\PureUtils.Image"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "PureImage"; Flags: uninsdeletekey; Components: viewer\assoc
 Root: HKCU; Subkey: "Software\Classes\PureUtils.Image\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\resources\image.ico,0"; Flags: uninsdeletekey; Components: viewer\assoc
 Root: HKCU; Subkey: "Software\Classes\PureUtils.Image\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\PureUtils.exe"" --view ""%1"""; Flags: uninsdeletekey; Components: viewer\assoc
+Root: HKCU; Subkey: "Software\Classes\PureUtils.Image\shell\open\DropTarget"; ValueType: string; ValueName: "CLSID"; ValueData: "{{8E4C7A10-5B3E-4F2A-9D1C-6A2E8F4B1C01}"; Flags: uninsdeletekey; Components: viewer\assoc
 Root: HKCU; Subkey: "Software\Classes\PureUtils.Image\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "PureImage"; Flags: uninsdeletekey; Components: viewer\assoc
 Root: HKCU; Subkey: "Software\Classes\PureUtils.Image\Application"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\resources\image.ico,0"; Flags: uninsdeletekey; Components: viewer\assoc
 
 Root: HKCU; Subkey: "Software\Classes\Applications\PureUtils.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "PureUtils"; Flags: uninsdeletekey; Components: viewer\assoc
 Root: HKCU; Subkey: "Software\Classes\Applications\PureUtils.exe\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\resources\image.ico,0"; Flags: uninsdeletekey; Components: viewer\assoc
 Root: HKCU; Subkey: "Software\Classes\Applications\PureUtils.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\PureUtils.exe"" --view ""%1"""; Flags: uninsdeletekey; Components: viewer\assoc
+Root: HKCU; Subkey: "Software\Classes\Applications\PureUtils.exe\shell\open\DropTarget"; ValueType: string; ValueName: "CLSID"; ValueData: "{{8E4C7A10-5B3E-4F2A-9D1C-6A2E8F4B1C01}"; Flags: uninsdeletekey; Components: viewer\assoc
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{8E4C7A10-5B3E-4F2A-9D1C-6A2E8F4B1C01}"; ValueType: string; ValueName: ""; ValueData: "PureImage Shell DropTarget"; Flags: uninsdeletekey; Components: viewer\assoc
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{8E4C7A10-5B3E-4F2A-9D1C-6A2E8F4B1C01}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\PureUtils.exe"" --background --com-server"; Flags: uninsdeletekey; Components: viewer\assoc
 Root: HKCU; Subkey: "Software\Classes\Applications\PureUtils.exe\SupportedTypes"; ValueType: none; ValueName: ".jpg"; Flags: uninsdeletekey; Components: viewer\assoc
 Root: HKCU; Subkey: "Software\Classes\Applications\PureUtils.exe\SupportedTypes"; ValueType: none; ValueName: ".jpeg"; Flags: uninsdeletekey; Components: viewer\assoc
 Root: HKCU; Subkey: "Software\Classes\Applications\PureUtils.exe\SupportedTypes"; ValueType: none; ValueName: ".jpe"; Flags: uninsdeletekey; Components: viewer\assoc
@@ -676,6 +680,8 @@ var
 begin
   RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\PureUtils.Image');
   RegDeleteKeyIncludingSubkeys(HKCU, 'Software\PureUtils\PureImage');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\CLSID\{8E4C7A10-5B3E-4F2A-9D1C-6A2E8F4B1C01}');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Applications\PureUtils.exe\shell\open\DropTarget');
   RegDeleteValue(HKCU, 'Software\RegisteredApplications', 'PureImage');
   Exts := TStringList.Create;
   try

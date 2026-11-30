@@ -165,6 +165,7 @@ type LaunchRequest struct {
 	ViewPath   string
 	Paths      []string
 	Background bool
+	COMServer  bool
 	HasCommand bool
 }
 
@@ -206,6 +207,11 @@ func ParseArgs(args []string) LaunchRequest {
 			continue
 		}
 		if strings.EqualFold(arg, "--background") {
+			req.Background = true
+			continue
+		}
+		if strings.EqualFold(arg, "--com-server") || strings.EqualFold(arg, "-Embedding") || strings.EqualFold(arg, "/Embedding") {
+			req.COMServer = true
 			req.Background = true
 			continue
 		}

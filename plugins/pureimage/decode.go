@@ -19,12 +19,22 @@ import (
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
+
+	pureui "pureutils/pkg/purekit/ui"
 )
 
 const (
-	previewDim   = 2048
-	animationDim = 1000
+	previewDim        = 2048
+	reducedPreviewDim = 1280
+	animationDim      = 1000
 )
+
+func viewerPreviewDim() int {
+	if pureui.UseReducedEffects() {
+		return reducedPreviewDim
+	}
+	return previewDim
+}
 
 type animationError struct{ s string }
 

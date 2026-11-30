@@ -3,6 +3,7 @@ package pureimage
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/color"
 	"image/gif"
@@ -10,7 +11,9 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo"
@@ -847,5 +850,51 @@ func TestPrepareBitmapRGBAAndHideWindowState(t *testing.T) {
 	v.hideWindow()
 	if v.IsOpen() || v.winVisible || v.path != "" || v.displayName != "" || v.loading || closedCount != 1 {
 		t.Fatalf("hideWindow did not reset viewer cleanly: open=%v path=%q loading=%v closed=%d", v.IsOpen(), v.path, v.loading, closedCount)
+	}
+}
+
+func TestViewerPreviewDimAndPendingDirScanStat(t *testing.T) {
+	t.Run("viewerPreviewDim respects software renderer", func(t *testing.T) {
+		t.Setenv("MYGO_GPU", "0")
+		if got := viewerPreviewDim(); got != reducedPreviewDim {
+			t.Fatalf("viewerPreviewDim with MYGO_GPU=0 = %d, want %d", got, reducedPreviewDim)
+		}
+		t.Setenv("MYGO_GPU", "1")
+		if got := viewerPreviewDim(); got != previewDim {
+			t.Fatalf("viewerPreviewDim with MYGO_GPU=1 = %d, want %d", got, previewDim)
+		}
+	})
+
+	var infoLogged string
+	v := New(config.DefaultPureImageConfig(), Callbacks{
+		Headless: true,
+		LogInfof: func(format string, args ...any) {
+			infoLogged = fmt.Sprintf(format, args...)
+		},
+	})
+	defer v.Shutdown()
+
+	img := image.NewRGBA(image.Rect(0, 0, 16, 12))
+	bmp := ui.NewBitmap(img)
+	seq := v.seq.Add(1)
+	v.loading = true
+	v.openStartedAt = time.Now().Add(-5 * time.Millisecond)
+	v.pendingDirScan = &pendingDirScan{scanID: 1, dir: t.TempDir(), targetAbs: "C:\\fake\\pic.png"}
+
+	now := time.Now()
+	// Stale seq must not overwrite stat metadata or clear openStartedAt.
+	v.applyPreviewWithStat("C:\\fake\\stale.png", seq-1, 999, now, nil, nil, 0, 0, ExifData{}, false, nil)
+	if v.sizeBytes != 0 {
+		t.Fatalf("stale applyPreviewWithStat polluted sizeBytes=%d", v.sizeBytes)
+	}
+
+	v.applyPreviewWithStat("C:\\fake\\pic.png", seq, 4096, now, bmp, img, 16, 12, ExifData{}, false, nil)
+	if v.sizeBytes != 4096 || v.loading || v.previewW != 16 || !strings.Contains(infoLogged, "pureimage open pic.png (16x12 -> 16x12)") {
+		t.Fatalf("applyPreviewWithStat mismatch: size=%d loading=%v previewW=%d log=%q", v.sizeBytes, v.loading, v.previewW, infoLogged)
+	}
+
+	v.hideWindow()
+	if v.pendingDirScan != nil {
+		t.Fatal("expected hideWindow to clear pendingDirScan")
 	}
 }

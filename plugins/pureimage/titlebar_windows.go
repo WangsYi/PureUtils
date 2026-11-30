@@ -26,6 +26,13 @@ var (
 	dwmapi   = syscall.NewLazyDLL("dwmapi.dll")
 )
 
+func focusViewerWindow(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	_ = platform.FocusWindow(platform.HWND(hwnd))
+}
+
 func applyDarkTitleBar(hwnd uintptr) {
 	if hwnd == 0 {
 		return

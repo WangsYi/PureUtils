@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 )
 
 const (
@@ -18,6 +19,7 @@ const (
 	AppDisplayName   = "PureImage"
 	CapabilitiesPath = `Software\PureUtils\PureImage\Capabilities`
 	DefaultAppsURI   = "ms-settings:defaultapps?registeredAppUser=PureImage"
+	DropTargetCLSID  = platform.PureImageDropTargetCLSID
 
 	shcneAssocChanged = 0x08000000
 )
@@ -94,6 +96,9 @@ func RegisterFileAssoc() error {
 		k.Close()
 	}
 	if err := registerApplicationEntry(exe, iconVal); err != nil {
+		return err
+	}
+	if err := registerDropTarget(exe); err != nil {
 		return err
 	}
 	if err := registerCapabilities(exe, iconVal); err != nil {
@@ -192,15 +197,98 @@ func UnregisterFileAssoc() error {
 	}
 	deleteRegistryTree(root, `Software\Classes\`+ProgID)
 	deleteRegistryTree(root, `Software\PureUtils\PureImage`)
+	deleteRegistryTree(root, `Software\Classes\CLSID\`+DropTargetCLSID)
+	deleteRegistryTree(root, `Software\Classes\Applications\PureUtils.exe\shell\open\DropTarget`)
 	removeImageSupportedTypes(root, `Software\Classes\Applications\PureUtils.exe`)
 	if exe, err := os.Executable(); err == nil {
 		if base := filepath.Base(exe); base != "" && !strings.EqualFold(base, "PureUtils.exe") {
+			deleteRegistryTree(root, `Software\Classes\Applications\`+base+`\shell\open\DropTarget`)
 			removeImageSupportedTypes(root, `Software\Classes\Applications\`+base)
 		}
 	}
 	cleanupLegacyImageAssoc()
 	notifyAssocChanged()
 	return nil
+}
+
+func dropTargetServerCommand(exe string) string {
+	return `"` + exe + `" --background --com-server`
+}
+
+func registerDropTarget(exe string) error {
+	root := registry.CURRENT_USER
+	for _, sub := range []string{
+		`Software\Classes\` + ProgID + `\shell\open\DropTarget`,
+		`Software\Classes\Applications\` + filepath.Base(exe) + `\shell\open\DropTarget`,
+	} {
+		k, _, err := registry.CreateKey(root, sub, registry.ALL_ACCESS)
+		if err != nil {
+			return err
+		}
+		setErr := k.SetStringValue("CLSID", DropTargetCLSID)
+		k.Close()
+		if setErr != nil {
+			return setErr
+		}
+	}
+
+	clsidPath := `Software\Classes\CLSID\` + DropTargetCLSID
+	ck, _, err := registry.CreateKey(root, clsidPath, registry.ALL_ACCESS)
+	if err != nil {
+		return err
+	}
+	if err := ck.SetStringValue("", "PureImage Shell DropTarget"); err != nil {
+		ck.Close()
+		return err
+	}
+	ck.Close()
+
+	lk, _, err := registry.CreateKey(root, clsidPath+`\LocalServer32`, registry.ALL_ACCESS)
+	if err != nil {
+		return err
+	}
+	defer lk.Close()
+	return lk.SetStringValue("", dropTargetServerCommand(exe))
+}
+
+func registryStringEquals(subkey, valueName, want string, fold bool) bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, subkey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	got, _, err := k.GetStringValue(valueName)
+	if err != nil {
+		return false
+	}
+	if fold {
+		return strings.EqualFold(strings.TrimSpace(got), strings.TrimSpace(want))
+	}
+	return strings.TrimSpace(got) == strings.TrimSpace(want)
+}
+
+// SyncDropTargetAssoc silently backfills or updates HKCU DropTarget + LocalServer32
+// entries when PureImage file associations are already registered.
+func SyncDropTargetAssoc() {
+	if !FileAssocRegistered() {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if abs, err := filepath.Abs(exe); err == nil {
+		exe = abs
+	}
+	wantCmd := dropTargetServerCommand(exe)
+	if registryStringEquals(`Software\Classes\`+ProgID+`\shell\open\DropTarget`, "CLSID", DropTargetCLSID, true) &&
+		registryStringEquals(`Software\Classes\Applications\`+filepath.Base(exe)+`\shell\open\DropTarget`, "CLSID", DropTargetCLSID, true) &&
+		registryStringEquals(`Software\Classes\CLSID\`+DropTargetCLSID+`\LocalServer32`, "", wantCmd, true) {
+		return
+	}
+	if err := registerDropTarget(exe); err == nil {
+		notifyAssocChanged()
+	}
 }
 
 func removeImageSupportedTypes(root registry.Key, appKey string) {

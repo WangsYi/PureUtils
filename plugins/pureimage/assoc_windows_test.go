@@ -61,6 +61,10 @@ func TestInstallerScriptCoversAllImageExtensions(t *testing.T) {
 	for _, needle := range []string{
 		"ChangesAssociations=yes",
 		`Software\Classes\Applications\PureUtils.exe`,
+		`Software\Classes\PureUtils.Image\shell\open\DropTarget"; ValueType: string; ValueName: "CLSID"; ValueData: "{{8E4C7A10-5B3E-4F2A-9D1C-6A2E8F4B1C01}"`,
+		`Software\Classes\Applications\PureUtils.exe\shell\open\DropTarget"; ValueType: string; ValueName: "CLSID"; ValueData: "{{8E4C7A10-5B3E-4F2A-9D1C-6A2E8F4B1C01}"`,
+		`Software\Classes\CLSID\{{8E4C7A10-5B3E-4F2A-9D1C-6A2E8F4B1C01}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\PureUtils.exe"" --background --com-server"`,
+		`RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\CLSID\{8E4C7A10-5B3E-4F2A-9D1C-6A2E8F4B1C01}');`,
 	} {
 		if !strings.Contains(src, needle) {
 			t.Errorf("pureutils.iss missing %q", needle)

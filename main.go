@@ -46,6 +46,7 @@ func main() {
 	if waitPID != 0 {
 		platform.WaitProcessExit(waitPID, 8*time.Second)
 	}
+	req := core.ParseArgs(args)
 
 	// Forward arguments to an existing resident instance before loading config,
 	// logs, or initializing UI state so Explorer file launches feel instant.
@@ -58,6 +59,12 @@ func main() {
 	mygo.App.SetLanguages("en", "zh-Hans")
 
 	if !mygo.App.RequestSingleInstanceLock() {
+		if req.COMServer {
+			if paths, ok := platform.ServeShellDropTargetOnce(platform.PureImageDropTargetCLSID, 5*time.Second); ok && len(paths) > 0 {
+				os.Args = append([]string{os.Args[0], "--view"}, paths...)
+				_ = mygo.App.RequestSingleInstanceLock()
+			}
+		}
 		return
 	}
 

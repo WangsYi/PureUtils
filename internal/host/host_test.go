@@ -973,3 +973,40 @@ func TestRouteLaunchSkipsUnrelatedPluginMatchers(t *testing.T) {
 		t.Fatalf("expected archive routed to purezip without touching pureshot, zipExecuted=%q shotMatch=%d", zipSpy.executedPath, shotSpy.matchCount)
 	}
 }
+
+func TestHandleArgsCOMServerNoopAndHandleShellDropPaths(t *testing.T) {
+	paths := testHostPaths(t)
+	shotSpy := &routeSpyPlugin{id: "pureshot"}
+	imgSpy := &routeSpyPlugin{id: "pureimage", cmd: core.CmdOpenViewer}
+	zipSpy := &routeSpyPlugin{id: "purezip", featureID: "purezip.open", cmd: core.CmdOpenZip}
+	vidSpy := &routeSpyPlugin{id: "purevideo", featureID: "purevideo.open", cmd: core.CmdOpenVideo}
+
+	app, err := NewApp(Options{
+		Paths:    paths,
+		Config:   config.Load(paths.Settings),
+		Headless: true,
+		Plugins:  []purekit.Plugin{shotSpy, imgSpy, zipSpy, vidSpy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown()
+
+	app.HandleArgs([]string{"--background", "--com-server"})
+	app.HandleArgs([]string{"-Embedding"})
+	if imgSpy.executedPath != "" || zipSpy.executedPath != "" || vidSpy.executedPath != "" {
+		t.Fatalf("expected bare COM server flags to be a no-op, got img=%q zip=%q vid=%q", imgSpy.executedPath, zipSpy.executedPath, vidSpy.executedPath)
+	}
+
+	imgPath := filepath.Join(t.TempDir(), "photo.png")
+	app.HandleShellDropPaths([]string{"  ", imgPath})
+	if imgSpy.executedPath != imgPath || shotSpy.matchCount != 0 {
+		t.Fatalf("expected shell drop routed to pureimage without pureshot matching: img=%q shotMatch=%d", imgSpy.executedPath, shotSpy.matchCount)
+	}
+
+	zipPath := filepath.Join(t.TempDir(), "bundle.zip")
+	app.HandleShellDropPaths([]string{zipPath})
+	if zipSpy.executedPath != zipPath {
+		t.Fatalf("expected shell drop zip routed to purezip, got %q", zipSpy.executedPath)
+	}
+}

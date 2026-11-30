@@ -85,6 +85,10 @@ type App struct {
 	trimMu    sync.Mutex
 	trimTimer *time.Timer
 
+	dropTarget   *platform.ShellDropTargetServer
+	comIdleMu    sync.Mutex
+	comIdleTimer *time.Timer
+
 	quitHook     func()
 	started      atomic.Bool
 	shuttingDown atomic.Bool
@@ -732,13 +736,16 @@ func (a *App) Start(args []string) {
 		}
 	}
 	a.started.Store(true)
+	if !a.headless && !isIsolatedTestInstance() && a.ModuleEnabled(core.ModuleViewer) {
+		a.startShellDropTarget()
+	}
 
 	req := core.ParseArgs(args)
 	if !a.headless {
 		if !isIsolatedTestInstance() {
 			a.registerHotkeys()
 		}
-		if a.ShouldStayInTray() || req.Background {
+		if a.ShouldStayInTray() || (req.Background && !req.COMServer) {
 			a.createTray()
 		}
 		if !isIsolatedTestInstance() {
@@ -771,11 +778,96 @@ func (a *App) Start(args []string) {
 	if (req.Background || a.ShouldStayInTray()) && !a.HasOpenWindows() {
 		a.scheduleIdleMemoryTrim()
 	}
+	if req.COMServer && !a.ShouldStayInTray() && !a.HasOpenWindows() {
+		a.scheduleCOMIdleExit()
+	}
+}
+
+func (a *App) startShellDropTarget() {
+	if a.dropTarget != nil {
+		return
+	}
+	srv, err := platform.StartShellDropTarget(platform.PureImageDropTargetCLSID, func(paths []string) {
+		if len(paths) == 0 || a.shuttingDown.Load() {
+			return
+		}
+		copied := append([]string(nil), paths...)
+		mygo.RunOnMain(func() {
+			a.HandleShellDropPaths(copied)
+		})
+	})
+	if err != nil {
+		if a.log != nil {
+			a.log.Warnf("启动 Shell DropTarget COM 服务失败: %v", err)
+		}
+		return
+	}
+	a.dropTarget = srv
+	if a.log != nil {
+		a.log.Infof("Shell DropTarget COM 服务已就绪: %s", platform.PureImageDropTargetCLSID)
+	}
+}
+
+func (a *App) stopCOMIdleTimer() {
+	a.comIdleMu.Lock()
+	if a.comIdleTimer != nil {
+		a.comIdleTimer.Stop()
+		a.comIdleTimer = nil
+	}
+	a.comIdleMu.Unlock()
+}
+
+func (a *App) scheduleCOMIdleExit() {
+	if a.headless || a.shuttingDown.Load() {
+		return
+	}
+	a.comIdleMu.Lock()
+	if a.comIdleTimer != nil {
+		a.comIdleTimer.Stop()
+	}
+	a.comIdleTimer = time.AfterFunc(15*time.Second, func() {
+		if a.shuttingDown.Load() {
+			return
+		}
+		mygo.RunOnMain(func() {
+			if !a.shuttingDown.Load() && !a.ShouldStayInTray() && !a.HasOpenWindows() {
+				a.Quit()
+			}
+		})
+	})
+	a.comIdleMu.Unlock()
+}
+
+// HandleShellDropPaths opens files delivered directly via Windows Shell COM DropTarget.
+func (a *App) HandleShellDropPaths(paths []string) {
+	cleaned := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if s := strings.TrimSpace(p); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	if len(cleaned) == 0 || a.shuttingDown.Load() {
+		return
+	}
+	a.stopCOMIdleTimer()
+	if a.log != nil {
+		a.log.Infof("收到 Shell DropTarget 打开请求: files=%d", len(cleaned))
+	}
+	_ = a.routeLaunch(core.LaunchRequest{
+		Command:    core.CmdOpenViewer,
+		HasCommand: true,
+		Paths:      cleaned,
+		ViewPath:   cleaned[0],
+	})
 }
 
 // HandleArgs dispatches a second-instance command line.
 func (a *App) HandleArgs(args []string) {
 	req := core.ParseArgs(args)
+	if req.COMServer && !req.HasCommand && len(req.Paths) == 0 {
+		return
+	}
+	a.stopCOMIdleTimer()
 	if a.log != nil {
 		a.log.Infof("收到外部启动命令: argc=%d cmd=%s", len(args), req.Command)
 	}
@@ -802,13 +894,14 @@ func (a *App) routeLaunch(req core.LaunchRequest) bool {
 	if !req.HasCommand || !req.Command.TakesPaths() {
 		return false
 	}
+	dispatchPaths := append([]string(nil), req.Paths...)
 	if req.Command == core.CmdOpenViewer && len(req.Paths) > 0 {
 		if a.isArchiveByMatchers(req.Paths[0]) {
 			a.pluginMu.RLock()
 			_, hasZip := a.cliHandlers[core.CmdOpenZip]
 			a.pluginMu.RUnlock()
 			if hasZip {
-				a.ExecuteCommand(core.CmdOpenZip, req.Paths...)
+				a.dispatch(core.CmdOpenZip, dispatchPaths)
 				return true
 			}
 		}
@@ -817,7 +910,7 @@ func (a *App) routeLaunch(req core.LaunchRequest) bool {
 			_, hasVideo := a.cliHandlers[core.CmdOpenVideo]
 			a.pluginMu.RUnlock()
 			if hasVideo {
-				a.ExecuteCommand(core.CmdOpenVideo, req.Paths...)
+				a.dispatch(core.CmdOpenVideo, dispatchPaths)
 				return true
 			}
 		}
@@ -826,7 +919,7 @@ func (a *App) routeLaunch(req core.LaunchRequest) bool {
 	spec, ok := a.cliHandlers[req.Command]
 	a.pluginMu.RUnlock()
 	if ok && spec.Execute != nil {
-		a.ExecuteCommand(req.Command, req.Paths...)
+		a.dispatch(req.Command, dispatchPaths)
 		return true
 	}
 	if a.log != nil {
@@ -1108,6 +1201,11 @@ func (a *App) Shutdown() {
 		a.trimTimer = nil
 	}
 	a.trimMu.Unlock()
+	a.stopCOMIdleTimer()
+	if a.dropTarget != nil {
+		a.dropTarget.Close()
+		a.dropTarget = nil
+	}
 	a.stopUpdateScheduler()
 	if a.winTakeover != nil {
 		a.winTakeover.Close()

@@ -38,17 +38,29 @@ type Callbacks struct {
 	KeepWindowOnClose func() bool
 	ShouldIgnoreSpace func() bool
 	Logf              func(format string, args ...any)
+	LogInfof          func(format string, args ...any)
 	CanPin            func() bool
 	Headless          bool
 }
 
 type preloadEntry struct {
-	bmp   *ui.Bitmap
-	raw   image.Image
-	sw    int
-	sh    int
-	ex    ExifData
-	alpha bool
+	bmp       *ui.Bitmap
+	raw       image.Image
+	sw        int
+	sh        int
+	ex        ExifData
+	alpha     bool
+	sizeBytes int64
+	modTime   time.Time
+}
+
+type pendingDirScan struct {
+	scanID    int64
+	dir       string
+	targetAbs string
+	recursive bool
+	sortMode  string
+	sortDesc  bool
 }
 
 // Viewer implements the modular FreeImage MyGo image viewer and Explorer space preview.
@@ -136,7 +148,8 @@ type Viewer struct {
 	toast     string
 	toastTill time.Time
 
-	openStartedAt time.Time
+	openStartedAt  time.Time
+	pendingDirScan *pendingDirScan
 
 	wheel      wheelHook
 	space      *spaceHookManager
@@ -171,6 +184,9 @@ func (v *Viewer) Open(path string) {
 	if v.closed.Load() {
 		return
 	}
+	if v.space != nil {
+		v.space.Hide()
+	}
 	if strings.TrimSpace(path) != "" {
 		v.OpenPath(path)
 	} else if v.path == "" && v.currentImg == nil {
@@ -187,6 +203,7 @@ func (v *Viewer) OpenImage(title string, img image.Image) {
 		return
 	}
 	v.scanSeq.Add(1)
+	v.pendingDirScan = nil
 	v.stopAnimation()
 	v.clearPreload()
 	v.items = nil
@@ -257,6 +274,7 @@ func (v *Viewer) ensureWindow() {
 		v.winVisible = true
 		v.win.Show()
 		v.win.Focus()
+		focusViewerWindow(v.win.NativeHandle())
 		v.showHUD()
 		v.win.Invalidate()
 		return
@@ -325,6 +343,7 @@ func (v *Viewer) ensureWindow() {
 
 	win.Show()
 	win.Focus()
+	focusViewerWindow(win.NativeHandle())
 	v.showHUD()
 }
 
@@ -332,6 +351,7 @@ func (v *Viewer) hideWindow() {
 	v.winVisible = false
 	v.scanSeq.Add(1)
 	v.seq.Add(1)
+	v.pendingDirScan = nil
 	v.stopAnimation()
 	v.stopSlideshow()
 	if v.hudTimer != nil {
@@ -634,35 +654,37 @@ func (v *Viewer) OpenPath(path string) {
 	if err != nil {
 		abs = path
 	}
+	scanID := v.scanSeq.Add(1)
+	v.pendingDirScan = nil
+
+	// Fast non-blocking path for GUI file opens: avoid synchronous os.Stat, IsAPNGPath,
+	// and directory scans on the UI thread before decoding the clicked image.
+	if !v.cb.Headless && IsImagePath(abs) {
+		v.dir = filepath.Dir(abs)
+		v.items = []string{abs}
+		v.idx = 0
+		v.pendingDirScan = &pendingDirScan{
+			scanID:    scanID,
+			dir:       v.dir,
+			targetAbs: abs,
+			recursive: v.prefs.Recursive,
+			sortMode:  v.prefs.Sort,
+			sortDesc:  v.prefs.SortDesc,
+		}
+		v.loadCurrent()
+		return
+	}
+
 	st, err := os.Stat(abs)
 	if err != nil {
 		v.info = tr(v.prefs.Language, "cannotDecode") + " " + filepath.Base(abs)
 		return
 	}
-	scanID := v.scanSeq.Add(1)
 
 	if st.IsDir() {
 		v.dir = abs
 	} else {
 		v.dir = filepath.Dir(abs)
-	}
-
-	// Start decoding the clicked file immediately without blocking the UI thread on large directory scans.
-	if !st.IsDir() && !v.cb.Headless && IsImagePath(abs) {
-		v.items = []string{abs}
-		v.idx = 0
-		v.loadCurrent()
-		dir, rec, sortMode, sortDesc := v.dir, v.prefs.Recursive, v.prefs.Sort, v.prefs.SortDesc
-		go func() {
-			items := scanDirWithOpts(dir, rec, sortMode, sortDesc)
-			if v.closed.Load() || v.scanSeq.Load() != scanID {
-				return
-			}
-			mygo.RunOnMain(func() {
-				v.applyDirScan(scanID, abs, items)
-			})
-		}()
-		return
 	}
 
 	items := v.ScanDir(v.dir)
@@ -688,6 +710,27 @@ func (v *Viewer) OpenPath(path string) {
 	v.loadCurrent()
 }
 
+func (v *Viewer) startPendingDirScan() {
+	p := v.pendingDirScan
+	if p == nil || v.cb.Headless || v.closed.Load() {
+		v.pendingDirScan = nil
+		return
+	}
+	v.pendingDirScan = nil
+	if v.scanSeq.Load() != p.scanID {
+		return
+	}
+	go func() {
+		items := scanDirWithOpts(p.dir, p.recursive, p.sortMode, p.sortDesc)
+		if v.closed.Load() || v.scanSeq.Load() != p.scanID {
+			return
+		}
+		mygo.RunOnMain(func() {
+			v.applyDirScan(p.scanID, p.targetAbs, items)
+		})
+	}()
+}
+
 func (v *Viewer) applyDirScan(scanID int64, targetAbs string, items []string) {
 	if v.closed.Load() || v.scanSeq.Load() != scanID {
 		return
@@ -711,6 +754,7 @@ func (v *Viewer) rescan() {
 		return
 	}
 	v.scanSeq.Add(1)
+	v.pendingDirScan = nil
 	old := v.path
 	items := v.ScanDir(v.dir)
 	v.items = items
@@ -747,12 +791,30 @@ func (v *Viewer) loadCurrent() {
 	v.full = false
 	v.fullLoad = false
 	v.exif = ExifData{}
-	if st, err := os.Stat(path); err == nil {
-		v.sizeBytes = st.Size()
-		v.modTime = st.ModTime()
-	} else {
-		v.sizeBytes = 0
-		v.modTime = time.Time{}
+	v.sizeBytes = 0
+	v.modTime = time.Time{}
+
+	if v.cb.Headless {
+		if st, err := os.Stat(path); err == nil {
+			v.sizeBytes = st.Size()
+			v.modTime = st.ModTime()
+		}
+		seq := v.seq.Add(1)
+		v.loading = true
+		v.hudVisible = true
+		v.updateInfo()
+		if IsAnimatedExt(path) || IsAPNGPath(path) {
+			frames, firstImg, delays, sw, sh, ex, alpha, err := decodeAnimationEx(path, animationDim, 0, false, false)
+			v.applyAnimation(path, seq, frames, firstImg, delays, sw, sh, ex, alpha, err)
+			return
+		}
+		if e := v.takePreload(path); e != nil {
+			v.applyPreview(path, seq, e.bmp, e.raw, e.sw, e.sh, e.ex, e.alpha, nil)
+			return
+		}
+		bmp, raw, sw, sh, ex, alpha, err := decodePreviewEx(path, viewerPreviewDim(), 0, false, false)
+		v.applyPreview(path, seq, bmp, raw, sw, sh, ex, alpha, err)
+		return
 	}
 
 	seq := v.seq.Add(1)
@@ -764,13 +826,31 @@ func (v *Viewer) loadCurrent() {
 		v.win.Invalidate()
 	}
 
-	if IsAnimatedExt(path) || IsAPNGPath(path) {
-		if v.cb.Headless {
-			frames, firstImg, delays, sw, sh, ex, alpha, err := decodeAnimationEx(path, animationDim, 0, false, false)
-			v.applyAnimation(path, seq, frames, firstImg, delays, sw, sh, ex, alpha, err)
+	if !IsAnimatedExt(path) {
+		if e := v.takePreload(path); e != nil {
+			if e.sizeBytes > 0 {
+				v.sizeBytes = e.sizeBytes
+				v.modTime = e.modTime
+			}
+			v.applyPreview(path, seq, e.bmp, e.raw, e.sw, e.sh, e.ex, e.alpha, nil)
 			return
 		}
-		go func() {
+	}
+
+	targetDim := viewerPreviewDim()
+	go func() {
+		st, statErr := os.Stat(path)
+		if statErr != nil || st.IsDir() {
+			if statErr == nil {
+				statErr = fmt.Errorf("path is directory")
+			}
+			mygo.RunOnMain(func() {
+				v.applyPreviewWithStat(path, seq, 0, time.Time{}, nil, nil, 0, 0, ExifData{}, false, statErr)
+			})
+			return
+		}
+		sz, mt := st.Size(), st.ModTime()
+		if IsAnimatedExt(path) || IsAPNGPath(path) {
 			frames, firstImg, delays, sw, sh, ex, alpha, err := decodeAnimationEx(path, animationDim, 0, false, false)
 			if v.closed.Load() {
 				for _, f := range frames {
@@ -779,25 +859,11 @@ func (v *Viewer) loadCurrent() {
 				return
 			}
 			mygo.RunOnMain(func() {
-				v.applyAnimation(path, seq, frames, firstImg, delays, sw, sh, ex, alpha, err)
+				v.applyAnimationWithStat(path, seq, sz, mt, frames, firstImg, delays, sw, sh, ex, alpha, err)
 			})
-		}()
-		return
-	}
-
-	if e := v.takePreload(path); e != nil {
-		v.applyPreview(path, seq, e.bmp, e.raw, e.sw, e.sh, e.ex, e.alpha, nil)
-		return
-	}
-
-	if v.cb.Headless {
-		bmp, raw, sw, sh, ex, alpha, err := decodePreviewEx(path, previewDim, 0, false, false)
-		v.applyPreview(path, seq, bmp, raw, sw, sh, ex, alpha, err)
-		return
-	}
-
-	go func() {
-		bmp, raw, sw, sh, ex, alpha, err := decodePreviewEx(path, previewDim, 0, false, false)
+			return
+		}
+		bmp, raw, sw, sh, ex, alpha, err := decodePreviewEx(path, targetDim, 0, false, false)
 		if v.closed.Load() {
 			if bmp != nil {
 				bmp.ReleasePixels()
@@ -805,9 +871,40 @@ func (v *Viewer) loadCurrent() {
 			return
 		}
 		mygo.RunOnMain(func() {
-			v.applyPreview(path, seq, bmp, raw, sw, sh, ex, alpha, err)
+			v.applyPreviewWithStat(path, seq, sz, mt, bmp, raw, sw, sh, ex, alpha, err)
 		})
 	}()
+}
+
+func (v *Viewer) applyPreviewWithStat(path string, seq int64, sizeBytes int64, modTime time.Time, bmp *ui.Bitmap, raw image.Image, sw, sh int, ex ExifData, alpha bool, err error) {
+	if v.seq.Load() == seq && sizeBytes > 0 {
+		v.sizeBytes = sizeBytes
+		v.modTime = modTime
+	}
+	v.applyPreview(path, seq, bmp, raw, sw, sh, ex, alpha, err)
+}
+
+func (v *Viewer) applyAnimationWithStat(path string, seq int64, sizeBytes int64, modTime time.Time, frames []*ui.Bitmap, firstImg image.Image, delays []time.Duration, sw, sh int, ex ExifData, alpha bool, err error) {
+	if v.seq.Load() == seq && sizeBytes > 0 {
+		v.sizeBytes = sizeBytes
+		v.modTime = modTime
+	}
+	v.applyAnimation(path, seq, frames, firstImg, delays, sw, sh, ex, alpha, err)
+}
+
+func (v *Viewer) logOpenTiming(path string, sw, sh, pw, ph int) {
+	if v.openStartedAt.IsZero() {
+		return
+	}
+	elapsed := time.Since(v.openStartedAt)
+	v.openStartedAt = time.Time{}
+	logFn := v.cb.LogInfof
+	if logFn == nil {
+		logFn = v.cb.Logf
+	}
+	if logFn != nil {
+		logFn("pureimage open %s (%dx%d -> %dx%d) took %v", filepath.Base(path), sw, sh, pw, ph, elapsed.Round(time.Millisecond))
+	}
 }
 
 func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.Image, sw, sh int, ex ExifData, alpha bool, err error) {
@@ -826,6 +923,8 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 		if v.win != nil {
 			v.win.Invalidate()
 		}
+		v.openStartedAt = time.Time{}
+		v.startPendingDirScan()
 		return
 	}
 	v.bmp = bmp
@@ -847,14 +946,9 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 	if v.previewWin != nil {
 		v.previewWin.Invalidate()
 	}
-	if !v.openStartedAt.IsZero() {
-		elapsed := time.Since(v.openStartedAt)
-		v.openStartedAt = time.Time{}
-		if v.cb.Logf != nil {
-			v.cb.Logf("pureimage open %s (%dx%d -> %dx%d) took %v", filepath.Base(path), sw, sh, pw, ph, elapsed.Round(time.Millisecond))
-		}
-	}
+	v.logOpenTiming(path, sw, sh, pw, ph)
 	if !v.cb.Headless {
+		v.startPendingDirScan()
 		v.preloadNext()
 	}
 }
@@ -866,6 +960,7 @@ func (v *Viewer) applyAnimation(path string, seq int64, frames []*ui.Bitmap, fir
 		}
 		return
 	}
+	v.stopAnimation()
 	v.loading = false
 	if err != nil || len(frames) == 0 {
 		v.bmp = nil
@@ -874,6 +969,8 @@ func (v *Viewer) applyAnimation(path string, seq int64, frames []*ui.Bitmap, fir
 		if v.win != nil {
 			v.win.Invalidate()
 		}
+		v.openStartedAt = time.Time{}
+		v.startPendingDirScan()
 		return
 	}
 	v.animFrames = frames
@@ -885,7 +982,7 @@ func (v *Viewer) applyAnimation(path string, seq int64, frames []*ui.Bitmap, fir
 	v.srcH = sh
 	v.exif = ex
 	v.hasAlpha = alpha
-	pw, _ := frames[0].Size()
+	pw, ph := frames[0].Size()
 	v.previewW = pw
 	v.fit = true
 	v.zoom = 0
@@ -902,6 +999,10 @@ func (v *Viewer) applyAnimation(path string, seq int64, frames []*ui.Bitmap, fir
 	}
 	if v.previewWin != nil {
 		v.previewWin.Invalidate()
+	}
+	v.logOpenTiming(path, sw, sh, pw, ph)
+	if !v.cb.Headless {
+		v.startPendingDirScan()
 	}
 }
 
@@ -988,13 +1089,19 @@ func (v *Viewer) preloadNext() {
 	if len(targets) == 0 {
 		return
 	}
+	targetDim := viewerPreviewDim()
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		for _, p := range targets {
 			if v.closed.Load() || v.seq.Load() != seq {
 				return
 			}
-			bmp, raw, sw, sh, ex, alpha, err := DecodePreview(p, previewDim, 0, false)
+			var sz int64
+			var mt time.Time
+			if st, statErr := os.Stat(p); statErr == nil {
+				sz, mt = st.Size(), st.ModTime()
+			}
+			bmp, raw, sw, sh, ex, alpha, err := DecodePreview(p, targetDim, 0, false)
 			if err != nil || bmp == nil {
 				continue
 			}
@@ -1012,7 +1119,7 @@ func (v *Viewer) preloadNext() {
 				bmp.ReleasePixels()
 				continue
 			}
-			v.preload[p] = preloadEntry{bmp: bmp, raw: raw, sw: sw, sh: sh, ex: ex, alpha: alpha}
+			v.preload[p] = preloadEntry{bmp: bmp, raw: raw, sw: sw, sh: sh, ex: ex, alpha: alpha, sizeBytes: sz, modTime: mt}
 			for len(v.preload) > v.prefs.PreloadCount {
 				for k, e := range v.preload {
 					if k == p {
@@ -1052,6 +1159,7 @@ func (v *Viewer) clearPreload() {
 }
 
 func (v *Viewer) prev() {
+	v.startPendingDirScan()
 	if len(v.items) == 0 {
 		return
 	}
@@ -1061,6 +1169,7 @@ func (v *Viewer) prev() {
 }
 
 func (v *Viewer) next() {
+	v.startPendingDirScan()
 	if len(v.items) == 0 {
 		return
 	}
@@ -1252,28 +1361,27 @@ func (v *Viewer) reloadTransformed() {
 	rot := v.userRotate
 	flip := v.flipH
 	flipV := v.flipV
-	if IsAnimatedExt(path) || IsAPNGPath(path) {
-		v.stopAnimation()
-		if v.cb.Headless {
+	if v.cb.Headless {
+		if IsAnimatedExt(path) || IsAPNGPath(path) {
+			v.stopAnimation()
 			frames, firstImg, delays, sw, sh, ex, alpha, err := decodeAnimationEx(path, animationDim, rot, flip, flipV)
 			v.applyAnimation(path, seq, frames, firstImg, delays, sw, sh, ex, alpha, err)
 			return
 		}
-		go func() {
+		bmp, raw, sw, sh, ex, alpha, err := decodePreviewEx(path, viewerPreviewDim(), rot, flip, flipV)
+		v.applyPreview(path, seq, bmp, raw, sw, sh, ex, alpha, err)
+		return
+	}
+	targetDim := viewerPreviewDim()
+	go func() {
+		if IsAnimatedExt(path) || IsAPNGPath(path) {
 			frames, firstImg, delays, sw, sh, ex, alpha, err := decodeAnimationEx(path, animationDim, rot, flip, flipV)
 			mygo.RunOnMain(func() {
 				v.applyAnimation(path, seq, frames, firstImg, delays, sw, sh, ex, alpha, err)
 			})
-		}()
-		return
-	}
-	if v.cb.Headless {
-		bmp, raw, sw, sh, ex, alpha, err := decodePreviewEx(path, previewDim, rot, flip, flipV)
-		v.applyPreview(path, seq, bmp, raw, sw, sh, ex, alpha, err)
-		return
-	}
-	go func() {
-		bmp, raw, sw, sh, ex, alpha, err := decodePreviewEx(path, previewDim, rot, flip, flipV)
+			return
+		}
+		bmp, raw, sw, sh, ex, alpha, err := decodePreviewEx(path, targetDim, rot, flip, flipV)
 		mygo.RunOnMain(func() {
 			v.applyPreview(path, seq, bmp, raw, sw, sh, ex, alpha, err)
 		})
