@@ -668,7 +668,7 @@ func (s *recordSession) startRecording() {
 		return
 	}
 	fps := preset.TargetFPS
-	if fps <= 0 || preset.Format == "gif" {
+	if fps <= 0 {
 		fps = 30
 	}
 	req := engine.CaptureRequest{
@@ -729,9 +729,30 @@ func (s *recordSession) startRecording() {
 	go s.pollLoop(pollCh)
 }
 
+type liveBarPaintKey struct {
+	sec           int64
+	captureMethod string
+	paused        bool
+	initialized   bool
+}
+
+func liveBarNeedsRepaint(prev liveBarPaintKey, stats engine.LiveStats, paused bool) (liveBarPaintKey, bool) {
+	next := liveBarPaintKey{
+		sec:           stats.ElapsedMs / 1000,
+		captureMethod: stats.CaptureMethod,
+		paused:        paused,
+		initialized:   true,
+	}
+	if !prev.initialized || next != prev {
+		return next, true
+	}
+	return prev, false
+}
+
 func (s *recordSession) pollLoop(stopCh chan struct{}) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	var lastPaint liveBarPaintKey
 	for {
 		select {
 		case <-stopCh:
@@ -786,8 +807,14 @@ func (s *recordSession) pollLoop(stopCh chan struct{}) {
 			} else if wallMs > s.stats.ElapsedMs {
 				s.stats.ElapsedMs = wallMs
 			}
+			mergedStats := s.stats
+			curPaused := s.state == recordStatePaused
 			s.mu.Unlock()
-			s.scheduleInvalidate()
+			var needPaint bool
+			lastPaint, needPaint = liveBarNeedsRepaint(lastPaint, mergedStats, curPaused)
+			if needPaint {
+				s.scheduleInvalidate()
+			}
 		}
 	}
 }

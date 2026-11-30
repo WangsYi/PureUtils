@@ -166,12 +166,13 @@ func borderColorRef(st borderState) uint32 {
 type recordingBorder struct {
 	headless bool
 
-	mu       sync.Mutex
-	rect     core.RectI
-	state    borderState
-	hwnds    [4]uintptr
-	threadID uint32
-	closed   bool
+	mu         sync.Mutex
+	rect       core.RectI
+	state      borderState
+	positioned bool
+	hwnds      [4]uintptr
+	threadID   uint32
+	closed     bool
 
 	readyCh   chan struct{}
 	closeOnce sync.Once
@@ -196,12 +197,13 @@ func (b *recordingBorder) Update(rect core.RectI, st borderState) {
 		return
 	}
 	b.mu.Lock()
-	if b.closed {
+	if b.closed || (b.positioned && b.rect == rect && b.state == st) {
 		b.mu.Unlock()
 		return
 	}
 	b.rect = rect
 	b.state = st
+	b.positioned = true
 	h0 := b.hwnds[0]
 	b.mu.Unlock()
 	if b.headless || h0 == 0 {
@@ -218,7 +220,10 @@ func (b *recordingBorder) Hide() {
 	if b == nil {
 		return
 	}
-	b.Update(b.rect, borderHidden)
+	b.mu.Lock()
+	rect := b.rect
+	b.mu.Unlock()
+	b.Update(rect, borderHidden)
 }
 
 func (b *recordingBorder) Close() {
@@ -270,7 +275,7 @@ func (b *recordingBorder) runThread() {
 			0, 0, hInst, 0,
 		)
 		if hwnd != 0 {
-			bSetLayeredWindowAttr.Call(hwnd, 0, 235, bLWAAlpha)
+			bSetLayeredWindowAttr.Call(hwnd, 0, 255, bLWAAlpha)
 			_ = platform.SetWindowExcludeFromCapture(platform.HWND(hwnd), true)
 			b.hwnds[i] = hwnd
 			borderMap.Store(hwnd, b)

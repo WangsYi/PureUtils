@@ -406,6 +406,7 @@ type fakeRecordingBackend struct {
 	fakeBackend
 	mu       sync.Mutex
 	sessions []*fakeLiveSession
+	requests []engine.CaptureRequest
 }
 
 func (b *fakeRecordingBackend) Start(req engine.CaptureRequest) (engine.LiveSession, error) {
@@ -415,6 +416,7 @@ func (b *fakeRecordingBackend) Start(req engine.CaptureRequest) (engine.LiveSess
 	}
 	b.mu.Lock()
 	b.sessions = append(b.sessions, ls)
+	b.requests = append(b.requests, req)
 	b.mu.Unlock()
 	return ls, nil
 }
@@ -548,4 +550,98 @@ func TestPureRecordLiveTimerAdvancesAcrossRepeatRecordingsAndPause(t *testing.T)
 	}
 
 	s.cancel()
+}
+
+func TestPureRecordLiveRequestFPSForGIFAndMP4Presets(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	cfg := p.Config()
+	cfg.SaveFolder = t.TempDir()
+	cfg.AutoCopyFile = false
+	cfg.PreferHardwareEnc = true
+	if err := p.ApplyConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		presetID string
+		wantFPS  int
+		wantRaw  bool
+		wantHW   bool
+	}{
+		{presetID: config.RecordPresetWeChatGIF1M, wantFPS: 12, wantRaw: true, wantHW: false},
+		{presetID: config.RecordPresetWeChatGIF5M, wantFPS: 15, wantRaw: true, wantHW: false},
+		{presetID: config.RecordPresetWeChatVideo24M, wantFPS: 30, wantRaw: false, wantHW: true},
+	}
+
+	for _, tc := range cases {
+		p.StartRegionRecordForRect(core.RectI{X: 0, Y: 0, W: 640, H: 480})
+		s := p.session
+		if s == nil {
+			t.Fatalf("preset %s: expected active session", tc.presetID)
+		}
+		rb := &fakeRecordingBackend{}
+		s.backend = rb
+		s.mu.Lock()
+		s.presetID = tc.presetID
+		s.mu.Unlock()
+
+		s.startRecording()
+		rb.mu.Lock()
+		if len(rb.requests) != 1 {
+			rb.mu.Unlock()
+			s.cancel()
+			t.Fatalf("preset %s: expected 1 Start request, got %d", tc.presetID, len(rb.requests))
+		}
+		req := rb.requests[0]
+		rb.mu.Unlock()
+
+		if req.FPS != tc.wantFPS || req.LosslessRaw != tc.wantRaw || req.PreferHardwareEnc != tc.wantHW {
+			s.cancel()
+			t.Fatalf("preset %s: got FPS=%d LosslessRaw=%v PreferHW=%v, want FPS=%d LosslessRaw=%v PreferHW=%v",
+				tc.presetID, req.FPS, req.LosslessRaw, req.PreferHardwareEnc, tc.wantFPS, tc.wantRaw, tc.wantHW)
+		}
+		s.cancel()
+	}
+}
+
+func TestPureRecordLiveBarNeedsRepaint(t *testing.T) {
+	var key liveBarPaintKey
+	var need bool
+
+	key, need = liveBarNeedsRepaint(key, engine.LiveStats{ElapsedMs: 250, BytesWritten: 1024, FramesEncoded: 7, CaptureMethod: "WGC"}, false)
+	if !need {
+		t.Fatal("expected initial liveBarNeedsRepaint to return true")
+	}
+
+	// Sub-second updates even with changed frame count or byte count should not trigger Mica repaint.
+	for _, elapsed := range []int64{500, 750, 950} {
+		key, need = liveBarNeedsRepaint(key, engine.LiveStats{ElapsedMs: elapsed, BytesWritten: elapsed * 100, FramesEncoded: elapsed / 30, CaptureMethod: "WGC"}, false)
+		if need {
+			t.Fatalf("elapsed=%dms: expected false on sub-second update", elapsed)
+		}
+	}
+
+	// Whole-second tick should repaint.
+	key, need = liveBarNeedsRepaint(key, engine.LiveStats{ElapsedMs: 1000, BytesWritten: 100000, FramesEncoded: 30, CaptureMethod: "WGC"}, false)
+	if !need {
+		t.Fatal("expected true when elapsed second changes")
+	}
+
+	// CaptureMethod change should repaint even within the same second.
+	key, need = liveBarNeedsRepaint(key, engine.LiveStats{ElapsedMs: 1200, BytesWritten: 100000, FramesEncoded: 35, CaptureMethod: "GDI"}, false)
+	if !need {
+		t.Fatal("expected true when CaptureMethod changes")
+	}
+
+	// Pause state change should repaint immediately within the same second.
+	_, need = liveBarNeedsRepaint(key, engine.LiveStats{ElapsedMs: 1250, BytesWritten: 100000, FramesEncoded: 35, CaptureMethod: "GDI"}, true)
+	if !need {
+		t.Fatal("expected true when paused toggles")
+	}
 }

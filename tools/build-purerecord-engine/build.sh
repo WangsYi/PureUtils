@@ -23,8 +23,8 @@ mkdir -p "$SRC_DIR" "$BUILD_DIR" "$PREFIX/lib/pkgconfig" "$PREFIX/include" "$OUT
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig:$PREFIX/share/pkgconfig"
 export PKG_CONFIG_PATH=""
 export PKG_CONFIG="pkg-config --static"
-export CFLAGS="-Os -ffunction-sections -fdata-sections -DNDEBUG"
-export CXXFLAGS="-Os -ffunction-sections -fdata-sections -DNDEBUG"
+export CFLAGS="-O2 -ffunction-sections -fdata-sections -DNDEBUG"
+export CXXFLAGS="-O2 -ffunction-sections -fdata-sections -DNDEBUG"
 export LDFLAGS="-L$PREFIX/lib -Wl,--gc-sections -static-libgcc -static-libstdc++"
 
 fetch_tar() {
@@ -41,7 +41,7 @@ echo "=== [1/4] Building zlib $ZLIB_VER ==="
 fetch_tar "zlib" "https://github.com/madler/zlib/archive/refs/tags/v${ZLIB_VER}.tar.gz"
 make -C "$SRC_DIR/zlib" -f win32/Makefile.gcc \
   PREFIX="${HOST}-" \
-  LOC="-Os -ffunction-sections -fdata-sections -DNDEBUG" \
+  LOC="-O2 -ffunction-sections -fdata-sections -DNDEBUG" \
   -j"$NPROC" libz.a
 install -m 644 "$SRC_DIR/zlib/libz.a" "$PREFIX/lib/libz.a"
 install -m 644 "$SRC_DIR/zlib/zlib.h" "$SRC_DIR/zlib/zconf.h" "$PREFIX/include/"
@@ -76,7 +76,7 @@ pushd "$BUILD_DIR/x264" >/dev/null
   --disable-gpac \
   --disable-lsmash \
   --enable-strip \
-  --extra-cflags="-Os -ffunction-sections -fdata-sections -DNDEBUG"
+  --extra-cflags="-O2 -ffunction-sections -fdata-sections -DNDEBUG"
 make -j"$NPROC"
 make install
 popd >/dev/null
@@ -96,7 +96,6 @@ pushd "$BUILD_DIR/ffmpeg" >/dev/null
   --disable-shared \
   --enable-gpl \
   --enable-version3 \
-  --enable-small \
   --disable-all \
   --disable-autodetect \
   --disable-programs \
@@ -124,7 +123,7 @@ pushd "$BUILD_DIR/ffmpeg" >/dev/null
   --enable-bsf=h264_mp4toannexb,aac_adtstoasc \
   --enable-protocol=file \
   --enable-filter=scale,fps,format,palettegen,paletteuse,split,null,anull,aresample,aformat,buffersink,buffer,abuffersink,abuffer \
-  --extra-cflags="-I${PREFIX}/include -Os -ffunction-sections -fdata-sections -DNDEBUG" \
+  --extra-cflags="-I${PREFIX}/include -O2 -ffunction-sections -fdata-sections -DNDEBUG" \
   --extra-ldflags="-L${PREFIX}/lib"
 make -j"$NPROC"
 make install

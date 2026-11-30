@@ -59,6 +59,18 @@ extern "C" {
 #define CAPTUREBLT 0x40000000UL
 #endif
 
+#ifndef DXGI_ERROR_WAS_STILL_DRAWING
+#define DXGI_ERROR_WAS_STILL_DRAWING ((HRESULT)0x887A000AL)
+#endif
+
+#ifndef D3D11_MAP_FLAG_DO_NOT_WAIT
+#define D3D11_MAP_FLAG_DO_NOT_WAIT 0x100000L
+#endif
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
 // ---- Thread-safe error slot ----
 static CRITICAL_SECTION g_err_cs;
 static INIT_ONCE g_err_once = INIT_ONCE_STATIC_INIT;
@@ -102,6 +114,10 @@ struct PRE_SizeInt32 {
     int32_t Height;
 };
 
+struct PRE_TimeSpan {
+    int64_t Duration;
+};
+
 typedef HRESULT(WINAPI* PFN_RoInitialize)(int initType);
 typedef HRESULT(WINAPI* PFN_RoGetActivationFactory)(PRE_HSTRING classId, REFIID iid, void** factory);
 typedef HRESULT(WINAPI* PFN_WindowsCreateStringReference)(const wchar_t* src, uint32_t len, PRE_HSTRING_HEADER* hdr, PRE_HSTRING* out);
@@ -112,6 +128,8 @@ typedef HRESULT(WINAPI* PFN_D3D11CreateDevice)(
 typedef HRESULT(WINAPI* PFN_ActivateAudioInterfaceAsync)(
     LPCWSTR deviceInterfacePath, REFIID riid, PROPVARIANT* activationParams,
     IUnknown* completionHandler, IUnknown** activationOperation);
+typedef HANDLE(WINAPI* PFN_CreateWaitableTimerExW)(
+    LPSECURITY_ATTRIBUTES lpTimerAttributes, LPCWSTR lpTimerName, DWORD dwFlags, DWORD dwDesiredAccess);
 
 // GUIDs for WGC & WinRT DXGI interop
 static const IID kIID_IGraphicsCaptureItemInterop =
@@ -128,6 +146,10 @@ static const IID kIID_IDirect3DDxgiInterfaceAccess =
     {0xA9B3D012, 0x3DF2, 0x4EE3, {0xB8, 0xD1, 0x86, 0x95, 0xF4, 0x57, 0xD3, 0xC1}};
 static const IID kIID_IGraphicsCaptureSession2 =
     {0x2C39AE40, 0x7D2E, 0x5044, {0x80, 0x4E, 0x8B, 0x67, 0x99, 0xD4, 0xCF, 0x9E}};
+static const IID kIID_IGraphicsCaptureSession3 =
+    {0xF2CDD966, 0x22AE, 0x5EA1, {0x95, 0x96, 0x3A, 0x28, 0x93, 0x44, 0xC3, 0xBE}};
+static const IID kIID_IGraphicsCaptureSession5 =
+    {0x67C0EA62, 0x1F85, 0x5061, {0x92, 0x5A, 0x23, 0x9B, 0xE0, 0xAC, 0x09, 0xCB}};
 static const IID kIID_ID3D11Texture2D =
     {0x6F15AAF2, 0xD208, 0x4E89, {0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C}};
 static const IID kIID_IDXGIOutput1 =
@@ -198,6 +220,22 @@ struct PRE_IGraphicsCaptureSession2 {
         PRE_IInspectableVtbl base;
         HRESULT(STDMETHODCALLTYPE* get_IsCursorCaptureEnabled)(void* This, uint8_t* value);
         HRESULT(STDMETHODCALLTYPE* put_IsCursorCaptureEnabled)(void* This, uint8_t value);
+    }* lpVtbl;
+};
+
+struct PRE_IGraphicsCaptureSession3 {
+    struct Vtbl {
+        PRE_IInspectableVtbl base;
+        HRESULT(STDMETHODCALLTYPE* get_IsBorderRequired)(void* This, uint8_t* value);
+        HRESULT(STDMETHODCALLTYPE* put_IsBorderRequired)(void* This, uint8_t value);
+    }* lpVtbl;
+};
+
+struct PRE_IGraphicsCaptureSession5 {
+    struct Vtbl {
+        PRE_IInspectableVtbl base;
+        HRESULT(STDMETHODCALLTYPE* get_MinUpdateInterval)(void* This, PRE_TimeSpan* value);
+        HRESULT(STDMETHODCALLTYPE* put_MinUpdateInterval)(void* This, PRE_TimeSpan value);
     }* lpVtbl;
 };
 
@@ -400,13 +438,16 @@ static const AVCodec* find_h264_encoder(bool prefer_hw, bool* out_hw) {
 }
 
 // ---- Frame Capture Backend (WGC -> DXGI -> GDI fallback) ----
+enum class GrabResult { NoFrame, Unchanged, NewFrame };
+typedef void (*PixelFrameCallback)(const uint8_t* bgra, int stride, void* user);
+
 class ScreenCapturer {
 public:
     virtual ~ScreenCapturer() = default;
     virtual uint32_t method() const = 0;
     virtual int width() const = 0;
     virtual int height() const = 0;
-    virtual bool grab_bgra(uint8_t* dst, int dst_stride, bool draw_cursor) = 0;
+    virtual GrabResult grab_bgra_direct(bool draw_cursor, PixelFrameCallback on_pixels, void* user) = 0;
 };
 
 class GDICapturer final : public ScreenCapturer {
@@ -440,8 +481,8 @@ public:
     int width() const override { return width_; }
     int height() const override { return height_; }
 
-    bool grab_bgra(uint8_t* dst, int dst_stride, bool draw_cursor) override {
-        if (!valid() || !dst) return false;
+    GrabResult grab_bgra_direct(bool draw_cursor, PixelFrameCallback on_pixels, void* user) override {
+        if (!valid() || !on_pixels) return GrabResult::NoFrame;
         int sx = left_;
         int sy = top_;
         if (mode_ == PRE_SOURCE_WINDOW && hwnd_ && IsWindow(hwnd_)) {
@@ -469,12 +510,8 @@ public:
                 DrawIconEx(mem_dc_, cx, cy, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
             }
         }
-        const uint8_t* src = static_cast<const uint8_t*>(bits_);
-        const int row_bytes = width_ * 4;
-        for (int y = 0; y < height_; ++y) {
-            std::memcpy(dst + y * dst_stride, src + y * row_bytes, static_cast<size_t>(row_bytes));
-        }
-        return true;
+        on_pixels(static_cast<const uint8_t*>(bits_), width_ * 4, user);
+        return GrabResult::NewFrame;
     }
 
 private:
@@ -527,7 +564,8 @@ public:
         safe_winrt_release(frame_pool_);
         safe_winrt_release(item_);
         safe_winrt_release(winrt_dev_);
-        safe_release(staging_);
+        safe_release(staging_[0]);
+        safe_release(staging_[1]);
         safe_release(d3d_ctx_);
         safe_release(d3d_dev_);
         if (d3d11_) FreeLibrary(d3d11_);
@@ -538,19 +576,33 @@ public:
     int width() const override { return out_w_; }
     int height() const override { return out_h_; }
 
-    bool grab_bgra(uint8_t* dst, int dst_stride, bool /*draw_cursor*/) override {
-        if (!frame_pool_ || !d3d_dev_ || !d3d_ctx_ || !dst) return false;
+    GrabResult grab_bgra_direct(bool /*draw_cursor*/, PixelFrameCallback on_pixels, void* user) override {
+        if (!frame_pool_ || !d3d_dev_ || !d3d_ctx_ || !on_pixels) return GrabResult::NoFrame;
         auto* pool = static_cast<PRE_IDirect3D11CaptureFramePool*>(frame_pool_);
 
         void* frame = nullptr;
         // Drain to latest arrived frame for crisp low latency
-        for (int tries = 0; tries < 4; ++tries) {
+        for (int tries = 0; tries < 6; ++tries) {
             void* next_frame = nullptr;
             if (FAILED(pool->lpVtbl->TryGetNextFrame(pool, &next_frame)) || !next_frame) break;
             safe_winrt_release(frame);
             frame = next_frame;
         }
+
+        auto try_map_slot = [&](int slot, UINT map_flags) -> HRESULT {
+            if (slot < 0 || slot > 1 || !staging_[slot]) return E_FAIL;
+            D3D11_MAPPED_SUBRESOURCE mapped = {};
+            HRESULT hr = d3d_ctx_->Map(staging_[slot], 0, D3D11_MAP_READ, map_flags, &mapped);
+            if (SUCCEEDED(hr)) {
+                on_pixels(static_cast<const uint8_t*>(mapped.pData), static_cast<int>(mapped.RowPitch), user);
+                d3d_ctx_->Unmap(staging_[slot], 0);
+            }
+            return hr;
+        };
+
         if (frame) {
+            int copy_slot = (pending_slot_ == 0) ? 1 : 0;
+            bool copied = false;
             void* surface = nullptr;
             auto* fobj = static_cast<PRE_IDirect3D11CaptureFrame*>(frame);
             if (SUCCEEDED(fobj->lpVtbl->get_Surface(fobj, &surface)) && surface) {
@@ -559,7 +611,7 @@ public:
                 if (SUCCEEDED(unk->QueryInterface(kIID_IDirect3DDxgiInterfaceAccess, reinterpret_cast<void**>(&access))) && access) {
                     ID3D11Texture2D* src_tex = nullptr;
                     if (SUCCEEDED(access->lpVtbl->GetInterface(access, kIID_ID3D11Texture2D, reinterpret_cast<void**>(&src_tex))) && src_tex) {
-                        copy_texture_to_staging(src_tex);
+                        copied = copy_texture_to_staging(src_tex, copy_slot);
                         src_tex->Release();
                     }
                     access->lpVtbl->base.Release(access);
@@ -567,19 +619,46 @@ public:
                 safe_winrt_release(surface);
             }
             safe_winrt_release(frame);
-            has_frame_ = true;
+
+            if (copied) {
+                if (!has_delivered_) {
+                    // Wait once on frame 0 so the initial encoded frame starts with real pixels.
+                    if (SUCCEEDED(try_map_slot(copy_slot, 0))) {
+                        has_delivered_ = true;
+                        pending_slot_ = -1;
+                        return GrabResult::NewFrame;
+                    }
+                    pending_slot_ = copy_slot;
+                    return GrabResult::NoFrame;
+                }
+                if (pending_slot_ != -1) {
+                    HRESULT mhr = try_map_slot(pending_slot_, D3D11_MAP_FLAG_DO_NOT_WAIT);
+                    pending_slot_ = copy_slot;
+                    if (SUCCEEDED(mhr)) {
+                        return GrabResult::NewFrame;
+                    }
+                    return GrabResult::Unchanged;
+                }
+                HRESULT mhr = try_map_slot(copy_slot, D3D11_MAP_FLAG_DO_NOT_WAIT);
+                if (SUCCEEDED(mhr)) {
+                    pending_slot_ = -1;
+                    return GrabResult::NewFrame;
+                }
+                pending_slot_ = copy_slot;
+                return GrabResult::Unchanged;
+            }
         }
 
-        if (!has_frame_ || !staging_) return false;
-        D3D11_MAPPED_SUBRESOURCE mapped = {};
-        if (FAILED(d3d_ctx_->Map(staging_, 0, D3D11_MAP_READ, 0, &mapped))) return false;
-        const uint8_t* src_base = static_cast<const uint8_t*>(mapped.pData);
-        const int copy_bytes = out_w_ * 4;
-        for (int y = 0; y < out_h_; ++y) {
-            std::memcpy(dst + y * dst_stride, src_base + y * mapped.RowPitch, static_cast<size_t>(copy_bytes));
+        if (pending_slot_ != -1) {
+            HRESULT mhr = try_map_slot(pending_slot_, D3D11_MAP_FLAG_DO_NOT_WAIT);
+            if (SUCCEEDED(mhr)) {
+                has_delivered_ = true;
+                pending_slot_ = -1;
+                return GrabResult::NewFrame;
+            }
+            return has_delivered_ ? GrabResult::Unchanged : GrabResult::NoFrame;
         }
-        d3d_ctx_->Unmap(staging_, 0);
-        return true;
+        return has_delivered_ ? GrabResult::Unchanged : GrabResult::NoFrame;
     }
 
 private:
@@ -596,10 +675,11 @@ private:
         }
     }
 
-    void copy_texture_to_staging(ID3D11Texture2D* src_tex) {
+    bool copy_texture_to_staging(ID3D11Texture2D* src_tex, int slot) {
+        if (slot < 0 || slot > 1) return false;
         D3D11_TEXTURE2D_DESC sdesc = {};
         src_tex->GetDesc(&sdesc);
-        if (!staging_) {
+        if (!staging_[slot]) {
             D3D11_TEXTURE2D_DESC d = {};
             d.Width = static_cast<UINT>(out_w_);
             d.Height = static_cast<UINT>(out_h_);
@@ -609,13 +689,13 @@ private:
             d.SampleDesc.Count = 1;
             d.Usage = D3D11_USAGE_STAGING;
             d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (FAILED(d3d_dev_->CreateTexture2D(&d, nullptr, &staging_))) return;
+            if (FAILED(d3d_dev_->CreateTexture2D(&d, nullptr, &staging_[slot]))) return false;
         }
         int sx = std::max(0, crop_x_);
         int sy = std::max(0, crop_y_);
         int copy_w = std::min(out_w_, std::max(0, static_cast<int>(sdesc.Width) - sx));
         int copy_h = std::min(out_h_, std::max(0, static_cast<int>(sdesc.Height) - sy));
-        if (copy_w <= 0 || copy_h <= 0) return;
+        if (copy_w <= 0 || copy_h <= 0) return false;
 
         D3D11_BOX box = {};
         box.left = static_cast<UINT>(sx);
@@ -624,7 +704,9 @@ private:
         box.bottom = static_cast<UINT>(sy + copy_h);
         box.front = 0;
         box.back = 1;
-        d3d_ctx_->CopySubresourceRegion(staging_, 0, 0, 0, 0, src_tex, 0, &box);
+        d3d_ctx_->CopySubresourceRegion(staging_[slot], 0, 0, 0, 0, src_tex, 0, &box);
+        d3d_ctx_->Flush();
+        return true;
     }
 
     bool init(
@@ -696,12 +778,12 @@ private:
         if (FAILED(pWinStr(cls_pool, static_cast<UINT32>(wcslen(cls_pool)), &hdr2, &hs2))) return false;
         PRE_IDirect3D11CaptureFramePoolStatics* statics2 = nullptr;
         if (SUCCEEDED(pRoGet(hs2, kIID_IDirect3D11CaptureFramePoolStatics2, reinterpret_cast<void**>(&statics2))) && statics2) {
-            hr = statics2->lpVtbl->Create(statics2, winrt_dev_, 87 /*B8G8R8A8*/, 2, item_size, &frame_pool_);
+            hr = statics2->lpVtbl->Create(statics2, winrt_dev_, 87 /*B8G8R8A8*/, 3, item_size, &frame_pool_);
             statics2->lpVtbl->base.base.Release(statics2);
         } else {
             PRE_IDirect3D11CaptureFramePoolStatics* statics1 = nullptr;
             if (SUCCEEDED(pRoGet(hs2, kIID_IDirect3D11CaptureFramePoolStatics, reinterpret_cast<void**>(&statics1))) && statics1) {
-                hr = statics1->lpVtbl->Create(statics1, winrt_dev_, 87, 2, item_size, &frame_pool_);
+                hr = statics1->lpVtbl->Create(statics1, winrt_dev_, 87, 3, item_size, &frame_pool_);
                 statics1->lpVtbl->base.base.Release(statics1);
             }
         }
@@ -714,6 +796,18 @@ private:
         if (SUCCEEDED(static_cast<IUnknown*>(session_)->QueryInterface(kIID_IGraphicsCaptureSession2, reinterpret_cast<void**>(&s2))) && s2) {
             s2->lpVtbl->put_IsCursorCaptureEnabled(s2, cfg_.include_cursor ? 1 : 0);
             s2->lpVtbl->base.base.Release(s2);
+        }
+        PRE_IGraphicsCaptureSession3* s3 = nullptr;
+        if (SUCCEEDED(static_cast<IUnknown*>(session_)->QueryInterface(kIID_IGraphicsCaptureSession3, reinterpret_cast<void**>(&s3))) && s3) {
+            s3->lpVtbl->put_IsBorderRequired(s3, 0);
+            s3->lpVtbl->base.base.Release(s3);
+        }
+        PRE_IGraphicsCaptureSession5* s5 = nullptr;
+        if (SUCCEEDED(static_cast<IUnknown*>(session_)->QueryInterface(kIID_IGraphicsCaptureSession5, reinterpret_cast<void**>(&s5))) && s5) {
+            int target_fps = cfg_.fps > 0 ? cfg_.fps : 30;
+            PRE_TimeSpan ts = {std::max<int64_t>(10000LL, (10000000LL / target_fps) * 80 / 100)};
+            s5->lpVtbl->put_MinUpdateInterval(s5, ts);
+            s5->lpVtbl->base.base.Release(s5);
         }
         auto* sess1 = static_cast<PRE_IGraphicsCaptureSession*>(session_);
         if (FAILED(sess1->lpVtbl->StartCapture(sess1))) return false;
@@ -730,12 +824,13 @@ private:
     HMONITOR mon_ = nullptr;
     ID3D11Device* d3d_dev_ = nullptr;
     ID3D11DeviceContext* d3d_ctx_ = nullptr;
-    ID3D11Texture2D* staging_ = nullptr;
+    ID3D11Texture2D* staging_[2] = {nullptr, nullptr};
     void* winrt_dev_ = nullptr;
     void* item_ = nullptr;
     void* frame_pool_ = nullptr;
     void* session_ = nullptr;
-    bool has_frame_ = false;
+    int pending_slot_ = -1;
+    bool has_delivered_ = false;
 };
 
 // ---- WASAPI Audio Capture Helper (System/Process Loopback + Optional Mic) ----
@@ -990,15 +1085,19 @@ static int flush_encoder(AVFormatContext* fmt, AVCodecContext* enc, AVStream* st
     return 0;
 }
 
-static int send_encode_frame(AVFormatContext* fmt, AVCodecContext* enc, AVStream* st, AVFrame* frame) {
+static int send_encode_frame(
+    AVFormatContext* fmt, AVCodecContext* enc, AVStream* st, AVFrame* frame, AVPacket* work_pkt = nullptr) {
     int ret = avcodec_send_frame(enc, frame);
     if (ret < 0) return ret;
-    AVPacket* pkt = av_packet_alloc();
+    AVPacket* owned_pkt = work_pkt ? nullptr : av_packet_alloc();
+    AVPacket* pkt = work_pkt ? work_pkt : owned_pkt;
+    if (!pkt) return AVERROR(ENOMEM);
     while (true) {
         ret = avcodec_receive_packet(enc, pkt);
         if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) break;
         if (ret < 0) {
-            av_packet_free(&pkt);
+            av_packet_unref(pkt);
+            if (owned_pkt) av_packet_free(&owned_pkt);
             return ret;
         }
         av_packet_rescale_ts(pkt, enc->time_base, st->time_base);
@@ -1006,11 +1105,11 @@ static int send_encode_frame(AVFormatContext* fmt, AVCodecContext* enc, AVStream
         int wret = av_interleaved_write_frame(fmt, pkt);
         av_packet_unref(pkt);
         if (wret < 0) {
-            av_packet_free(&pkt);
+            if (owned_pkt) av_packet_free(&owned_pkt);
             return wret;
         }
     }
-    av_packet_free(&pkt);
+    if (owned_pkt) av_packet_free(&owned_pkt);
     return 0;
 }
 
@@ -1036,6 +1135,11 @@ static void configure_h264_encoder(
     const bool is_mf = (std::strcmp(codec->name, "h264_mf") == 0);
     const bool is_x264 = (std::strcmp(codec->name, "libx264") == 0);
 
+    SYSTEM_INFO si = {};
+    GetSystemInfo(&si);
+    int logical_cpus = std::max(1, static_cast<int>(si.dwNumberOfProcessors));
+    int live_threads = std::clamp(logical_cpus / 2, 2, 6);
+
     ctx->width = w;
     ctx->height = h;
     ctx->time_base = AVRational{1, fps};
@@ -1052,8 +1156,14 @@ static void configure_h264_encoder(
         ctx->bit_rate = 0;
         av_opt_set(ctx->priv_data, "crf", "10", 0);
         if (is_x264) {
-            av_opt_set(ctx->priv_data, "preset", "veryfast", 0);
-            av_opt_set(ctx->priv_data, "tune", "zerolatency", 0);
+            if (live_zerolatency) {
+                ctx->thread_count = live_threads;
+                av_opt_set(ctx->priv_data, "preset", "superfast", 0);
+                av_opt_set(ctx->priv_data, "x264-params", "rc-lookahead=0:sync-lookahead=0:sliced-threads=0", 0);
+            } else {
+                av_opt_set(ctx->priv_data, "preset", "veryfast", 0);
+                av_opt_set(ctx->priv_data, "tune", "zerolatency", 0);
+            }
             av_opt_set(ctx->priv_data, "profile", "high444", 0);
         }
     } else if (is_mf) {
@@ -1095,9 +1205,12 @@ static void configure_h264_encoder(
             av_opt_set(ctx->priv_data, "crf", crf_buf, 0);
         }
         if (is_x264) {
-            av_opt_set(ctx->priv_data, "preset", live_zerolatency ? "veryfast" : "medium", 0);
             if (live_zerolatency) {
-                av_opt_set(ctx->priv_data, "tune", "zerolatency", 0);
+                ctx->thread_count = live_threads;
+                av_opt_set(ctx->priv_data, "preset", "superfast", 0);
+                av_opt_set(ctx->priv_data, "x264-params", "rc-lookahead=0:sync-lookahead=0:sliced-threads=0", 0);
+            } else {
+                av_opt_set(ctx->priv_data, "preset", "medium", 0);
             }
             av_opt_set(ctx->priv_data, "profile", "high", 0);
         }
@@ -1110,6 +1223,7 @@ static void configure_h264_encoder(
 static DWORD WINAPI session_thread_proc(LPVOID param) {
     auto* sess = static_cast<pre_session_s*>(param);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 
     int fps = sess->cfg.fps > 0 ? sess->cfg.fps : 30;
     int req_w = sess->cfg.width;
@@ -1308,24 +1422,71 @@ static DWORD WINAPI session_thread_proc(LPVOID param) {
     SwsContext* sws = sws_getContext(
         w, h, AV_PIX_FMT_BGRA,
         w, h, venc->pix_fmt,
-        SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT,
+        SWS_FAST_BILINEAR,
         nullptr, nullptr, nullptr);
     AVFrame* yuv_frame = av_frame_alloc();
     yuv_frame->format = venc->pix_fmt;
     yuv_frame->width = w;
     yuv_frame->height = h;
     av_frame_get_buffer(yuv_frame, 32);
+    if (yuv_frame->data[0]) {
+        for (int y = 0; y < h; ++y) {
+            std::memset(yuv_frame->data[0] + y * yuv_frame->linesize[0], 16, static_cast<size_t>(w));
+        }
+    }
+    const int chroma_h = (venc->pix_fmt == AV_PIX_FMT_YUV444P) ? h : (h + 1) / 2;
+    const int chroma_w = (venc->pix_fmt == AV_PIX_FMT_YUV444P) ? w : (venc->pix_fmt == AV_PIX_FMT_NV12 ? w : (w + 1) / 2);
+    if (yuv_frame->data[1]) {
+        for (int y = 0; y < chroma_h; ++y) {
+            std::memset(yuv_frame->data[1] + y * yuv_frame->linesize[1], 128, static_cast<size_t>(chroma_w));
+        }
+    }
+    if (yuv_frame->data[2]) {
+        for (int y = 0; y < chroma_h; ++y) {
+            std::memset(yuv_frame->data[2] + y * yuv_frame->linesize[2], 128, static_cast<size_t>(chroma_w));
+        }
+    }
 
-    std::vector<uint8_t> bgra_buf(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 0);
+    AVPacket* work_pkt = av_packet_alloc();
     std::vector<float> audio_interleaved;
     std::vector<float> ch_l, ch_r;
+
+    struct ScaleFrameCtx {
+        SwsContext* sws;
+        AVFrame* yuv;
+        int h;
+    } scale_ctx = {sws, yuv_frame, h};
+    auto on_pixels = [](const uint8_t* bgra, int stride, void* user) {
+        auto* ctx = static_cast<ScaleFrameCtx*>(user);
+        av_frame_make_writable(ctx->yuv);
+        const uint8_t* src_slices[1] = {bgra};
+        const int src_strides[1] = {stride};
+        sws_scale(ctx->sws, src_slices, src_strides, 0, ctx->h, ctx->yuv->data, ctx->yuv->linesize);
+    };
+
+    // Wait briefly (up to ~200ms) for initial WGC frame arrival so frame 0 starts cleanly on real pixels.
+    for (int wait_i = 0; wait_i < 20 && InterlockedCompareExchange(&sess->stop_flag, 0, 0) == 0; ++wait_i) {
+        if (capturer->grab_bgra_direct(sess->cfg.include_cursor != 0, on_pixels, &scale_ctx) == GrabResult::NewFrame) {
+            break;
+        }
+        Sleep(10);
+    }
+
+    HANDLE wait_timer = nullptr;
+    if (HMODULE k32 = GetModuleHandleA("kernel32.dll")) {
+        auto pCreateTimerEx = reinterpret_cast<PFN_CreateWaitableTimerExW>(
+            reinterpret_cast<void*>(GetProcAddress(k32, "CreateWaitableTimerExW")));
+        if (pCreateTimerEx) {
+            wait_timer = pCreateTimerEx(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        }
+    }
 
     LARGE_INTEGER freq = {}, prev_qpc = {};
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&prev_qpc);
 
     const double frame_interval_ms = 1000.0 / static_cast<double>(fps);
-    double accum_ms = 0.0;
+    double accum_ms = frame_interval_ms;
     int64_t next_vpts = 0;
     int64_t next_apts = 0;
 
@@ -1366,24 +1527,33 @@ static DWORD WINAPI session_thread_proc(LPVOID param) {
                 av_audio_fifo_read(afifo, reinterpret_cast<void**>(af->data), frame_sz);
                 af->pts = next_apts;
                 next_apts += frame_sz;
-                send_encode_frame(fmt, aenc, ast, af);
+                send_encode_frame(fmt, aenc, ast, af, work_pkt);
                 av_frame_free(&af);
             }
         }
 
         if (accum_ms < frame_interval_ms) {
-            Sleep(2);
+            double wait_ms = std::min(frame_interval_ms - accum_ms, 20.0);
+            if (wait_ms >= 0.5) {
+                if (wait_timer) {
+                    LARGE_INTEGER due = {};
+                    due.QuadPart = -static_cast<LONGLONG>(wait_ms * 10000.0);
+                    if (SetWaitableTimer(wait_timer, &due, 0, nullptr, nullptr, FALSE)) {
+                        WaitForSingleObject(wait_timer, 50);
+                    } else {
+                        Sleep(std::max<DWORD>(1, static_cast<DWORD>(wait_ms)));
+                    }
+                } else {
+                    Sleep(std::max<DWORD>(1, static_cast<DWORD>(wait_ms)));
+                }
+            }
             continue;
         }
 
-        capturer->grab_bgra(bgra_buf.data(), w * 4, sess->cfg.include_cursor != 0);
+        capturer->grab_bgra_direct(sess->cfg.include_cursor != 0, on_pixels, &scale_ctx);
         av_frame_make_writable(yuv_frame);
-        const uint8_t* src_slices[1] = {bgra_buf.data()};
-        const int src_strides[1] = {w * 4};
-        sws_scale(sws, src_slices, src_strides, 0, h, yuv_frame->data, yuv_frame->linesize);
-
         yuv_frame->pts = next_vpts++;
-        send_encode_frame(fmt, venc, vst, yuv_frame);
+        send_encode_frame(fmt, venc, vst, yuv_frame, work_pkt);
 
         accum_ms -= frame_interval_ms;
         if (accum_ms > frame_interval_ms * 3.0) {
@@ -1400,10 +1570,12 @@ static DWORD WINAPI session_thread_proc(LPVOID param) {
         LeaveCriticalSection(&sess->cs);
     }
 
+    if (wait_timer) CloseHandle(wait_timer);
     flush_encoder(fmt, venc, vst, nullptr);
     if (aenc && ast) flush_encoder(fmt, aenc, ast, nullptr);
     av_write_trailer(fmt);
 
+    av_packet_free(&work_pkt);
     av_frame_free(&yuv_frame);
     sws_freeContext(sws);
     if (afifo) av_audio_fifo_free(afifo);
