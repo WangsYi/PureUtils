@@ -228,6 +228,116 @@ func goStringFromCStr(ptr uintptr) string {
 	return string(buf[:n])
 }
 
+var (
+	modDXGIVideo           = windows.NewLazySystemDLL("dxgi.dll")
+	procCreateDXGIFactoryV = modDXGIVideo.NewProc("CreateDXGIFactory1")
+	hwGPUOnce              sync.Once
+	hwGPUCached            = true
+)
+
+type videoDXGIAdapterDesc1 struct {
+	Description           [128]uint16
+	VendorID              uint32
+	DeviceID              uint32
+	SubSysID              uint32
+	Revision              uint32
+	DedicatedVideoMemory  uintptr
+	DedicatedSystemMemory uintptr
+	SharedSystemMemory    uintptr
+	AdapterLuid           int64
+	Flags                 uint32
+}
+
+var videoIIDIDXGIFactory1 = windows.GUID{
+	Data1: 0x770aae78,
+	Data2: 0xf26f,
+	Data3: 0x4dba,
+	Data4: [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87},
+}
+
+func dxgiComVtbl(obj uintptr, slot int, args ...uintptr) uintptr {
+	vtbl := *(*uintptr)(unsafe.Pointer(obj))
+	fn := *(*uintptr)(unsafe.Pointer(vtbl + uintptr(slot)*unsafe.Sizeof(uintptr(0))))
+	full := make([]uintptr, 0, len(args)+1)
+	full = append(full, obj)
+	full = append(full, args...)
+	r, _, _ := syscall.SyscallN(fn, full...)
+	return r
+}
+
+func hasHardwareGPU() bool {
+	hwGPUOnce.Do(func() {
+		hwGPUCached = true
+		if procCreateDXGIFactoryV.Find() != nil {
+			return
+		}
+		var factory uintptr
+		hr, _, _ := procCreateDXGIFactoryV.Call(uintptr(unsafe.Pointer(&videoIIDIDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))
+		if int32(hr) < 0 || factory == 0 {
+			return
+		}
+		defer dxgiComVtbl(factory, 2) // Release
+
+		foundAny := false
+		for idx := uint32(0); idx < 16; idx++ {
+			var adapter uintptr
+			hrEnum := dxgiComVtbl(factory, 12, uintptr(idx), uintptr(unsafe.Pointer(&adapter)))
+			if int32(hrEnum) < 0 || adapter == 0 {
+				break
+			}
+			var desc videoDXGIAdapterDesc1
+			hrDesc := dxgiComVtbl(adapter, 10, uintptr(unsafe.Pointer(&desc)))
+			dxgiComVtbl(adapter, 2) // Release
+			if int32(hrDesc) < 0 {
+				continue
+			}
+			foundAny = true
+			// Skip Microsoft Basic Render Driver / software-only adapters.
+			if desc.Flags&2 != 0 || desc.VendorID == 0x1414 {
+				continue
+			}
+			hwGPUCached = true
+			return
+		}
+		if foundAny {
+			hwGPUCached = false
+		}
+	})
+	return hwGPUCached
+}
+
+func mpvOptionsForGPU(hwnd uintptr, hwGPU bool) [][2]string {
+	hwdec := "auto-safe"
+	if !hwGPU {
+		hwdec = "no"
+	}
+	opts := [][2]string{
+		{"wid", strconv.FormatInt(int64(hwnd), 10)},
+		{"hwdec", hwdec},
+		{"keep-open", "yes"},
+		{"osc", "no"},
+		{"osd-level", "0"},
+		{"input-default-bindings", "no"},
+		{"input-vo-keyboard", "no"},
+		{"background-color", "#0B0D12"},
+		{"audio-pitch-correction", "yes"},
+		{"sub-auto", "fuzzy"},
+		{"terminal", "no"},
+	}
+	if !hwGPU {
+		opts = append(opts,
+			[2]string{"vo", "gpu,direct3d"},
+			[2]string{"profile", "fast"},
+			[2]string{"scale", "bilinear"},
+			[2]string{"dscale", "bilinear"},
+			[2]string{"cscale", "bilinear"},
+			[2]string{"dither-depth", "no"},
+			[2]string{"deband", "no"},
+		)
+	}
+	return opts
+}
+
 func newMPVBackend(dllPath string, hwnd uintptr, cb BackendCallbacks) (*mpvBackend, error) {
 	h, err := windows.LoadLibrary(dllPath)
 	if err != nil {
@@ -254,19 +364,7 @@ func newMPVBackend(dllPath string, hwnd uintptr, cb BackendCallbacks) (*mpvBacke
 		doneCh: make(chan struct{}),
 	}
 
-	opts := [][2]string{
-		{"wid", strconv.FormatInt(int64(hwnd), 10)},
-		{"hwdec", "auto-safe"},
-		{"keep-open", "yes"},
-		{"osc", "no"},
-		{"osd-level", "0"},
-		{"input-default-bindings", "no"},
-		{"input-vo-keyboard", "no"},
-		{"background-color", "#0B0D12"},
-		{"audio-pitch-correction", "yes"},
-		{"sub-auto", "fuzzy"},
-		{"terminal", "no"},
-	}
+	opts := mpvOptionsForGPU(hwnd, hasHardwareGPU())
 	for _, kv := range opts {
 		kb, kp := cstr(kv[0])
 		vb, vp := cstr(kv[1])

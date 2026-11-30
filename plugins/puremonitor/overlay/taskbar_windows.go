@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"pureutils/pkg/purekit/config"
@@ -43,6 +44,7 @@ type taskbarOverlay struct {
 	visible        bool
 	menuOpen       bool
 	zRetryLeft     int
+	lastZEventTime time.Time
 	shellPID       uint32
 	fgHook         uintptr
 	menuHook       uintptr
@@ -233,9 +235,20 @@ func (t *taskbarOverlay) onWinEvent(event, evHwnd uintptr) {
 	if !t.visible || t.embedded || t.menuOpen || t.hwnd == 0 {
 		return
 	}
+	if t.zRetryLeft > 0 {
+		t.zRetryLeft = 2
+		return
+	}
+	now := time.Now()
+	if !t.lastZEventTime.IsZero() && now.Sub(t.lastZEventTime) < 120*time.Millisecond {
+		t.zRetryLeft = 2
+		procSetTimer.Call(t.hwnd, tbTimerZOrderRetry, 80, 0)
+		return
+	}
+	t.lastZEventTime = now
 	t.ensureZOrderFast()
-	t.zRetryLeft = 3
-	procSetTimer.Call(t.hwnd, tbTimerZOrderRetry, 40, 0)
+	t.zRetryLeft = 2
+	procSetTimer.Call(t.hwnd, tbTimerZOrderRetry, 80, 0)
 }
 
 func (t *taskbarOverlay) wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {

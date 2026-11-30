@@ -96,8 +96,14 @@ type Player struct {
 	progressBarW float32
 	volumeBarW   float32
 
-	tickStop chan struct{}
-	closed   atomic.Bool
+	tickStop      chan struct{}
+	closed        atomic.Bool
+	scanSeq       atomic.Uint64
+	lastTickSec   int64
+	lastTickBarPx int
+	lastTickDur   time.Duration
+	lastTickNatW  int
+	lastTickToast bool
 }
 
 // NewPlayer creates a PureVideo Player instance.
@@ -162,6 +168,7 @@ func (p *Player) OpenPath(path string) {
 		return
 	}
 	if info.IsDir() {
+		p.scanSeq.Add(1)
 		items := ScanVideoDir(path, p.prefs.Sort, p.prefs.SortDesc)
 		p.dir = path
 		p.items = items
@@ -179,22 +186,54 @@ func (p *Player) OpenPath(path string) {
 	}
 
 	dir := filepath.Dir(path)
-	items := ScanVideoDir(dir, p.prefs.Sort, p.prefs.SortDesc)
-	idx := -1
-	for i, it := range items {
-		if strings.EqualFold(it, path) {
-			idx = i
-			break
+	if p.cb.Headless {
+		items := ScanVideoDir(dir, p.prefs.Sort, p.prefs.SortDesc)
+		idx := -1
+		for i, it := range items {
+			if strings.EqualFold(it, path) {
+				idx = i
+				break
+			}
 		}
+		if idx < 0 {
+			items = append([]string{path}, items...)
+			idx = 0
+		}
+		p.dir = dir
+		p.items = items
+		p.idx = idx
+		p.loadItem(path)
+		return
 	}
-	if idx < 0 {
-		items = append([]string{path}, items...)
-		idx = 0
-	}
+
+	sortMode, sortDesc := p.prefs.Sort, p.prefs.SortDesc
+	seq := p.scanSeq.Add(1)
 	p.dir = dir
-	p.items = items
-	p.idx = idx
+	p.items = []string{path}
+	p.idx = 0
 	p.loadItem(path)
+	go func() {
+		items := ScanVideoDir(dir, sortMode, sortDesc)
+		idx := -1
+		for i, it := range items {
+			if strings.EqualFold(it, path) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			items = append([]string{path}, items...)
+			idx = 0
+		}
+		mygo.RunOnMain(func() {
+			if p.closed.Load() || p.scanSeq.Load() != seq || !strings.EqualFold(p.path, path) {
+				return
+			}
+			p.items = items
+			p.idx = idx
+			p.invalidate()
+		})
+	}()
 }
 
 func (p *Player) loadItem(path string) {
@@ -211,6 +250,11 @@ func (p *Player) loadItem(path string) {
 	p.subDelay = 0
 	p.subVisible = true
 	p.state = StateLoading
+	p.lastTickSec = -1
+	p.lastTickBarPx = -1
+	p.lastTickDur = 0
+	p.lastTickNatW = 0
+	p.lastTickToast = false
 	p.updateTitle()
 
 	if err := p.ensureBackend(); err != nil {
@@ -488,6 +532,35 @@ func (p *Player) updateTitle() {
 	}
 }
 
+func shouldRepaintPlaybackTick(
+	pos, dur time.Duration,
+	barW float32,
+	natW int,
+	toastActive bool,
+	prevSec int64,
+	prevBarPx int,
+	prevDur time.Duration,
+	prevNatW int,
+	prevToast bool,
+) (repaint bool, nextSec int64, nextBarPx int) {
+	if pos < 0 {
+		pos = 0
+	}
+	sec := int64(pos / time.Second)
+	barPx := -1
+	if dur > 0 && barW > 0 {
+		frac := pos.Seconds() / dur.Seconds()
+		if frac < 0 {
+			frac = 0
+		} else if frac > 1 {
+			frac = 1
+		}
+		barPx = int(math.Round(frac * float64(barW) / 2.0))
+	}
+	repaint = sec != prevSec || barPx != prevBarPx || dur != prevDur || natW != prevNatW || toastActive != prevToast
+	return repaint, sec, barPx
+}
+
 func (p *Player) startTicker() {
 	if p.cb.Headless || p.tickStop != nil {
 		return
@@ -495,7 +568,7 @@ func (p *Player) startTicker() {
 	stop := make(chan struct{})
 	p.tickStop = stop
 	go func() {
-		t := time.NewTicker(200 * time.Millisecond)
+		t := time.NewTicker(500 * time.Millisecond)
 		defer t.Stop()
 		for {
 			select {
@@ -514,7 +587,19 @@ func (p *Player) startTicker() {
 						if p.natW == 0 {
 							p.natW, p.natH = p.backend.NativeSize()
 						}
-						p.invalidate()
+						toastActive := p.toast != "" && time.Now().Before(p.toastTill)
+						repaint, sec, barPx := shouldRepaintPlaybackTick(
+							p.pos, p.dur, p.progressBarW, p.natW, toastActive,
+							p.lastTickSec, p.lastTickBarPx, p.lastTickDur, p.lastTickNatW, p.lastTickToast,
+						)
+						if repaint {
+							p.lastTickSec = sec
+							p.lastTickBarPx = barPx
+							p.lastTickDur = p.dur
+							p.lastTickNatW = p.natW
+							p.lastTickToast = toastActive
+							p.invalidate()
+						}
 					}
 				})
 			}
@@ -754,6 +839,7 @@ func (p *Player) rescanDir() {
 	if p.dir == "" {
 		return
 	}
+	p.scanSeq.Add(1)
 	items := ScanVideoDir(p.dir, p.prefs.Sort, p.prefs.SortDesc)
 	p.items = items
 	for i, it := range items {

@@ -251,12 +251,9 @@ func Beep() {
 	procMessageBeep.Call(0)
 }
 
-// TrimWorkingSet runs a GC pass, returns unused Go heap spans to Windows, and trims process working set pages.
+// TrimWorkingSet runs a GC pass and returns unused Go heap spans to Windows
+// without paging out code/DLL working-set pages.
 func TrimWorkingSet() {
 	runtime.GC()
 	debug.FreeOSMemory()
-	h, _, _ := procGetCurrentProcess.Call()
-	if h != 0 {
-		procSetProcessWorkingSetSize.Call(h, ^uintptr(0), ^uintptr(0))
-	}
 }

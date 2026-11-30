@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -622,5 +623,49 @@ func TestPureShotOverlayDelegatesRecordViaBus(t *testing.T) {
 	}
 	if gotReq.Action != "region_rect" || gotReq.Rect != wantRect {
 		t.Fatalf("got Bus request %+v, want action=region_rect rect=%+v", gotReq, wantRect)
+	}
+}
+
+func TestCaptureSessionMagnifierCaching(t *testing.T) {
+	p := NewPlugin()
+	cfg := config.DefaultPureShotConfig()
+	cfg.Capture.ShowMagnifier = true
+	_ = p.ApplyConfig(cfg)
+
+	frame := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	frame.SetRGBA(10, 12, color.RGBA{R: 200, G: 100, B: 50, A: 255})
+	magBuf := image.NewRGBA(image.Rect(0, 0, 120, 120))
+	s := &captureSession{
+		plugin:       p,
+		frame:        frame,
+		monitor:      platform.Monitor{Bounds: core.RectI{W: 64, H: 64}},
+		magnifier:    ui.NewBitmap(magBuf),
+		magnifierBuf: magBuf,
+		magnifierPX:  math.MinInt,
+		magnifierPY:  math.MinInt,
+	}
+
+	s.updateMagnifier(core.Point{X: 10.2, Y: 12.1})
+	if s.magnifierPX != 10 || s.magnifierPY != 12 {
+		t.Fatalf("cached pos = (%d,%d), want (10,12)", s.magnifierPX, s.magnifierPY)
+	}
+	if s.magnifierColor != (color.RGBA{R: 200, G: 100, B: 50, A: 255}) {
+		t.Fatalf("magnifierColor = %+v", s.magnifierColor)
+	}
+
+	// Same rounded pixel should short-circuit without overwriting magnifierColor.
+	frame.SetRGBA(10, 12, color.RGBA{R: 1, G: 2, B: 3, A: 255})
+	s.updateMagnifier(core.Point{X: 10.4, Y: 11.8})
+	if s.magnifierColor != (color.RGBA{R: 200, G: 100, B: 50, A: 255}) {
+		t.Fatalf("expected same-pixel update to short-circuit, got %+v", s.magnifierColor)
+	}
+
+	s.mode = modeAnnotate
+	if s.magnifierVisible() {
+		t.Fatal("magnifier should be hidden during modeAnnotate")
+	}
+	s.resetSelection()
+	if s.magnifierPX != math.MinInt || s.magnifierPY != math.MinInt {
+		t.Fatalf("resetSelection should invalidate magnifier cache")
 	}
 }

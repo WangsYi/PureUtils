@@ -101,6 +101,10 @@ type historyView struct {
 	previewBitmap    *ui.Bitmap
 	previewImgW      float32
 	previewImgH      float32
+	checkerBmp       *ui.Bitmap
+	checkerW         int
+	checkerH         int
+	checkerDark      bool
 	thumbCache       map[int64]*ui.Bitmap
 	thumbLoading     map[int64]bool
 	previewCache     map[int64]cachedPreview
@@ -531,6 +535,11 @@ func (h *historyView) clearImageCaches() {
 	h.previewImgW = 0
 	h.previewImgH = 0
 	h.previewLoadingID = 0
+	if h.checkerBmp != nil {
+		h.checkerBmp.ReleasePixels()
+		h.checkerBmp = nil
+		h.checkerW, h.checkerH = 0, 0
+	}
 }
 
 func (h *historyView) putThumbCache(id int64, bmp *ui.Bitmap) {
@@ -1324,28 +1333,78 @@ func (h *historyView) previewPane(c *ui.Context, pal pureui.Palette) {
 	})
 }
 
+func buildClipCheckerImage(w, h int, dark bool) *image.RGBA {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	const cell = 12
+	r1, g1, b1 := uint8(18), uint8(22), uint8(32)
+	r2, g2, b2 := uint8(24), uint8(29), uint8(42)
+	if !dark {
+		r1, g1, b1 = 237, 241, 247
+		r2, g2, b2 = 226, 232, 242
+	}
+	stride := w * 4
+	evenRow := make([]byte, stride)
+	oddRow := make([]byte, stride)
+	for x := 0; x < w; x++ {
+		o := x * 4
+		if (x/cell)%2 == 0 {
+			evenRow[o], evenRow[o+1], evenRow[o+2], evenRow[o+3] = r1, g1, b1, 255
+			oddRow[o], oddRow[o+1], oddRow[o+2], oddRow[o+3] = r2, g2, b2, 255
+		} else {
+			evenRow[o], evenRow[o+1], evenRow[o+2], evenRow[o+3] = r2, g2, b2, 255
+			oddRow[o], oddRow[o+1], oddRow[o+2], oddRow[o+3] = r1, g1, b1, 255
+		}
+	}
+	for y := 0; y < h; y++ {
+		src := evenRow
+		if (y/cell)%2 != 0 {
+			src = oddRow
+		}
+		copy(img.Pix[y*img.Stride:y*img.Stride+stride], src)
+	}
+	return img
+}
+
+func buildClipCheckerBitmap(w, h int, dark bool) *ui.Bitmap {
+	img := buildClipCheckerImage(w, h, dark)
+	if img == nil {
+		return nil
+	}
+	return ui.NewBitmap(img)
+}
+
+func (h *historyView) ensureCheckerBitmap(w, hPx int, dark bool) *ui.Bitmap {
+	if w <= 0 || hPx <= 0 {
+		return nil
+	}
+	if h.checkerBmp != nil && h.checkerW == w && h.checkerH == hPx && h.checkerDark == dark {
+		return h.checkerBmp
+	}
+	if h.checkerBmp != nil {
+		h.checkerBmp.ReleasePixels()
+	}
+	h.checkerBmp = buildClipCheckerBitmap(w, hPx, dark)
+	h.checkerW, h.checkerH, h.checkerDark = w, hPx, dark
+	return h.checkerBmp
+}
+
 func (h *historyView) drawImageStage(c *ui.Context, rec *Record, pal pureui.Palette, maxH float32) {
 	box := ui.Box(c).Grow(1).MinHeight(110)
 	if maxH > 0 {
 		box.MaxHeight(maxH)
 	}
 	box.Radius(9).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
-		const tile = float32(12)
 		c1 := ui.RGB(18, 22, 32)
-		c2 := ui.RGB(24, 29, 42)
 		if !pal.Dark {
 			c1 = ui.RGB(237, 241, 247)
-			c2 = ui.RGB(226, 232, 242)
 		}
-		p.Fill(r, c1, 0)
-		for rowIdx := 0; float32(rowIdx)*tile < r.H; rowIdx++ {
-			for colIdx := 0; float32(colIdx)*tile < r.W; colIdx++ {
-				if (rowIdx+colIdx)%2 == 1 {
-					tx := r.X + float32(colIdx)*tile
-					ty := r.Y + float32(rowIdx)*tile
-					p.Fill(ui.Rect{X: tx, Y: ty, W: minf(tile, r.X+r.W-tx), H: minf(tile, r.Y+r.H-ty)}, c2, 0)
-				}
-			}
+		if bmp := h.ensureCheckerBitmap(int(r.W+0.5), int(r.H+0.5), pal.Dark); bmp != nil {
+			p.Image(bmp, r, ui.FillBox)
+		} else {
+			p.Fill(r, c1, 0)
 		}
 
 		iw, ih := h.previewImgW, h.previewImgH
@@ -1367,11 +1426,13 @@ func (h *historyView) drawImageStage(c *ui.Context, rec *Record, pal pureui.Pale
 				W: dw,
 				H: dh,
 			}
-			shadowCol := ui.RGBA(0, 0, 0, 0.36)
-			if !pal.Dark {
-				shadowCol = ui.RGBA(15, 23, 42, 0.18)
+			if p.Accelerated() {
+				shadowCol := ui.RGBA(0, 0, 0, 0.36)
+				if !pal.Dark {
+					shadowCol = ui.RGBA(15, 23, 42, 0.18)
+				}
+				p.Shadow(imgRect, 6, 0, 8, 22, 0, shadowCol)
 			}
-			p.Shadow(imgRect, 6, 0, 8, 22, 0, shadowCol)
 			p.Clip(imgRect, 6, func() {
 				p.Image(h.previewBitmap, imgRect, ui.FillBox)
 			})
@@ -1950,14 +2011,27 @@ func (h *historyView) invalidate() {
 }
 
 func (h *historyView) closeWindow() {
+	if h.closed {
+		return
+	}
 	h.closed = true
 	h.stopTimers()
-	if h.plugin != nil {
-		h.plugin.closeHistoryPreview()
+	h.confirmClear = false
+	h.suppressBlur = false
+	if h.plugin == nil || h.plugin.headless() {
+		if h.plugin != nil {
+			h.plugin.closeHistoryPreview()
+		}
+		if h.win != nil {
+			h.win.Close()
+		}
+		return
 	}
-	if h.win != nil {
-		h.win.Close()
+	h.plugin.hideHistoryPreview()
+	if h.win != nil && !h.win.IsDestroyed() {
+		h.win.Hide()
 	}
+	h.plugin.notifyWindowHidden()
 }
 
 func timeAgo(unix int64) string {
@@ -2045,16 +2119,36 @@ func (a *Plugin) ShowHistory() {
 	if a.headless() {
 		return
 	}
-	if a.win != nil {
+	if a.win != nil && !a.win.IsDestroyed() {
 		h := a.view
 		if h == nil {
 			return
 		}
+		wasVisible := a.win.IsVisible()
+		h.closed = false
 		h.compact = true
-		h.query = ""
-		h.Reload()
+		h.confirmClear = false
 		h.suppressBlur = false
-		if !a.win.IsVisible() {
+		dirty := a.historyDirty.Swap(false)
+		if dirty || h.query != "" || len(h.allItems) == 0 {
+			h.query = ""
+			h.filter = 0
+			h.Reload()
+		} else {
+			h.status = ""
+			h.pendingToast = ""
+			if h.filter != 0 {
+				h.filter = 0
+				h.applyFilter(false)
+			}
+			if len(h.items) > 0 {
+				h.selected = 0
+				h.list.ScrollTo(0, ui.Start)
+			} else {
+				h.selected = -1
+			}
+		}
+		if !wasVisible {
 			h.previousForeground = platform.ForegroundWindow()
 		}
 		a.win.Show()
@@ -2072,6 +2166,7 @@ func (a *Plugin) ShowHistory() {
 		return
 	}
 
+	a.historyDirty.Store(false)
 	h := newCompactHistoryView(a)
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:             i18n.S("PureClip 剪贴板历史", "PureClip Clipboard History"),
@@ -2100,7 +2195,7 @@ func (a *Plugin) ShowHistory() {
 		if a.previewWin != nil && a.previewWin.IsFocused() {
 			return
 		}
-		win.Close()
+		h.closeWindow()
 	})
 	win.OnHide(func() {
 		a.hideHistoryPreview()
@@ -2108,6 +2203,7 @@ func (a *Plugin) ShowHistory() {
 	win.OnClose(func(_ *mygo.CloseEvent) {
 		h.closed = true
 		h.stopTimers()
+		h.clearImageCaches()
 		a.closeHistoryPreview()
 		if a.win == win {
 			a.win = nil
@@ -2123,7 +2219,6 @@ func (a *Plugin) ShowHistory() {
 	a.win = win
 	a.view = h
 	h.previousForeground = platform.ForegroundWindow()
-	h.Reload()
 	a.placePanel(win, compactHistoryWidth, compactHistoryHeight)
 	win.Show()
 	win.Focus()

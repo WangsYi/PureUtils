@@ -28,11 +28,36 @@ type Engine struct {
 	sensorTrack  *SensorTracker
 	history      *HistoryRing
 
-	sensorDir     string
-	pawnEnabled   bool
-	selectedNIC   string
-	lastDiskCheck time.Time
-	cachedDiskT   []DiskTemperatureReading
+	sensorDir           string
+	pawnEnabled         bool
+	selectedNIC         string
+	lastDiskCheck       time.Time
+	diskTempDeniedUntil time.Time
+	cachedDiskT         []DiskTemperatureReading
+}
+
+// SampleOptions controls which telemetry subsystems Engine collects during a tick.
+type SampleOptions struct {
+	IncludeProcs    bool
+	IncludeDiskIO   bool
+	IncludeDiskTemp bool
+	IncludeGPU      bool
+	IncludeCPUTemp  bool
+	IncludeNet      bool
+	IncludeSensors  bool
+}
+
+// FullSampleOptions returns SampleOptions with all hardware subsystems enabled.
+func FullSampleOptions(includeProcs bool) SampleOptions {
+	return SampleOptions{
+		IncludeProcs:    includeProcs,
+		IncludeDiskIO:   true,
+		IncludeDiskTemp: true,
+		IncludeGPU:      true,
+		IncludeCPUTemp:  true,
+		IncludeNet:      true,
+		IncludeSensors:  true,
+	}
 }
 
 // NewEngine creates a hardware & telemetry collector engine.
@@ -123,13 +148,25 @@ func (e *Engine) HelperServer() *HelperServer {
 
 // Sample performs one full telemetry collection tick and updates history/sensors.
 func (e *Engine) Sample() SystemSnapshot {
-	return e.SampleDetailed(true)
+	return e.SampleWithOptions(FullSampleOptions(true))
 }
 
 // SampleDetailed performs a telemetry collection tick; includeProcs controls expensive per-process enumeration.
 func (e *Engine) SampleDetailed(includeProcs bool) SystemSnapshot {
+	return e.SampleWithOptions(FullSampleOptions(includeProcs))
+}
+
+// SampleWithOptions collects only the requested telemetry subsystems and updates history/lastSnapshot.
+func (e *Engine) SampleWithOptions(opts SampleOptions) SystemSnapshot {
 	now := time.Now()
-	inv := e.Inventory()
+	var inv HardwareInventory
+	if opts.IncludeGPU || opts.IncludeDiskTemp || opts.IncludeSensors || opts.IncludeCPUTemp {
+		inv = e.Inventory()
+	} else {
+		e.mu.RLock()
+		inv = e.inventory
+		e.mu.RUnlock()
+	}
 
 	e.mu.RLock()
 	selNIC := e.selectedNIC
@@ -139,10 +176,19 @@ func (e *Engine) SampleDetailed(includeProcs bool) SystemSnapshot {
 
 	cpuPct, perCore, cpuFreq := e.cpuSampler.sampleCPU()
 	mem := readMemoryStatus()
-	commitUsed, commitTotal, procCnt, thrCnt, hndCnt := readPerformanceCounts()
-	topCPU, topRAM := e.cpuSampler.sampleTopProcesses(now, includeProcs)
-	downBps, upBps, totDown, totUp, activeNIC := e.netSampler.sample(selNIC, now)
-	pdhRes := e.pdhSampler.sample()
+	var commitUsed, commitTotal uint64
+	var procCnt, thrCnt, hndCnt uint32
+	if opts.IncludeProcs || opts.IncludeSensors {
+		commitUsed, commitTotal, procCnt, thrCnt, hndCnt = readPerformanceCounts()
+	}
+	topCPU, topRAM := e.cpuSampler.sampleTopProcesses(now, opts.IncludeProcs)
+	var downBps, upBps float64
+	var totDown, totUp uint64
+	var activeNIC string
+	if opts.IncludeNet {
+		downBps, upBps, totDown, totUp, activeNIC = e.netSampler.sample(selNIC, now)
+	}
+	pdhRes := e.pdhSampler.sample(opts.IncludeDiskIO, opts.IncludeGPU)
 	bat := readBatteryStatus()
 	uptime := readSystemUptime()
 
@@ -184,70 +230,75 @@ func (e *Engine) SampleDetailed(includeProcs bool) SystemSnapshot {
 		PerPIDGPU:        pdhRes.PerPIDGPU,
 	}
 
-	// Merge GPU metrics: vendor native (NVML / ADL) + PDH + DXGI VRAM inventory.
 	var gpus []GPULive
-	nvGpus := e.nvmlSampler.sample()
-	amdGpus, adlCPUTemp, adlCPUPower := e.adlSampler.sample()
-	gpus = append(gpus, nvGpus...)
-	gpus = append(gpus, amdGpus...)
+	var adlCPUTemp, adlCPUPower float64
+	if opts.IncludeGPU {
+		nvGpus := e.nvmlSampler.sample()
+		var amdGpus []GPULive
+		amdGpus, adlCPUTemp, adlCPUPower = e.adlSampler.sample()
+		gpus = append(gpus, nvGpus...)
+		gpus = append(gpus, amdGpus...)
 
-	// Enrich or append Intel/fallback GPU from DXGI + PDH.
-	for _, hwGPU := range inv.GPUs {
-		matched := false
-		for i := range gpus {
-			if strings.EqualFold(gpus[i].Vendor, hwGPU.Vendor) ||
-				strings.Contains(strings.ToLower(hwGPU.Name), strings.ToLower(gpus[i].Name)) ||
-				strings.Contains(strings.ToLower(gpus[i].Name), strings.ToLower(hwGPU.Name)) {
-				matched = true
-				if gpus[i].VRAMTotalMB == 0 {
-					gpus[i].VRAMTotalMB = float64(hwGPU.VRAMMB)
+		// Enrich or append Intel/fallback GPU from DXGI + PDH.
+		for _, hwGPU := range inv.GPUs {
+			matched := false
+			for i := range gpus {
+				if strings.EqualFold(gpus[i].Vendor, hwGPU.Vendor) ||
+					strings.Contains(strings.ToLower(hwGPU.Name), strings.ToLower(gpus[i].Name)) ||
+					strings.Contains(strings.ToLower(gpus[i].Name), strings.ToLower(hwGPU.Name)) {
+					matched = true
+					if gpus[i].VRAMTotalMB == 0 {
+						gpus[i].VRAMTotalMB = float64(hwGPU.VRAMMB)
+					}
+					if gpus[i].Load3D == 0 && pdhRes.GPU3DPct > 0 {
+						gpus[i].Load3D = pdhRes.GPU3DPct
+					}
+					if gpus[i].LoadVideo == 0 {
+						gpus[i].LoadVideo = pdhRes.GPUVideoPct
+					}
+					if gpus[i].LoadCopy == 0 {
+						gpus[i].LoadCopy = pdhRes.GPUCopyPct
+					}
+					if gpus[i].VRAMUsedMB == 0 && pdhRes.VRAMUsedMB > 0 {
+						gpus[i].VRAMUsedMB = pdhRes.VRAMUsedMB
+					}
+					break
 				}
-				if gpus[i].Load3D == 0 && pdhRes.GPU3DPct > 0 {
-					gpus[i].Load3D = pdhRes.GPU3DPct
+			}
+			if !matched {
+				src := "PDH"
+				if hwGPU.Vendor == "Intel" && e.igclSampler.available() {
+					src = "IGCL+PDH"
 				}
-				if gpus[i].LoadVideo == 0 {
-					gpus[i].LoadVideo = pdhRes.GPUVideoPct
-				}
-				if gpus[i].LoadCopy == 0 {
-					gpus[i].LoadCopy = pdhRes.GPUCopyPct
-				}
-				if gpus[i].VRAMUsedMB == 0 && pdhRes.VRAMUsedMB > 0 {
-					gpus[i].VRAMUsedMB = pdhRes.VRAMUsedMB
-				}
-				break
+				gpus = append(gpus, GPULive{
+					Name:        hwGPU.Name,
+					Vendor:      hwGPU.Vendor,
+					Load3D:      pdhRes.GPU3DPct,
+					LoadVideo:   pdhRes.GPUVideoPct,
+					LoadCopy:    pdhRes.GPUCopyPct,
+					VRAMUsedMB:  pdhRes.VRAMUsedMB,
+					VRAMTotalMB: float64(hwGPU.VRAMMB),
+					Source:      src,
+				})
 			}
 		}
-		if !matched {
-			src := "PDH"
-			if hwGPU.Vendor == "Intel" && e.igclSampler.available() {
-				src = "IGCL+PDH"
-			}
+		if len(gpus) == 0 && (pdhRes.GPU3DPct > 0 || pdhRes.VRAMUsedMB > 0) {
 			gpus = append(gpus, GPULive{
-				Name:        hwGPU.Name,
-				Vendor:      hwGPU.Vendor,
-				Load3D:      pdhRes.GPU3DPct,
-				LoadVideo:   pdhRes.GPUVideoPct,
-				LoadCopy:    pdhRes.GPUCopyPct,
-				VRAMUsedMB:  pdhRes.VRAMUsedMB,
-				VRAMTotalMB: float64(hwGPU.VRAMMB),
-				Source:      src,
+				Name:       "GPU",
+				Load3D:     pdhRes.GPU3DPct,
+				LoadVideo:  pdhRes.GPUVideoPct,
+				LoadCopy:   pdhRes.GPUCopyPct,
+				VRAMUsedMB: pdhRes.VRAMUsedMB,
+				Source:     "PDH",
 			})
 		}
+		snap.GPUs = gpus
+	} else if opts.IncludeCPUTemp {
+		_, adlCPUTemp, adlCPUPower = e.adlSampler.sample()
 	}
-	if len(gpus) == 0 && (pdhRes.GPU3DPct > 0 || pdhRes.VRAMUsedMB > 0) {
-		gpus = append(gpus, GPULive{
-			Name:       "GPU",
-			Load3D:     pdhRes.GPU3DPct,
-			LoadVideo:  pdhRes.GPUVideoPct,
-			LoadCopy:   pdhRes.GPUCopyPct,
-			VRAMUsedMB: pdhRes.VRAMUsedMB,
-			Source:     "PDH",
-		})
-	}
-	snap.GPUs = gpus
 
 	// Tier-2 PawnIO + SMART disk temp: try direct PawnIO first, else merge from elevated helper.
-	if pawnEnabled && pr != nil {
+	if opts.IncludeCPUTemp && pawnEnabled && pr != nil {
 		if t, p, ok := pr.Sample(now); ok {
 			snap.CPUTempC = t
 			snap.CPUPowerW = p
@@ -255,12 +306,21 @@ func (e *Engine) SampleDetailed(includeProcs bool) SystemSnapshot {
 		}
 	}
 
-	// Try direct StorageDeviceTemperatureProperty every 5 seconds (succeeds if elevated).
-	if now.Sub(e.lastDiskCheck) >= 5*time.Second {
-		e.lastDiskCheck = now
-		e.cachedDiskT = QueryDiskTemperatures(len(inv.Disks) + 4)
+	var diskTemps []DiskTemperatureReading
+	if opts.IncludeDiskTemp {
+		// Try direct StorageDeviceTemperatureProperty every 5 seconds, backing off on ERROR_ACCESS_DENIED.
+		if now.Sub(e.lastDiskCheck) >= 5*time.Second && now.After(e.diskTempDeniedUntil) {
+			e.lastDiskCheck = now
+			temps, denied := QueryDiskTemperaturesEx(len(inv.Disks) + 4)
+			e.cachedDiskT = temps
+			if denied && len(temps) == 0 {
+				e.diskTempDeniedUntil = now.Add(5 * time.Minute)
+			} else {
+				e.diskTempDeniedUntil = time.Time{}
+			}
+		}
+		diskTemps = e.cachedDiskT
 	}
-	diskTemps := e.cachedDiskT
 
 	// Merge helper frame if available.
 	e.helperMu.Lock()
@@ -268,27 +328,31 @@ func (e *Engine) SampleDetailed(includeProcs bool) SystemSnapshot {
 	e.helperMu.Unlock()
 	if srv != nil && srv.Connected() {
 		snap.HelperConnected = true
-		if hf, ok := srv.Latest(); ok {
-			if snap.CPUTempC == 0 && hf.CPUTempC > 0 {
-				snap.CPUTempC = hf.CPUTempC
-			}
-			if snap.CPUPowerW == 0 && hf.CPUPowerW > 0 {
-				snap.CPUPowerW = hf.CPUPowerW
-			}
-			if hf.PawnIO {
-				snap.PawnIOActive = true
-			}
-			if len(diskTemps) == 0 && len(hf.DiskTemps) > 0 {
-				diskTemps = hf.DiskTemps
+		if opts.IncludeCPUTemp || opts.IncludeDiskTemp || opts.IncludeSensors {
+			if hf, ok := srv.Latest(); ok {
+				if snap.CPUTempC == 0 && hf.CPUTempC > 0 {
+					snap.CPUTempC = hf.CPUTempC
+				}
+				if snap.CPUPowerW == 0 && hf.CPUPowerW > 0 {
+					snap.CPUPowerW = hf.CPUPowerW
+				}
+				if hf.PawnIO {
+					snap.PawnIOActive = true
+				}
+				if opts.IncludeDiskTemp && len(diskTemps) == 0 && len(hf.DiskTemps) > 0 {
+					diskTemps = hf.DiskTemps
+				}
 			}
 		}
 	}
 	// Fall back to AMD ADL APU package temp/power when PawnIO or elevated helper is unavailable.
-	if snap.CPUTempC <= 0 && adlCPUTemp > 0 {
-		snap.CPUTempC = adlCPUTemp
-	}
-	if snap.CPUPowerW <= 0 && adlCPUPower > 0 {
-		snap.CPUPowerW = adlCPUPower
+	if opts.IncludeCPUTemp {
+		if snap.CPUTempC <= 0 && adlCPUTemp > 0 {
+			snap.CPUTempC = adlCPUTemp
+		}
+		if snap.CPUPowerW <= 0 && adlCPUPower > 0 {
+			snap.CPUPowerW = adlCPUPower
+		}
 	}
 
 	for _, dt := range diskTemps {
@@ -320,8 +384,10 @@ func (e *Engine) SampleDetailed(includeProcs bool) SystemSnapshot {
 		}
 	}
 
-	snap.Sensors = e.buildSensors(snap)
-	e.sensorTrack.Track(snap.Sensors)
+	if opts.IncludeSensors {
+		snap.Sensors = e.buildSensors(snap)
+		e.sensorTrack.Track(snap.Sensors)
+	}
 	e.history.RecordSnapshot(snap)
 
 	e.mu.Lock()

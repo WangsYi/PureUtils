@@ -245,6 +245,53 @@ func (d *Detector) recordRecentLocked(exe, title string, now time.Time) {
 	d.recent = filtered
 }
 
+// IsWhitelisted reports whether fg matches a user-configured whitelist executable
+// and is not excluded by PureUtils or user blacklist rules.
+func (d *Detector) IsWhitelisted(fg ForegroundInfo) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	exe := normalizeExeName(fg.ExeName)
+	if exe == "" && fg.ExePath != "" {
+		exe = normalizeExeName(filepath.Base(fg.ExePath))
+	}
+	if exe == "" || exe == "pureutils" || d.blacklist[exe] {
+		return false
+	}
+	return d.whitelist[exe]
+}
+
+// NeedsGPUTelemetry reports whether evaluating fg for auto game detection can
+// actually be decided by GPU 3D/Video counters (score >= 55 requires at least
+// one non-GPU signal because max GPU score is 45).
+func (d *Detector) NeedsGPUTelemetry(fg ForegroundInfo) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	exe := normalizeExeName(fg.ExeName)
+	if exe == "" && fg.ExePath != "" {
+		exe = normalizeExeName(filepath.Base(fg.ExePath))
+	}
+	if exe == "" || exe == "pureutils" || d.blacklist[exe] || d.whitelist[exe] {
+		return false
+	}
+	if !d.autoDetect || defaultIgnoredProcesses[exe] {
+		return false
+	}
+	return fg.D3DFullscreen || fg.Fullscreen || fg.FPS >= 5 || hasKnownGamePathHint(fg.ExePath)
+}
+
+func hasKnownGamePathHint(exePath string) bool {
+	if exePath == "" {
+		return false
+	}
+	lp := strings.ToLower(exePath)
+	for _, hint := range knownGamePathHints {
+		if strings.Contains(lp, hint) {
+			return true
+		}
+	}
+	return false
+}
+
 // ScoreGameCandidate computes a confidence score [0..120] indicating whether fg is a running game.
 func ScoreGameCandidate(fg ForegroundInfo) int {
 	// Reject pure video playback (high video decode, low 3D).
@@ -274,14 +321,8 @@ func ScoreGameCandidate(fg ForegroundInfo) int {
 		score += 15
 	}
 
-	if fg.ExePath != "" {
-		lp := strings.ToLower(fg.ExePath)
-		for _, hint := range knownGamePathHints {
-			if strings.Contains(lp, hint) {
-				score += 25
-				break
-			}
-		}
+	if hasKnownGamePathHint(fg.ExePath) {
+		score += 25
 	}
 	return score
 }

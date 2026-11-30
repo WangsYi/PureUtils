@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo"
@@ -42,9 +43,17 @@ type rankedLauncherItem struct {
 	order int
 }
 
+func (a *App) launcherOpen() bool {
+	if a.headless {
+		return a.launcherView != nil && !a.launcherView.closed
+	}
+	return a.launcherWin != nil && !a.launcherWin.IsDestroyed() && a.launcherWin.IsVisible() &&
+		a.launcherView != nil && !a.launcherView.closed
+}
+
 // ToggleLauncher opens the global plugin launcher, or closes it if already open.
 func (a *App) ToggleLauncher() {
-	if a.launcherWin != nil || (a.launcherView != nil && !a.launcherView.closed) {
+	if a.launcherOpen() {
 		a.closeLauncher()
 		return
 	}
@@ -54,11 +63,10 @@ func (a *App) ToggleLauncher() {
 func (a *App) closeLauncher() {
 	if a.launcherView != nil {
 		a.launcherView.closeWindow()
-	} else if a.launcherWin != nil {
-		win := a.launcherWin
-		a.launcherWin = nil
+	} else if a.launcherWin != nil && !a.launcherWin.IsDestroyed() {
 		if !a.headless {
-			win.Close()
+			a.launcherWin.Hide()
+			a.NotifyWindowClosed()
 		}
 	}
 }
@@ -72,63 +80,110 @@ func (a *App) ShowLauncher() {
 		}
 		return
 	}
-	if a.launcherWin != nil {
+	if a.headless {
+		if a.launcherOpen() {
+			return
+		}
+		ctx := a.captureLauncherContext()
+		a.launcherView = newLauncherView(a, ctx)
+		return
+	}
+	if a.launcherOpen() {
 		a.launcherWin.Show()
 		a.launcherWin.Focus()
 		a.launcherWin.Invalidate()
 		return
 	}
 
-	ctx := a.captureLauncherContext()
-	lv := newLauncherView(a, ctx)
-	a.launcherView = lv
-	if a.headless {
-		return
+	// Capture foreground hints synchronously (sub-ms User32/Kernel32 calls) before
+	// ShowLauncher steals focus, then fetch slow COM/clipboard context asynchronously.
+	prevFG := platform.ForegroundWindow()
+	wasExplorer := prevFG != 0 && platform.IsExplorerForeground()
+	var ctx purekit.MatchContext
+	if a.launcherCtxProvider != nil {
+		ctx = a.launcherCtxProvider()
+	} else {
+		ctx = purekit.MatchContext{ActiveApp: platform.ForegroundProcessName()}
 	}
 
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:             i18n.S("PureUtils 快捷启动器", "PureUtils Launcher"),
-		Width:             launcherWidth,
-		Height:            launcherHeight,
-		Hidden:            true,
-		Frameless:         true,
-		Transparent:       true,
-		Panel:             true,
-		AlwaysOnTop:       true,
-		SkipTaskbar:       true,
-		DisableResize:     true,
-		DisableMinimize:   true,
-		DisableMaximize:   true,
-		DisableFullScreen: true,
-		Vibrancy:          mygo.VibrancyAcrylic,
-		CornerRadius:      8,
-		BackgroundColor:   "#00000000",
-		Content:           ui.View(lv.view),
-	})
+	lv := newLauncherView(a, ctx)
+	a.launcherView = lv
+
+	win := a.launcherWin
+	if win == nil || win.IsDestroyed() {
+		win = mygo.NewWindow(mygo.WindowOptions{
+			Title:             i18n.S("PureUtils 快捷启动器", "PureUtils Launcher"),
+			Width:             launcherWidth,
+			Height:            launcherHeight,
+			Hidden:            true,
+			Frameless:         true,
+			Transparent:       true,
+			Panel:             true,
+			AlwaysOnTop:       true,
+			SkipTaskbar:       true,
+			DisableResize:     true,
+			DisableMinimize:   true,
+			DisableMaximize:   true,
+			DisableFullScreen: true,
+			Vibrancy:          mygo.VibrancyAcrylic,
+			CornerRadius:      8,
+			BackgroundColor:   "#00000000",
+			Content: ui.View(func(c *ui.Context) {
+				if cur := a.launcherView; cur != nil && !cur.closed {
+					cur.view(c)
+				}
+			}),
+		})
+		_ = win.SetIcon(iconPNG)
+		win.OnBlur(func() {
+			if cur := a.launcherView; cur != nil && !cur.closed && !cur.executing {
+				cur.closeWindow()
+			}
+		})
+		win.OnClose(func(_ *mygo.CloseEvent) {
+			if cur := a.launcherView; cur != nil {
+				cur.closed = true
+				a.launcherView = nil
+			}
+			if a.launcherWin == win {
+				a.launcherWin = nil
+			}
+			a.NotifyWindowClosed()
+		})
+		a.launcherWin = win
+	}
+
 	lv.win = win
-	_ = win.SetIcon(iconPNG)
 	placeLauncherWindow(win, launcherWidth, launcherHeight)
-
-	win.OnBlur(func() {
-		if lv.closed || lv.executing {
-			return
-		}
-		win.Close()
-	})
-	win.OnClose(func(_ *mygo.CloseEvent) {
-		lv.closed = true
-		if a.launcherWin == win {
-			a.launcherWin = nil
-		}
-		if a.launcherView == lv {
-			a.launcherView = nil
-		}
-		a.NotifyWindowClosed()
-	})
-
-	a.launcherWin = win
 	win.Show()
 	win.Focus()
+	win.Invalidate()
+
+	if a.launcherCtxProvider == nil && !a.shuttingDown.Load() {
+		clipSvc := a.clip
+		go func() {
+			var files []string
+			if wasExplorer {
+				c, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+				files, _ = platform.ExplorerSelectedFilesForWindow(c, prevFG)
+				cancel()
+			}
+			var clipContent *core.ClipboardContent
+			if clipSvc != nil {
+				if cc, err := clipSvc.Read(); err == nil && cc != nil && !cc.IsEmpty() {
+					clipContent = cc
+				}
+			}
+			if len(files) == 0 && (clipContent == nil || clipContent.IsEmpty()) {
+				return
+			}
+			mygo.RunOnMain(func() {
+				if a.launcherView == lv {
+					lv.mergeAsyncContext(files, clipContent)
+				}
+			})
+		}()
+	}
 }
 
 func placeLauncherWindow(win *mygo.Window, w, h int) {
@@ -467,10 +522,11 @@ func isRuneSubsequence(needle, haystack string) bool {
 }
 
 type launcherView struct {
-	app       *App
-	win       *mygo.Window
-	closed    bool
-	executing bool
+	app        *App
+	win        *mygo.Window
+	closed     bool
+	executing  bool
+	ctxCleared bool
 
 	ctx      purekit.MatchContext
 	query    string
@@ -505,9 +561,27 @@ func (l *launcherView) refresh() {
 }
 
 func (l *launcherView) clearContext() {
+	l.ctxCleared = true
 	l.ctx.SelectedFiles = nil
 	l.ctx.Clipboard = nil
 	l.needFocus = true
+	l.refresh()
+	l.invalidate()
+}
+
+func (l *launcherView) mergeAsyncContext(files []string, clip *core.ClipboardContent) {
+	if l == nil || l.closed || l.ctxCleared {
+		return
+	}
+	if len(files) == 0 && (clip == nil || clip.IsEmpty()) {
+		return
+	}
+	if len(files) > 0 {
+		l.ctx.SelectedFiles = files
+	}
+	if clip != nil && !clip.IsEmpty() {
+		l.ctx.Clipboard = clip
+	}
 	l.refresh()
 	l.invalidate()
 }
@@ -554,13 +628,22 @@ func (l *launcherView) closeWindow() {
 	if l.app != nil && l.app.launcherView == l {
 		l.app.launcherView = nil
 	}
-	if l.win != nil {
-		win := l.win
-		l.win = nil
-		if l.app == nil || !l.app.headless {
-			win.Close()
-		}
+	win := l.win
+	l.win = nil
+	if win == nil {
+		return
 	}
+	if l.app == nil {
+		win.Close()
+		return
+	}
+	if l.app.headless {
+		return
+	}
+	if !win.IsDestroyed() {
+		win.Hide()
+	}
+	l.app.NotifyWindowClosed()
 }
 
 func (l *launcherView) invalidate() {

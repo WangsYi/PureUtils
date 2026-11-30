@@ -677,3 +677,106 @@ func TestViewerContextMenuZHAndEN(t *testing.T) {
 		t.Fatalf("Ctrl+C copy image failed: err=%v len=%d", err, len(copiedPNG))
 	}
 }
+
+func TestIsAPNGPathChunkHeader(t *testing.T) {
+	dir := t.TempDir()
+
+	plainPath := filepath.Join(dir, "plain.png")
+	writeTestPNG(t, plainPath, 4, 4, color.RGBA{R: 12, G: 34, B: 56, A: 255})
+	if IsAPNGPath(plainPath) {
+		t.Fatal("plain PNG flagged as APNG")
+	}
+
+	// PNG containing literal "acTL" bytes inside IDAT chunk data must NOT be treated as APNG.
+	fakeIDATPath := filepath.Join(dir, "fake_idat_actl.png")
+	buildCustomPNG := func(chunks []struct {
+		typ  string
+		data []byte
+	}) []byte {
+		var buf bytes.Buffer
+		buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+		for _, ch := range chunks {
+			var lenBuf [4]byte
+			binary.BigEndian.PutUint32(lenBuf[:], uint32(len(ch.data)))
+			buf.Write(lenBuf[:])
+			buf.WriteString(ch.typ)
+			buf.Write(ch.data)
+			buf.Write([]byte{0, 0, 0, 0}) // CRC placeholder for chunk-header scan
+		}
+		return buf.Bytes()
+	}
+	if err := os.WriteFile(fakeIDATPath, buildCustomPNG([]struct {
+		typ  string
+		data []byte
+	}{
+		{typ: "IHDR", data: make([]byte, 13)},
+		{typ: "IDAT", data: []byte("prefix-acTL-suffix")},
+		{typ: "IEND", data: nil},
+	}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsAPNGPath(fakeIDATPath) {
+		t.Fatal("PNG with literal acTL inside IDAT must return false")
+	}
+
+	apngPath := filepath.Join(dir, "anim.png")
+	if err := os.WriteFile(apngPath, buildCustomPNG([]struct {
+		typ  string
+		data []byte
+	}{
+		{typ: "IHDR", data: make([]byte, 13)},
+		{typ: "acTL", data: make([]byte, 8)},
+		{typ: "IDAT", data: []byte("imgdata")},
+		{typ: "IEND", data: nil},
+	}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsAPNGPath(apngPath) {
+		t.Fatal("APNG with acTL chunk before IDAT must return true")
+	}
+}
+
+func TestSpaceHookManagerHeadlessLifecycleAndCoalesce(t *testing.T) {
+	mgr := newSpaceHookManager(true, nil, nil)
+	mgr.Install()
+	if !mgr.IsEnabled() {
+		t.Fatal("expected enabled after Install")
+	}
+
+	// Coalesce stale lookup requests cleanly on unconsumed channel.
+	mgr.staReq = make(chan spaceLookupReq, 1)
+	r1, ok1 := mgr.submitExplorerLookup(101)
+	if !ok1 || r1 == nil {
+		t.Fatal("expected first submitExplorerLookup to succeed")
+	}
+	r2, ok2 := mgr.submitExplorerLookup(202)
+	if !ok2 || r2 == nil {
+		t.Fatal("expected second submitExplorerLookup to coalesce and succeed")
+	}
+	if _, open := <-r1; open {
+		t.Fatal("expected superseded first lookup reply channel to be closed")
+	}
+	req := <-mgr.staReq
+	if req.hwnd != 202 {
+		t.Fatalf("coalesced req hwnd = %d, want 202", req.hwnd)
+	}
+	close(req.reply)
+
+	mgr.Show("C:\\sample.png")
+	if !mgr.active.Load() || mgr.curPath != "C:\\sample.png" {
+		t.Fatalf("Show state mismatch: active=%v path=%q", mgr.active.Load(), mgr.curPath)
+	}
+	mgr.Hide()
+	if mgr.active.Load() || mgr.curPath != "" || mgr.srcW != 0 || mgr.srcH != 0 {
+		t.Fatalf("Hide did not clear state cleanly: active=%v path=%q dims=%dx%d", mgr.active.Load(), mgr.curPath, mgr.srcW, mgr.srcH)
+	}
+
+	mgr.Uninstall()
+	if mgr.IsEnabled() {
+		t.Fatal("expected disabled after Uninstall")
+	}
+	mgr.Shutdown()
+	if _, ok := mgr.submitExplorerLookup(303); ok {
+		t.Fatal("submitExplorerLookup after Shutdown should return false")
+	}
+}

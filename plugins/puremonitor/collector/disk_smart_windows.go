@@ -3,6 +3,7 @@
 package collector
 
 import (
+	"errors"
 	"fmt"
 	"unsafe"
 
@@ -48,6 +49,13 @@ type DiskTemperatureReading struct {
 // QueryDiskTemperatures queries physical disk temperatures using StorageDeviceTemperatureProperty.
 // Typically requires elevated privileges (--monitor-helper) due to Windows PhysicalDrive ACLs.
 func QueryDiskTemperatures(maxIndex int) []DiskTemperatureReading {
+	readings, _ := QueryDiskTemperaturesEx(maxIndex)
+	return readings
+}
+
+// QueryDiskTemperaturesEx queries physical disk temperatures and reports accessDenied
+// when no physical drive could be opened and at least one drive failed with ERROR_ACCESS_DENIED.
+func QueryDiskTemperaturesEx(maxIndex int) (readings []DiskTemperatureReading, accessDenied bool) {
 	if maxIndex <= 0 {
 		maxIndex = 16
 	}
@@ -57,12 +65,17 @@ func QueryDiskTemperatures(maxIndex int) []DiskTemperatureReading {
 		Additional [1]byte
 	}
 	var out []DiskTemperatureReading
+	var openedAny, sawDenied bool
 	for idx := 0; idx < maxIndex; idx++ {
 		path, _ := windows.UTF16PtrFromString(fmt.Sprintf(`\\.\PhysicalDrive%d`, idx))
 		h, err := windows.CreateFile(path, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
 		if err != nil {
+			if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+				sawDenied = true
+			}
 			continue
 		}
+		openedAny = true
 		q := storagePropertyQuery{
 			PropertyID: storageDeviceTemperatureProperty,
 			QueryType:  0,
@@ -94,5 +107,5 @@ func QueryDiskTemperatures(maxIndex int) []DiskTemperatureReading {
 			CritTempC: float64(desc.CriticalTemperature),
 		})
 	}
-	return out
+	return out, !openedAny && sawDenied
 }

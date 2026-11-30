@@ -15,8 +15,6 @@ const (
 	wmMouseWheel   = 0x020A
 	wmPointerWheel = 0x024E
 	vkControl      = 0x11
-	whMouseLL      = 14
-	gaRoot         = 2
 )
 
 var gwlWndProc = ^uintptr(3)
@@ -29,9 +27,6 @@ var (
 	procScreenToClient   = user32.NewProc("ScreenToClient")
 	procGetDpiForWindow  = user32.NewProc("GetDpiForWindow")
 	procGetWindowRect    = user32.NewProc("GetWindowRect")
-	procIsWindowVisible  = user32.NewProc("IsWindowVisible")
-	procWindowFromPoint  = user32.NewProc("WindowFromPoint")
-	procGetAncestor      = user32.NewProc("GetAncestor")
 	procSetWindowsHookEx = user32.NewProc("SetWindowsHookExW")
 	procCallNextHookEx   = user32.NewProc("CallNextHookEx")
 	procUnhookWindowsEx  = user32.NewProc("UnhookWindowsHookEx")
@@ -41,7 +36,6 @@ var (
 	activeWheel       atomic.Pointer[wheelHook]
 	wheelCallbackOnce sync.Once
 	wheelWndProcCB    uintptr
-	wheelMouseHookCB  uintptr
 )
 
 type winRect struct {
@@ -54,14 +48,6 @@ type winRect struct {
 type winPoint struct {
 	X int32
 	Y int32
-}
-
-type msllHookStruct struct {
-	Pt        winPoint
-	MouseData uint32
-	Flags     uint32
-	Time      uint32
-	ExtraInfo uintptr
 }
 
 func initWheelCallbacks() {
@@ -88,46 +74,16 @@ func initWheelCallbacks() {
 			ret, _, _ := procCallWindowProc.Call(oldProc, hwnd, msg, wparam, lparam)
 			return ret
 		})
-
-		wheelMouseHookCB = syscall.NewCallback(func(nCode, wparam, lparam uintptr) uintptr {
-			if nCode == 0 && wparam == wmMouseWheel {
-				h := activeWheel.Load()
-				if h != nil && !h.closed.Load() {
-					hwnd := h.hwnd.Load()
-					if hwnd != 0 && isWindowVisible(hwnd) {
-						ms := (*msllHookStruct)(unsafe.Pointer(lparam))
-						delta := int16(uint16(ms.MouseData >> 16))
-						var r winRect
-						ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
-						if ok != 0 && delta != 0 &&
-							ms.Pt.X >= r.Left && ms.Pt.X < r.Right &&
-							ms.Pt.Y >= r.Top && ms.Pt.Y < r.Bottom &&
-							rootWindowUnderPoint(ms.Pt) == hwnd {
-							if h.onWheel != nil {
-								state, _, _ := procGetKeyState.Call(vkControl)
-								ctrl := uint16(state)&0x8000 != 0
-								onWheel := h.onWheel
-								mygo.RunOnMain(func() { onWheel(int(delta), ctrl) })
-							}
-							return 1
-						}
-					}
-				}
-			}
-			ret, _, _ := procCallNextHookEx.Call(0, nCode, wparam, lparam)
-			return ret
-		})
 	})
 }
 
 type wheelHook struct {
-	mu        sync.Mutex
-	hwnd      atomic.Uintptr
-	oldProc   atomic.Uintptr
-	mouseHook uintptr
-	onWheel   func(delta int, ctrl bool)
-	logf      func(string, ...any)
-	closed    atomic.Bool
+	mu      sync.Mutex
+	hwnd    atomic.Uintptr
+	oldProc atomic.Uintptr
+	onWheel func(delta int, ctrl bool)
+	logf    func(string, ...any)
+	closed  atomic.Bool
 }
 
 func (h *wheelHook) Install(hwnd uintptr, onWheel func(delta int, ctrl bool), logf func(string, ...any)) {
@@ -153,25 +109,12 @@ func (h *wheelHook) Install(hwnd uintptr, onWheel func(delta int, ctrl bool), lo
 	} else {
 		h.oldProc.Store(old)
 	}
-
-	hook, _, err := procSetWindowsHookEx.Call(whMouseLL, wheelMouseHookCB, 0, 0)
-	if hook == 0 {
-		if logf != nil {
-			logf("viewer low-level wheel hook: %v", err)
-		}
-		return
-	}
-	h.mouseHook = hook
 }
 
 func (h *wheelHook) Uninstall() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.closed.Store(true)
-	if h.mouseHook != 0 {
-		_, _, _ = procUnhookWindowsEx.Call(h.mouseHook)
-		h.mouseHook = 0
-	}
 	hwnd := h.hwnd.Swap(0)
 	oldProc := h.oldProc.Swap(0)
 	if hwnd != 0 && oldProc != 0 {
@@ -180,27 +123,6 @@ func (h *wheelHook) Uninstall() {
 	if activeWheel.Load() == h {
 		activeWheel.Store(nil)
 	}
-}
-
-func isWindowVisible(hwnd uintptr) bool {
-	if hwnd == 0 {
-		return false
-	}
-	v, _, _ := procIsWindowVisible.Call(hwnd)
-	return v != 0
-}
-
-func rootWindowUnderPoint(pt winPoint) uintptr {
-	packed := uintptr(uint32(pt.X)) | (uintptr(uint32(pt.Y)) << 32)
-	target, _, _ := procWindowFromPoint.Call(packed)
-	if target == 0 {
-		return 0
-	}
-	root, _, _ := procGetAncestor.Call(target, gaRoot)
-	if root != 0 {
-		return root
-	}
-	return target
 }
 
 func cursorClient(hwnd uintptr) (float32, float32, bool) {

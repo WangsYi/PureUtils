@@ -400,7 +400,14 @@ func (r *Repo) Delete(id int64) (PruneResult, error) {
 
 // ClearAll removes every non-favorite row from writable clip.db (never touches legacyDB).
 func (r *Repo) ClearAll() (PruneResult, error) {
-	tx, err := r.db.SQL().Begin()
+	if r == nil || r.db == nil {
+		return PruneResult{}, nil
+	}
+	sqlDB := r.db.SQL()
+	if sqlDB == nil {
+		return PruneResult{}, nil
+	}
+	tx, err := sqlDB.Begin()
 	if err != nil {
 		return PruneResult{}, err
 	}
@@ -422,7 +429,14 @@ func (r *Repo) ClearAll() (PruneResult, error) {
 
 // Trim applies retention limits on writable clip.db (never touches legacyDB).
 func (r *Repo) Trim(maxEntries, maxAgeDays int) (PruneResult, error) {
-	tx, err := r.db.SQL().Begin()
+	if r == nil || r.db == nil {
+		return PruneResult{}, nil
+	}
+	sqlDB := r.db.SQL()
+	if sqlDB == nil {
+		return PruneResult{}, nil
+	}
+	tx, err := sqlDB.Begin()
 	if err != nil {
 		return PruneResult{}, err
 	}

@@ -35,6 +35,11 @@ const (
 	vkUp         = 0x26
 	vkRight      = 0x27
 	vkDown       = 0x28
+
+	spaceFastHookTimeout  = 35 * time.Millisecond
+	spaceAsyncHookTimeout = 600 * time.Millisecond
+	spaceArrowTimeout     = 500 * time.Millisecond
+	spacePreviewMaxDim    = 1000
 )
 
 type kbdllhookstruct struct {
@@ -83,6 +88,11 @@ func initSpaceHookCallback() {
 	})
 }
 
+type spaceLookupReq struct {
+	hwnd  uintptr
+	reply chan string
+}
+
 type spaceHookManager struct {
 	mu      sync.Mutex
 	hook    uintptr
@@ -90,13 +100,19 @@ type spaceHookManager struct {
 
 	spaceDown atomic.Bool
 	spaceOpen atomic.Bool
+	spaceGen  atomic.Int64
 
 	active  atomic.Bool
+	loading bool
 	curPath string
 	bmp     *ui.Bitmap
 	srcW    int
 	srcH    int
 	win     *mygo.Window
+	winX    int
+	winY    int
+	winW    int
+	winH    int
 
 	seq atomic.Int64
 
@@ -105,7 +121,7 @@ type spaceHookManager struct {
 	logf         func(string, ...any)
 
 	staOnce sync.Once
-	staReq  chan chan string
+	staReq  chan spaceLookupReq
 	staStop chan struct{}
 	closed  atomic.Bool
 }
@@ -120,7 +136,7 @@ func newSpaceHookManager(headless bool, shouldIgnore func() bool, logf func(stri
 
 func (m *spaceHookManager) ensureSTAWorker() {
 	m.staOnce.Do(func() {
-		reqCh := make(chan chan string, 4)
+		reqCh := make(chan spaceLookupReq, 1)
 		stopCh := make(chan struct{})
 		m.staReq = reqCh
 		m.staStop = stopCh
@@ -129,12 +145,32 @@ func (m *spaceHookManager) ensureSTAWorker() {
 			defer runtime.UnlockOSThread()
 			_ = ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
 			defer ole.CoUninitialize()
+
+			var client explorerCOMClient
+			defer client.reset()
+			// Pre-warm Shell.Application once off the hot keystroke path.
+			func() {
+				defer func() { _ = recover() }()
+				_, _ = client.ensure()
+			}()
+
 			for {
 				select {
 				case <-stopCh:
 					return
-				case reply := <-reqCh:
-					reply <- explorerSelectedPathCOM()
+				case req := <-reqCh:
+					func(r spaceLookupReq) {
+						defer func() {
+							if rec := recover(); rec != nil {
+								client.reset()
+								if m.logf != nil {
+									m.logf("viewer explorer COM panic recovered: %v", rec)
+								}
+								r.reply <- ""
+							}
+						}()
+						r.reply <- explorerSelectedPathCOM(&client, r.hwnd)
+					}(req)
 				}
 			}
 		}()
@@ -165,7 +201,7 @@ func (m *spaceHookManager) Install() {
 	m.hook = h
 }
 
-// Uninstall removes WH_KEYBOARD_LL and closes any open preview window.
+// Uninstall removes WH_KEYBOARD_LL and hides any open preview window.
 func (m *spaceHookManager) Uninstall() {
 	m.mu.Lock()
 	m.enabled.Store(false)
@@ -177,6 +213,7 @@ func (m *spaceHookManager) Uninstall() {
 		activeSpaceMgr.Store(nil)
 	}
 	m.mu.Unlock()
+	m.spaceGen.Add(1)
 	m.spaceOpen.Store(false)
 	m.spaceDown.Store(false)
 	if !m.headless {
@@ -197,6 +234,17 @@ func (m *spaceHookManager) Shutdown() {
 	if stop != nil {
 		close(stop)
 	}
+	if !m.headless {
+		mygo.RunOnMain(func() {
+			if m.win != nil {
+				win := m.win
+				m.win = nil
+				if !win.IsDestroyed() {
+					win.Close()
+				}
+			}
+		})
+	}
 }
 
 func (m *spaceHookManager) IsEnabled() bool {
@@ -215,15 +263,17 @@ func (m *spaceHookManager) handleHook(wParam, lParam uintptr) uintptr {
 	}
 
 	if kb.vkCode == vkEscape && wParam == wmKeyDown && m.spaceOpen.Load() {
+		m.spaceGen.Add(1)
 		m.spaceOpen.Store(false)
 		mygo.RunOnMain(m.Hide)
 		return 1
 	}
 
 	if m.spaceOpen.Load() && wParam == wmKeyDown &&
-		(kb.vkCode == vkLeft || kb.vkCode == vkUp || kb.vkCode == vkRight || kb.vkCode == vkDown) &&
-		isExplorerForeground() {
-		go m.followArrowNavigation()
+		(kb.vkCode == vkLeft || kb.vkCode == vkUp || kb.vkCode == vkRight || kb.vkCode == vkDown) {
+		if fg, ok := foregroundExplorerHWND(); ok {
+			go m.followArrowNavigation(fg)
+		}
 		ret, _, _ := procCallNextHookEx.Call(0, 0, wParam, lParam)
 		return ret
 	}
@@ -248,15 +298,25 @@ func (m *spaceHookManager) handleHook(wParam, lParam uintptr) uintptr {
 			}
 			m.spaceDown.Store(true)
 			if m.spaceOpen.Load() {
+				m.spaceGen.Add(1)
 				m.spaceOpen.Store(false)
 				mygo.RunOnMain(m.Hide)
 				return 1
 			}
-			if isExplorerForeground() && !isExplorerTextInputFocused() {
-				if path := m.selectedExplorerPath(); path != "" {
-					m.spaceOpen.Store(true)
-					mygo.RunOnMain(func() { m.Show(path) })
-					return 1
+			if fg, ok := foregroundExplorerHWND(); ok && !isExplorerTextInputFocused() {
+				if reply, submitted := m.submitExplorerLookup(fg); submitted {
+					select {
+					case path, valid := <-reply:
+						if valid && path != "" {
+							m.spaceGen.Add(1)
+							m.spaceOpen.Store(true)
+							mygo.RunOnMain(func() { m.Show(path) })
+							return 1
+						}
+					case <-time.After(spaceFastHookTimeout):
+						gen := m.spaceGen.Add(1)
+						go m.finishSlowSpaceLookup(reply, fg, gen)
+					}
 				}
 			}
 		case wmKeyUp:
@@ -271,53 +331,110 @@ func (m *spaceHookManager) handleHook(wParam, lParam uintptr) uintptr {
 	return ret
 }
 
-func (m *spaceHookManager) followArrowNavigation() {
-	time.Sleep(55 * time.Millisecond)
-	if !m.enabled.Load() || !m.spaceOpen.Load() || !isExplorerForeground() {
-		return
+func (m *spaceHookManager) submitExplorerLookup(hwnd uintptr) (chan string, bool) {
+	if m.closed.Load() {
+		return nil, false
 	}
-	path := m.selectedExplorerPath()
-	if path == "" || strings.EqualFold(path, m.curPath) {
-		return
-	}
-	mygo.RunOnMain(func() {
-		if m.spaceOpen.Load() {
-			m.Show(path)
-		}
-	})
-}
-
-func (m *spaceHookManager) selectedExplorerPath() string {
 	reqCh := m.staReq
 	if reqCh == nil {
-		return ""
+		return nil, false
+	}
+	// Replace any unconsumed stale lookup so rapid keypresses don't queue behind COM stalls.
+	select {
+	case stale := <-reqCh:
+		close(stale.reply)
+	default:
 	}
 	reply := make(chan string, 1)
 	select {
-	case reqCh <- reply:
-	case <-time.After(15 * time.Millisecond):
+	case reqCh <- spaceLookupReq{hwnd: hwnd, reply: reply}:
+		return reply, true
+	default:
+		return nil, false
+	}
+}
+
+func (m *spaceHookManager) lookupExplorerPath(hwnd uintptr, timeout time.Duration) string {
+	reply, ok := m.submitExplorerLookup(hwnd)
+	if !ok {
 		return ""
 	}
 	select {
 	case p := <-reply:
 		return p
-	case <-time.After(80 * time.Millisecond):
+	case <-time.After(timeout):
 		if m.logf != nil {
-			m.logf("viewer space preview selection lookup timed out")
+			m.logf("viewer space preview selection lookup timed out (%v)", timeout)
 		}
 		return ""
 	}
 }
 
-func (m *spaceHookManager) Show(path string) {
+func (m *spaceHookManager) finishSlowSpaceLookup(reply chan string, fgHWND uintptr, gen int64) {
+	var path string
+	select {
+	case p, ok := <-reply:
+		if !ok || p == "" {
+			return
+		}
+		path = p
+	case <-time.After(spaceAsyncHookTimeout):
+		if m.logf != nil {
+			m.logf("viewer space preview async lookup timed out")
+		}
+		return
+	}
+	if m.closed.Load() || !m.enabled.Load() || m.spaceGen.Load() != gen || m.spaceOpen.Load() {
+		return
+	}
+	if m.shouldIgnore != nil && m.shouldIgnore() {
+		return
+	}
+	curFG, ok := foregroundExplorerHWND()
+	if !ok || curFG != fgHWND || isExplorerTextInputFocused() {
+		return
+	}
+	m.spaceOpen.Store(true)
+	mygo.RunOnMain(func() {
+		if m.spaceOpen.Load() && m.spaceGen.Load() == gen {
+			m.Show(path)
+		}
+	})
+}
+
+func (m *spaceHookManager) followArrowNavigation(fgHWND uintptr) {
+	time.Sleep(55 * time.Millisecond)
+	if !m.enabled.Load() || !m.spaceOpen.Load() {
+		return
+	}
+	curFG, ok := foregroundExplorerHWND()
+	if !ok || curFG != fgHWND {
+		return
+	}
+	path := m.lookupExplorerPath(fgHWND, spaceArrowTimeout)
 	if path == "" {
+		return
+	}
+	mygo.RunOnMain(func() {
+		if m.spaceOpen.Load() && !strings.EqualFold(path, m.curPath) {
+			m.Show(path)
+		}
+	})
+}
+
+func (m *spaceHookManager) Show(path string) {
+	if path == "" || m.closed.Load() {
 		return
 	}
 	m.active.Store(true)
 	m.curPath = path
+	m.loading = true
 	seq := m.seq.Add(1)
+	if !m.headless {
+		m.showWindow()
+	}
 	go func() {
-		bmp, _, sw, sh, _, _, err := DecodePreview(path, 1400, 0, false)
+		bmp, _, sw, sh, _, _, err := DecodePreview(path, spacePreviewMaxDim, 0, false)
 		if m.headless || m.closed.Load() {
 			if bmp != nil {
 				bmp.ReleasePixels()
@@ -341,6 +458,7 @@ func (m *spaceHookManager) Show(path string) {
 			m.bmp = bmp
 			m.srcW = sw
 			m.srcH = sh
+			m.loading = false
 			m.showWindow()
 		})
 	}()
@@ -348,38 +466,42 @@ func (m *spaceHookManager) Show(path string) {
 
 func (m *spaceHookManager) Hide() {
 	m.seq.Add(1)
+	m.spaceGen.Add(1)
 	m.active.Store(false)
 	m.spaceOpen.Store(false)
+	m.loading = false
 	m.curPath = ""
-	if m.win != nil {
-		win := m.win
-		m.win = nil
-		win.Close()
+	if m.win != nil && !m.win.IsDestroyed() {
+		m.win.Hide()
 	}
 	if m.bmp != nil {
 		m.bmp.ReleasePixels()
 		m.bmp = nil
 	}
+	m.srcW = 0
+	m.srcH = 0
 }
 
 func (m *spaceHookManager) showWindow() {
-	if m.bmp == nil || m.headless {
+	if m.headless || m.closed.Load() || !m.active.Load() {
 		return
 	}
-	if m.win == nil {
-		w, h := 720, 540
-		if m.srcW > 0 && m.srcH > 0 {
-			if m.srcH > m.srcW {
-				w, h = 480, 640
-			}
-		}
-		x, y := spacePreviewPosition(w, h)
+	if m.bmp == nil && !m.loading {
+		return
+	}
+	w, h := 720, 540
+	if m.srcW > 0 && m.srcH > 0 && m.srcH > m.srcW {
+		w, h = 480, 640
+	}
+	x, y := spacePreviewPosition(w, h)
+	if m.win == nil || m.win.IsDestroyed() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:        i18n.S("PureImage 预览", "PureImage Preview"),
 			Width:        w,
 			Height:       h,
 			X:            x,
 			Y:            y,
+			Hidden:       true,
 			Frameless:    true,
 			AlwaysOnTop:  true,
 			SkipTaskbar:  true,
@@ -388,12 +510,24 @@ func (m *spaceHookManager) showWindow() {
 		})
 		_ = win.SetIcon(viewerIconPNG)
 		win.OnClosed(func() {
-			m.win = nil
+			if m.win == win {
+				m.win = nil
+			}
 			m.spaceOpen.Store(false)
 			m.active.Store(false)
+			m.loading = false
 		})
 		m.win = win
+		m.winX, m.winY, m.winW, m.winH = x, y, w, h
 		win.ShowInactive()
+	} else {
+		if m.winW != w || m.winH != h || m.winX != x || m.winY != y {
+			m.win.SetBounds(mygo.Rectangle{X: x, Y: y, Width: w, Height: h})
+			m.winX, m.winY, m.winW, m.winH = x, y, w, h
+		}
+		if !m.win.IsVisible() {
+			m.win.ShowInactive()
+		}
 	}
 	m.win.Invalidate()
 }
@@ -407,6 +541,10 @@ func (m *spaceHookManager) view(c *ui.Context) {
 	ui.Box(c).Fill().Background(ui.Hex("#16181D")).Border(1, ui.RGBA(255, 255, 255, 0.14)).Radius(10).Clip().Children(func() {
 		if m.bmp != nil {
 			ui.Image(c, m.bmp).Fit(ui.Contain).Fill()
+		} else if m.loading {
+			ui.Column(c).Fill().Center().Children(func() {
+				ui.Text(c, i18n.S("加载中...", "Loading...")).FontSize(13).TextColor(ui.RGB(156, 163, 175))
+			})
 		}
 	})
 	if m.curPath != "" {
@@ -418,7 +556,10 @@ func (m *spaceHookManager) view(c *ui.Context) {
 				Border(1, ui.RGBA(255, 255, 255, 0.14)).
 				Radius(6).
 				Children(func() {
-					label := fmt.Sprintf("%s · %d×%d", filepath.Base(m.curPath), m.srcW, m.srcH)
+					label := filepath.Base(m.curPath)
+					if m.srcW > 0 && m.srcH > 0 {
+						label = fmt.Sprintf("%s · %d×%d", label, m.srcW, m.srcH)
+					}
 					ui.Text(c, label).FontSize(12).TextColor(ui.RGB(243, 244, 246))
 				})
 		})
@@ -435,13 +576,21 @@ func hasAnyModifierDown() bool {
 	return false
 }
 
-func isExplorerForeground() bool {
+func foregroundExplorerHWND() (uintptr, bool) {
 	hwnd, _, _ := procGetForegroundWindow.Call()
 	if hwnd == 0 {
-		return false
+		return 0, false
 	}
 	class := windowClassName(hwnd)
-	return class == "CabinetWClass" || class == "ExploreWClass"
+	if class == "CabinetWClass" || class == "ExploreWClass" {
+		return hwnd, true
+	}
+	return 0, false
+}
+
+func isExplorerForeground() bool {
+	_, ok := foregroundExplorerHWND()
+	return ok
 }
 
 func isExplorerTextInputFocused() bool {
@@ -475,93 +624,173 @@ func windowClassName(hwnd uintptr) string {
 	return syscall.UTF16ToString(buf[:n])
 }
 
-func explorerSelectedPathCOM() string {
+type explorerCOMClient struct {
+	unknown *ole.IUnknown
+	disp    *ole.IDispatch
+}
+
+func (c *explorerCOMClient) ensure() (*ole.IDispatch, error) {
+	if c.disp != nil {
+		return c.disp, nil
+	}
 	unknown, err := oleutil.CreateObject("Shell.Application")
 	if err != nil {
-		return ""
+		return nil, err
 	}
-	defer unknown.Release()
 	disp, err := unknown.QueryInterface(ole.IID_IDispatch)
 	if err != nil {
-		return ""
+		unknown.Release()
+		return nil, err
 	}
-	defer disp.Release()
+	c.unknown = unknown
+	c.disp = disp
+	return disp, nil
+}
 
-	wv, err := oleutil.CallMethod(disp, "Windows")
+func (c *explorerCOMClient) reset() {
+	if c.disp != nil {
+		c.disp.Release()
+		c.disp = nil
+	}
+	if c.unknown != nil {
+		c.unknown.Release()
+		c.unknown = nil
+	}
+}
+
+func clearExplorerVariant(v *ole.VARIANT) {
+	if v != nil {
+		_ = v.Clear()
+	}
+}
+
+func getDispatchIntProp(disp *ole.IDispatch, name string) (int, bool) {
+	v, err := oleutil.GetProperty(disp, name)
+	if err != nil || v == nil {
+		clearExplorerVariant(v)
+		return 0, false
+	}
+	defer clearExplorerVariant(v)
+	return variantInt(v), true
+}
+
+func explorerSelectedPathCOM(client *explorerCOMClient, targetHWND uintptr) string {
+	disp, err := client.ensure()
 	if err != nil {
 		return ""
 	}
+	wv, err := oleutil.CallMethod(disp, "Windows")
+	if err != nil {
+		client.reset()
+		disp, err = client.ensure()
+		if err != nil {
+			return ""
+		}
+		wv, err = oleutil.CallMethod(disp, "Windows")
+		if err != nil {
+			clearExplorerVariant(wv)
+			client.reset()
+			return ""
+		}
+	}
+	if wv == nil {
+		return ""
+	}
+	defer clearExplorerVariant(wv)
+
 	windows := wv.ToIDispatch()
 	if windows == nil {
 		return ""
 	}
-	defer windows.Release()
-
-	count := variantInt(oleutil.MustGetProperty(windows, "Count"))
-	hwnd, _, _ := procGetForegroundWindow.Call()
-
+	count, ok := getDispatchIntProp(windows, "Count")
+	if !ok || count <= 0 {
+		return ""
+	}
+	if targetHWND == 0 {
+		targetHWND, _, _ = procGetForegroundWindow.Call()
+	}
 	for i := 0; i < count; i++ {
-		iv, err := oleutil.CallMethod(windows, "Item", i)
-		if err != nil {
-			continue
+		if p := explorerWindowImagePath(windows, i, targetHWND); p != "" {
+			return p
 		}
-		browser := iv.ToIDispatch()
-		if browser == nil {
-			continue
+	}
+	return ""
+}
+
+func explorerWindowImagePath(windows *ole.IDispatch, index int, targetHWND uintptr) string {
+	iv, err := oleutil.CallMethod(windows, "Item", index)
+	if err != nil || iv == nil {
+		clearExplorerVariant(iv)
+		return ""
+	}
+	defer clearExplorerVariant(iv)
+
+	browser := iv.ToIDispatch()
+	if browser == nil {
+		return ""
+	}
+	bh, ok := getDispatchIntProp(browser, "HWND")
+	if !ok {
+		return ""
+	}
+	if targetHWND != 0 && bh != int(targetHWND) {
+		return ""
+	}
+	dv, err := oleutil.GetProperty(browser, "Document")
+	if err != nil || dv == nil {
+		clearExplorerVariant(dv)
+		return ""
+	}
+	defer clearExplorerVariant(dv)
+
+	doc := dv.ToIDispatch()
+	if doc == nil {
+		return ""
+	}
+	sv, err := oleutil.CallMethod(doc, "SelectedItems")
+	if err != nil || sv == nil {
+		clearExplorerVariant(sv)
+		return ""
+	}
+	defer clearExplorerVariant(sv)
+
+	items := sv.ToIDispatch()
+	if items == nil {
+		return ""
+	}
+	n, ok := getDispatchIntProp(items, "Count")
+	if !ok || n <= 0 {
+		return ""
+	}
+	for j := 0; j < n; j++ {
+		if p := explorerItemImagePath(items, j); p != "" {
+			return p
 		}
-		bh := variantInt(oleutil.MustGetProperty(browser, "HWND"))
-		if hwnd != 0 && bh != int(hwnd) {
-			browser.Release()
-			continue
-		}
-		dv, err := oleutil.GetProperty(browser, "Document")
-		if err != nil {
-			browser.Release()
-			continue
-		}
-		doc := dv.ToIDispatch()
-		if doc == nil {
-			browser.Release()
-			continue
-		}
-		sv, err := oleutil.CallMethod(doc, "SelectedItems")
-		if err != nil {
-			doc.Release()
-			browser.Release()
-			continue
-		}
-		items := sv.ToIDispatch()
-		if items == nil {
-			doc.Release()
-			browser.Release()
-			continue
-		}
-		n := variantInt(oleutil.MustGetProperty(items, "Count"))
-		for j := 0; j < n; j++ {
-			fv, err := oleutil.CallMethod(items, "Item", j)
-			if err != nil {
-				continue
-			}
-			item := fv.ToIDispatch()
-			if item == nil {
-				continue
-			}
-			pv, err := oleutil.GetProperty(item, "Path")
-			if err == nil {
-				p := pv.ToString()
-				if IsImagePath(p) {
-					item.Release()
-					items.Release()
-					doc.Release()
-					browser.Release()
-					return p
-				}
-			}
-			item.Release()
-		}
-		items.Release()
-		doc.Release()
-		browser.Release()
+	}
+	return ""
+}
+
+func explorerItemImagePath(items *ole.IDispatch, index int) string {
+	fv, err := oleutil.CallMethod(items, "Item", index)
+	if err != nil || fv == nil {
+		clearExplorerVariant(fv)
+		return ""
+	}
+	defer clearExplorerVariant(fv)
+
+	item := fv.ToIDispatch()
+	if item == nil {
+		return ""
+	}
+	pv, err := oleutil.GetProperty(item, "Path")
+	if err != nil || pv == nil {
+		clearExplorerVariant(pv)
+		return ""
+	}
+	defer clearExplorerVariant(pv)
+	p := pv.ToString()
+	if IsImagePath(p) {
+		return p
 	}
 	return ""
 }

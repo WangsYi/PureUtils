@@ -34,15 +34,20 @@ type pdhFmtCounterValueItemW struct {
 }
 
 type pdhSampler struct {
-	query        uintptr
-	hDiskRead    uintptr
-	hDiskWrite   uintptr
-	hDiskTime    uintptr
-	hGPUEngine   uintptr
-	hGPUMemDed   uintptr
-	primed       bool
-	initAttempt  bool
-	rawBuf       []byte
+	diskQuery       uintptr
+	hDiskRead       uintptr
+	hDiskWrite      uintptr
+	hDiskTime       uintptr
+	diskPrimed      bool
+	diskInitAttempt bool
+
+	gpuQuery       uintptr
+	hGPUEngine     uintptr
+	hGPUMemDed     uintptr
+	gpuPrimed      bool
+	gpuInitAttempt bool
+
+	rawBuf []byte
 }
 
 type pdhResult struct {
@@ -60,162 +65,205 @@ func newPDHSampler() *pdhSampler {
 	return &pdhSampler{}
 }
 
-func (p *pdhSampler) ensureInit() bool {
-	if p.query != 0 {
-		return true
-	}
-	if p.initAttempt {
-		return false
-	}
-	p.initAttempt = true
+func openPDHQuery() (uintptr, bool) {
 	if procPdhOpenQueryW.Find() != nil || procPdhAddEnglishCounterW.Find() != nil {
-		return false
+		return 0, false
 	}
 	var q uintptr
 	r, _, _ := procPdhOpenQueryW.Call(0, 0, uintptr(unsafe.Pointer(&q)))
 	if r != 0 || q == 0 {
+		return 0, false
+	}
+	return q, true
+}
+
+func addPDHCounter(q uintptr, path string) uintptr {
+	ptr, _ := windows.UTF16PtrFromString(path)
+	var h uintptr
+	cr, _, _ := procPdhAddEnglishCounterW.Call(q, uintptr(unsafe.Pointer(ptr)), 0, uintptr(unsafe.Pointer(&h)))
+	if cr != 0 {
+		return 0
+	}
+	return h
+}
+
+func (p *pdhSampler) ensureDiskInit() bool {
+	if p.diskQuery != 0 {
+		return true
+	}
+	if p.diskInitAttempt {
 		return false
 	}
-	addCounter := func(path string) uintptr {
-		ptr, _ := windows.UTF16PtrFromString(path)
-		var h uintptr
-		cr, _, _ := procPdhAddEnglishCounterW.Call(q, uintptr(unsafe.Pointer(ptr)), 0, uintptr(unsafe.Pointer(&h)))
-		if cr != 0 {
-			return 0
-		}
-		return h
+	p.diskInitAttempt = true
+	q, ok := openPDHQuery()
+	if !ok {
+		return false
 	}
-	p.query = q
-	p.hDiskRead = addCounter(`\PhysicalDisk(*)\Disk Read Bytes/sec`)
-	p.hDiskWrite = addCounter(`\PhysicalDisk(*)\Disk Write Bytes/sec`)
-	p.hDiskTime = addCounter(`\PhysicalDisk(*)\% Disk Time`)
-	p.hGPUEngine = addCounter(`\GPU Engine(*)\Utilization Percentage`)
-	p.hGPUMemDed = addCounter(`\GPU Adapter Memory(*)\Dedicated Usage`)
-
+	p.diskQuery = q
+	p.hDiskRead = addPDHCounter(q, `\PhysicalDisk(*)\Disk Read Bytes/sec`)
+	p.hDiskWrite = addPDHCounter(q, `\PhysicalDisk(*)\Disk Write Bytes/sec`)
+	p.hDiskTime = addPDHCounter(q, `\PhysicalDisk(*)\% Disk Time`)
 	cr, _, _ := procPdhCollectQueryData.Call(q)
 	if cr == 0 {
-		p.primed = false // rate counters need a second collection
+		p.diskPrimed = false // rate counters need a second collection
+	}
+	return true
+}
+
+func (p *pdhSampler) ensureGPUInit() bool {
+	if p.gpuQuery != 0 {
+		return true
+	}
+	if p.gpuInitAttempt {
+		return false
+	}
+	p.gpuInitAttempt = true
+	q, ok := openPDHQuery()
+	if !ok {
+		return false
+	}
+	p.gpuQuery = q
+	p.hGPUEngine = addPDHCounter(q, `\GPU Engine(*)\Utilization Percentage`)
+	p.hGPUMemDed = addPDHCounter(q, `\GPU Adapter Memory(*)\Dedicated Usage`)
+	cr, _, _ := procPdhCollectQueryData.Call(q)
+	if cr == 0 {
+		p.gpuPrimed = false
 	}
 	return true
 }
 
 func (p *pdhSampler) close() {
-	if p.query != 0 {
-		procPdhCloseQuery.Call(p.query)
-		p.query = 0
+	if p.diskQuery != 0 {
+		procPdhCloseQuery.Call(p.diskQuery)
+		p.diskQuery = 0
+	}
+	if p.gpuQuery != 0 {
+		procPdhCloseQuery.Call(p.gpuQuery)
+		p.gpuQuery = 0
 	}
 }
 
-func (p *pdhSampler) sample() pdhResult {
+func (p *pdhSampler) sample(needDisk, needGPU bool) pdhResult {
 	var out pdhResult
-	if !p.ensureInit() {
-		return out
-	}
-	r, _, _ := procPdhCollectQueryData.Call(p.query)
-	if r != 0 {
-		return out
-	}
-	if !p.primed {
-		p.primed = true
+	if !needDisk && !needGPU {
 		return out
 	}
 
-	diskMap := map[int]*DiskLive{}
-	getDisk := func(idx int, name string) *DiskLive {
-		if d, ok := diskMap[idx]; ok {
-			return d
-		}
-		d := &DiskLive{Index: idx, Name: name}
-		diskMap[idx] = d
-		return d
-	}
-
-	p.forEachDoubleArray(p.hDiskRead, false, func(name string, val float64) {
-		if strings.EqualFold(name, "_Total") {
-			out.DiskReadBps = val
-			return
-		}
-		if idx, label, ok := parsePhysicalDiskInstance(name); ok {
-			getDisk(idx, label).ReadBps = val
-		}
-	})
-	p.forEachDoubleArray(p.hDiskWrite, false, func(name string, val float64) {
-		if strings.EqualFold(name, "_Total") {
-			out.DiskWriteBps = val
-			return
-		}
-		if idx, label, ok := parsePhysicalDiskInstance(name); ok {
-			getDisk(idx, label).WriteBps = val
-		}
-	})
-	p.forEachDoubleArray(p.hDiskTime, false, func(name string, val float64) {
-		if strings.EqualFold(name, "_Total") {
-			return
-		}
-		if idx, label, ok := parsePhysicalDiskInstance(name); ok {
-			v := val
-			if v > 100 {
-				v = 100
-			}
-			getDisk(idx, label).ActivePct = v
-		}
-	})
-
-	if len(diskMap) > 0 {
-		for i := 0; i < 16; i++ {
-			if d, ok := diskMap[i]; ok {
-				out.Disks = append(out.Disks, *d)
-			}
-		}
-	}
-
-	var perPID map[uint32]PIDGPUUsage
-	p.forEachDoubleArray(p.hGPUEngine, true, func(name string, val float64) {
-		pid, engType := parseGPUEngineInstance(name)
-		switch engType {
-		case "3D":
-			out.GPU3DPct += val
-			if pid > 0 {
-				if perPID == nil {
-					perPID = make(map[uint32]PIDGPUUsage, 8)
+	if needDisk && p.ensureDiskInit() {
+		r, _, _ := procPdhCollectQueryData.Call(p.diskQuery)
+		if r == 0 {
+			if !p.diskPrimed {
+				p.diskPrimed = true
+			} else {
+				diskMap := map[int]*DiskLive{}
+				getDisk := func(idx int, name string) *DiskLive {
+					if d, ok := diskMap[idx]; ok {
+						return d
+					}
+					d := &DiskLive{Index: idx, Name: name}
+					diskMap[idx] = d
+					return d
 				}
-				u := perPID[pid]
-				u.Util3D += val
-				perPID[pid] = u
-			}
-		case "VideoDecode", "VideoEncode", "VideoProcessing":
-			out.GPUVideoPct += val
-			if pid > 0 {
-				if perPID == nil {
-					perPID = make(map[uint32]PIDGPUUsage, 8)
+
+				p.forEachDoubleArray(p.hDiskRead, false, func(name string, val float64) {
+					if strings.EqualFold(name, "_Total") {
+						out.DiskReadBps = val
+						return
+					}
+					if idx, label, ok := parsePhysicalDiskInstance(name); ok {
+						getDisk(idx, label).ReadBps = val
+					}
+				})
+				p.forEachDoubleArray(p.hDiskWrite, false, func(name string, val float64) {
+					if strings.EqualFold(name, "_Total") {
+						out.DiskWriteBps = val
+						return
+					}
+					if idx, label, ok := parsePhysicalDiskInstance(name); ok {
+						getDisk(idx, label).WriteBps = val
+					}
+				})
+				p.forEachDoubleArray(p.hDiskTime, false, func(name string, val float64) {
+					if strings.EqualFold(name, "_Total") {
+						return
+					}
+					if idx, label, ok := parsePhysicalDiskInstance(name); ok {
+						v := val
+						if v > 100 {
+							v = 100
+						}
+						getDisk(idx, label).ActivePct = v
+					}
+				})
+
+				if len(diskMap) > 0 {
+					for i := 0; i < 16; i++ {
+						if d, ok := diskMap[i]; ok {
+							out.Disks = append(out.Disks, *d)
+						}
+					}
 				}
-				u := perPID[pid]
-				u.UtilVideo += val
-				perPID[pid] = u
 			}
-		case "Copy":
-			out.GPUCopyPct += val
 		}
-	})
-	if out.GPU3DPct > 100 {
-		out.GPU3DPct = 100
-	}
-	if out.GPUVideoPct > 100 {
-		out.GPUVideoPct = 100
-	}
-	if out.GPUCopyPct > 100 {
-		out.GPUCopyPct = 100
-	}
-	if len(perPID) > 0 {
-		out.PerPIDGPU = perPID
 	}
 
-	p.forEachDoubleArray(p.hGPUMemDed, true, func(_ string, val float64) {
-		mb := val / (1024 * 1024)
-		if mb > out.VRAMUsedMB {
-			out.VRAMUsedMB = mb
+	if needGPU && p.ensureGPUInit() {
+		r, _, _ := procPdhCollectQueryData.Call(p.gpuQuery)
+		if r == 0 {
+			if !p.gpuPrimed {
+				p.gpuPrimed = true
+			} else {
+				var perPID map[uint32]PIDGPUUsage
+				p.forEachDoubleArray(p.hGPUEngine, true, func(name string, val float64) {
+					pid, engType := parseGPUEngineInstance(name)
+					switch engType {
+					case "3D":
+						out.GPU3DPct += val
+						if pid > 0 {
+							if perPID == nil {
+								perPID = make(map[uint32]PIDGPUUsage, 8)
+							}
+							u := perPID[pid]
+							u.Util3D += val
+							perPID[pid] = u
+						}
+					case "VideoDecode", "VideoEncode", "VideoProcessing":
+						out.GPUVideoPct += val
+						if pid > 0 {
+							if perPID == nil {
+								perPID = make(map[uint32]PIDGPUUsage, 8)
+							}
+							u := perPID[pid]
+							u.UtilVideo += val
+							perPID[pid] = u
+						}
+					case "Copy":
+						out.GPUCopyPct += val
+					}
+				})
+				if out.GPU3DPct > 100 {
+					out.GPU3DPct = 100
+				}
+				if out.GPUVideoPct > 100 {
+					out.GPUVideoPct = 100
+				}
+				if out.GPUCopyPct > 100 {
+					out.GPUCopyPct = 100
+				}
+				if len(perPID) > 0 {
+					out.PerPIDGPU = perPID
+				}
+
+				p.forEachDoubleArray(p.hGPUMemDed, true, func(_ string, val float64) {
+					mb := val / (1024 * 1024)
+					if mb > out.VRAMUsedMB {
+						out.VRAMUsedMB = mb
+					}
+				})
+			}
 		}
-	})
+	}
+
 	return out
 }
 

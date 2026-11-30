@@ -44,36 +44,6 @@ func capture(bounds core.RectI, includeCursor bool) (*image.RGBA, error) {
 	}
 	defer procDeleteDC.Call(memDC)
 
-	bitmap, _, _ := procCreateCompatibleBitmap.Call(screenDC, uintptr(bounds.W), uintptr(bounds.H))
-	if bitmap == 0 {
-		return nil, fmt.Errorf("CreateCompatibleBitmap failed")
-	}
-	defer procDeleteObject.Call(bitmap)
-
-	old, _, _ := procSelectObject.Call(memDC, bitmap)
-	if old == 0 {
-		return nil, fmt.Errorf("SelectObject failed")
-	}
-	defer procSelectObject.Call(memDC, old)
-
-	blit := func(rop uintptr) bool {
-		r, _, _ := procBitBlt.Call(memDC, 0, 0, uintptr(bounds.W), uintptr(bounds.H),
-			screenDC, uintptr(int32(bounds.X)), uintptr(int32(bounds.Y)), rop)
-		return r != 0
-	}
-
-	ok := blit(SRCCOPY | CAPTUREBLT)
-	if !ok {
-		ok = blit(SRCCOPY)
-	}
-	if !ok {
-		return nil, fmt.Errorf("BitBlt failed for %v", bounds)
-	}
-
-	if includeCursor {
-		drawCursor(HDC(memDC), bounds)
-	}
-
 	var bmi BitmapInfo
 	bmi.Header.BiSize = uint32(unsafe.Sizeof(bmi.Header))
 	bmi.Header.BiWidth = int32(bounds.W)
@@ -83,23 +53,130 @@ func capture(bounds core.RectI, includeCursor bool) (*image.RGBA, error) {
 	bmi.Header.BiCompression = BI_RGB
 	bmi.Header.BiSizeImage = uint32(bounds.W * bounds.H * 4)
 
+	if img, err := captureWithDIBSection(HDC(screenDC), HDC(memDC), &bmi, bounds, includeCursor); err == nil {
+		return img, nil
+	}
+	return captureWithDDB(HDC(screenDC), HDC(memDC), &bmi, bounds, includeCursor)
+}
+
+func blitScreenRect(memDC, screenDC HDC, bounds core.RectI) error {
+	blit := func(rop uintptr) error {
+		r, _, err := procBitBlt.Call(uintptr(memDC), 0, 0, uintptr(bounds.W), uintptr(bounds.H),
+			uintptr(screenDC), uintptr(int32(bounds.X)), uintptr(int32(bounds.Y)), rop)
+		if r != 0 {
+			return nil
+		}
+		return err
+	}
+	if err := blit(SRCCOPY | CAPTUREBLT); err == nil {
+		return nil
+	}
+	if err := blit(SRCCOPY); err != nil {
+		return fmt.Errorf("BitBlt failed for %v: %v", bounds, err)
+	}
+	return nil
+}
+
+func captureWithDIBSection(screenDC, memDC HDC, bmi *BitmapInfo, bounds core.RectI, includeCursor bool) (*image.RGBA, error) {
+	var bitsPtr uintptr
+	dib, _, err := procCreateDIBSection.Call(
+		uintptr(screenDC),
+		ptr(unsafe.Pointer(bmi)),
+		DIB_RGB_COLORS,
+		ptr(unsafe.Pointer(&bitsPtr)),
+		0,
+		0,
+	)
+	if dib == 0 || bitsPtr == 0 {
+		return nil, fmt.Errorf("CreateDIBSection failed: %v", err)
+	}
+	defer procDeleteObject.Call(dib)
+
+	old, _, _ := procSelectObject.Call(uintptr(memDC), dib)
+	if old == 0 {
+		return nil, fmt.Errorf("SelectObject failed")
+	}
+	restored := false
+	defer func() {
+		if !restored {
+			procSelectObject.Call(uintptr(memDC), old)
+		}
+	}()
+
+	if err := blitScreenRect(memDC, screenDC, bounds); err != nil {
+		return nil, err
+	}
+	if includeCursor {
+		drawCursor(memDC, bounds)
+	}
+	_, _, _ = procGdiFlush.Call()
+	procSelectObject.Call(uintptr(memDC), old)
+	restored = true
+
+	byteLen := bounds.W * bounds.H * 4
+	src := unsafe.Slice((*byte)(unsafe.Pointer(bitsPtr)), byteLen)
+	img := image.NewRGBA(image.Rect(0, 0, bounds.W, bounds.H))
+	bgraToRGBABytes(src, img.Pix)
+	runtime.KeepAlive(dib)
+	return img, nil
+}
+
+func captureWithDDB(screenDC, memDC HDC, bmi *BitmapInfo, bounds core.RectI, includeCursor bool) (*image.RGBA, error) {
+	bitmap, _, err := procCreateCompatibleBitmap.Call(uintptr(screenDC), uintptr(bounds.W), uintptr(bounds.H))
+	if bitmap == 0 {
+		return nil, fmt.Errorf("CreateCompatibleBitmap failed: %v", err)
+	}
+	defer procDeleteObject.Call(bitmap)
+
+	old, _, _ := procSelectObject.Call(uintptr(memDC), bitmap)
+	if old == 0 {
+		return nil, fmt.Errorf("SelectObject failed")
+	}
+	restored := false
+	defer func() {
+		if !restored {
+			procSelectObject.Call(uintptr(memDC), old)
+		}
+	}()
+
+	if err := blitScreenRect(memDC, screenDC, bounds); err != nil {
+		return nil, err
+	}
+	if includeCursor {
+		drawCursor(memDC, bounds)
+	}
+
+	// Win32 GetDIBits requires the HBITMAP not to be selected into a DC.
+	procSelectObject.Call(uintptr(memDC), old)
+	restored = true
+
 	bits := make([]byte, bounds.W*bounds.H*4)
-	r, _, _ := procGetDIBits.Call(memDC, bitmap, 0, uintptr(bounds.H),
-		ptr(unsafe.Pointer(&bits[0])), ptr(unsafe.Pointer(&bmi)), DIB_RGB_COLORS)
+	r, _, err := procGetDIBits.Call(uintptr(screenDC), bitmap, 0, uintptr(bounds.H),
+		ptr(unsafe.Pointer(&bits[0])), ptr(unsafe.Pointer(bmi)), DIB_RGB_COLORS)
 	runtime.KeepAlive(bits)
 	if r == 0 {
-		return nil, fmt.Errorf("GetDIBits failed")
+		return nil, fmt.Errorf("GetDIBits failed: %v", err)
 	}
 
 	img := image.NewRGBA(image.Rect(0, 0, bounds.W, bounds.H))
-	for i := 0; i < bounds.W*bounds.H; i++ {
-		b, g, rr := bits[i*4], bits[i*4+1], bits[i*4+2]
-		img.Pix[i*4+0] = rr
-		img.Pix[i*4+1] = g
-		img.Pix[i*4+2] = b
-		img.Pix[i*4+3] = 255
-	}
+	bgraToRGBABytes(bits, img.Pix)
 	return img, nil
+}
+
+func bgraToRGBABytes(src, dst []byte) {
+	n := len(src)
+	if len(dst) < n {
+		n = len(dst)
+	}
+	n -= n % 4
+	_ = src[:n]
+	_ = dst[:n]
+	for i := 0; i < n; i += 4 {
+		dst[i+0] = src[i+2]
+		dst[i+1] = src[i+1]
+		dst[i+2] = src[i+0]
+		dst[i+3] = 255
+	}
 }
 
 func drawCursor(dc HDC, bounds core.RectI) {

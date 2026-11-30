@@ -1,8 +1,9 @@
 package pureimage
 
 import (
-	"bytes"
+	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,16 +79,46 @@ func IsAnimatedExt(path string) bool {
 	return false
 }
 
-// IsAPNGPath checks whether a PNG file on disk contains an acTL animation chunk.
+// IsAPNGPath checks whether a PNG file on disk contains an acTL animation chunk
+// by scanning PNG chunk headers without reading image payload data into memory.
 func IsAPNGPath(path string) bool {
 	if !strings.EqualFold(filepath.Ext(path), ".png") {
 		return false
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
-	return bytes.Contains(data, []byte("acTL"))
+	defer f.Close()
+
+	var sig [8]byte
+	if _, err := io.ReadFull(f, sig[:]); err != nil {
+		return false
+	}
+	if sig != [8]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'} {
+		return false
+	}
+
+	var hdr [8]byte
+	for i := 0; i < 128; i++ {
+		if _, err := io.ReadFull(f, hdr[:]); err != nil {
+			return false
+		}
+		chunkLen := binary.BigEndian.Uint32(hdr[0:4])
+		switch string(hdr[4:8]) {
+		case "acTL":
+			return true
+		case "IDAT", "IEND":
+			return false
+		}
+		if chunkLen > 32<<20 {
+			return false
+		}
+		if _, err := f.Seek(int64(chunkLen)+4, io.SeekCurrent); err != nil {
+			return false
+		}
+	}
+	return false
 }
 
 // NaturalLess compares strings using Explorer-style natural numeric order (case-insensitive).

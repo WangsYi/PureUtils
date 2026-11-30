@@ -35,23 +35,73 @@ type explorerReply struct {
 	err   error
 }
 
+type explorerRequest struct {
+	hwnd  HWND
+	reply chan explorerReply
+}
+
+type explorerCOMClient struct {
+	unknown *ole.IUnknown
+	disp    *ole.IDispatch
+}
+
+func (c *explorerCOMClient) ensure() (*ole.IDispatch, error) {
+	if c.disp != nil {
+		return c.disp, nil
+	}
+	unknown, err := oleutil.CreateObject("Shell.Application")
+	if err != nil {
+		return nil, fmt.Errorf("Shell.Application: %w", err)
+	}
+	disp, err := unknown.QueryInterface(ole.IID_IDispatch)
+	if err != nil {
+		unknown.Release()
+		return nil, fmt.Errorf("IDispatch: %w", err)
+	}
+	c.unknown = unknown
+	c.disp = disp
+	return disp, nil
+}
+
+func (c *explorerCOMClient) reset() {
+	if c.disp != nil {
+		c.disp.Release()
+		c.disp = nil
+	}
+	if c.unknown != nil {
+		c.unknown.Release()
+		c.unknown = nil
+	}
+}
+
 var (
 	explorerSTAOnce sync.Once
-	explorerSTAReq  chan chan explorerReply
+	explorerSTAReq  chan explorerRequest
 )
 
 func ensureExplorerSTA() {
 	explorerSTAOnce.Do(func() {
-		ch := make(chan chan explorerReply, 8)
+		ch := make(chan explorerRequest, 8)
 		explorerSTAReq = ch
 		go func() {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 			_ = ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
 			defer ole.CoUninitialize()
-			for reply := range ch {
-				paths, err := explorerSelectedPathsCOM(ForegroundWindow())
-				reply <- explorerReply{paths: paths, err: err}
+
+			var client explorerCOMClient
+			defer client.reset()
+			for req := range ch {
+				func(r explorerRequest) {
+					defer func() {
+						if rec := recover(); rec != nil {
+							client.reset()
+							r.reply <- explorerReply{err: fmt.Errorf("explorer COM panic: %v", rec)}
+						}
+					}()
+					paths, err := explorerSelectedPathsCOM(&client, r.hwnd)
+					r.reply <- explorerReply{paths: paths, err: err}
+				}(req)
 			}
 		}()
 	})
@@ -131,13 +181,19 @@ func ExplorerSelectedFiles() ([]string, error) {
 // ExplorerSelectedFilesContext returns all selected paths in the foreground
 // File Explorer window, respecting ctx cancellation.
 func ExplorerSelectedFilesContext(ctx context.Context) ([]string, error) {
-	if !IsExplorerForeground() {
+	return ExplorerSelectedFilesForWindow(ctx, ForegroundWindow())
+}
+
+// ExplorerSelectedFilesForWindow returns all selected paths in the specified
+// File Explorer window hwnd, respecting ctx cancellation.
+func ExplorerSelectedFilesForWindow(ctx context.Context, hwnd HWND) ([]string, error) {
+	if hwnd == 0 || !isExplorerClassName(WindowClassName(hwnd)) {
 		return nil, nil
 	}
 	ensureExplorerSTA()
 	replyCh := make(chan explorerReply, 1)
 	select {
-	case explorerSTAReq <- replyCh:
+	case explorerSTAReq <- explorerRequest{hwnd: hwnd, reply: replyCh}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -149,91 +205,138 @@ func ExplorerSelectedFilesContext(ctx context.Context) ([]string, error) {
 	}
 }
 
-func explorerSelectedPathsCOM(targetHWND HWND) ([]string, error) {
-	unknown, err := oleutil.CreateObject("Shell.Application")
-	if err != nil {
-		return nil, fmt.Errorf("Shell.Application: %w", err)
+func clearExplorerVariant(v *ole.VARIANT) {
+	if v != nil {
+		_ = v.Clear()
 	}
-	defer unknown.Release()
-	disp, err := unknown.QueryInterface(ole.IID_IDispatch)
-	if err != nil {
-		return nil, fmt.Errorf("IDispatch: %w", err)
-	}
-	defer disp.Release()
+}
 
+func getDispatchIntProp(disp *ole.IDispatch, name string) (int, bool) {
+	v, err := oleutil.GetProperty(disp, name)
+	if err != nil || v == nil {
+		clearExplorerVariant(v)
+		return 0, false
+	}
+	defer clearExplorerVariant(v)
+	return variantInt(v), true
+}
+
+func explorerSelectedPathsCOM(client *explorerCOMClient, targetHWND HWND) ([]string, error) {
+	disp, err := client.ensure()
+	if err != nil {
+		return nil, err
+	}
 	wv, err := oleutil.CallMethod(disp, "Windows")
 	if err != nil {
-		return nil, fmt.Errorf("Shell.Windows: %w", err)
+		client.reset()
+		disp, err = client.ensure()
+		if err != nil {
+			return nil, err
+		}
+		wv, err = oleutil.CallMethod(disp, "Windows")
+		if err != nil {
+			clearExplorerVariant(wv)
+			client.reset()
+			return nil, fmt.Errorf("Shell.Windows: %w", err)
+		}
 	}
+	if wv == nil {
+		return nil, nil
+	}
+	defer clearExplorerVariant(wv)
+
 	windows := wv.ToIDispatch()
 	if windows == nil {
 		return nil, nil
 	}
-	defer windows.Release()
+	count, ok := getDispatchIntProp(windows, "Count")
+	if !ok || count <= 0 {
+		return nil, nil
+	}
 
-	count := variantInt(oleutil.MustGetProperty(windows, "Count"))
 	var rawPaths []string
-
 	for i := 0; i < count; i++ {
-		iv, err := oleutil.CallMethod(windows, "Item", i)
-		if err != nil {
-			continue
-		}
-		browser := iv.ToIDispatch()
-		if browser == nil {
-			continue
-		}
-		bh := variantInt(oleutil.MustGetProperty(browser, "HWND"))
-		if targetHWND != 0 && bh != int(targetHWND) {
-			browser.Release()
-			continue
-		}
-		dv, err := oleutil.GetProperty(browser, "Document")
-		if err != nil {
-			browser.Release()
-			continue
-		}
-		doc := dv.ToIDispatch()
-		if doc == nil {
-			browser.Release()
-			continue
-		}
-		sv, err := oleutil.CallMethod(doc, "SelectedItems")
-		if err != nil {
-			doc.Release()
-			browser.Release()
-			continue
-		}
-		items := sv.ToIDispatch()
-		if items == nil {
-			doc.Release()
-			browser.Release()
-			continue
-		}
-		n := variantInt(oleutil.MustGetProperty(items, "Count"))
-		for j := 0; j < n; j++ {
-			fv, err := oleutil.CallMethod(items, "Item", j)
-			if err != nil {
-				continue
-			}
-			item := fv.ToIDispatch()
-			if item == nil {
-				continue
-			}
-			pv, err := oleutil.GetProperty(item, "Path")
-			if err == nil {
-				rawPaths = append(rawPaths, pv.ToString())
-			}
-			item.Release()
-		}
-		items.Release()
-		doc.Release()
-		browser.Release()
+		rawPaths = append(rawPaths, explorerWindowSelectedPaths(windows, i, targetHWND)...)
 		if len(rawPaths) > 0 {
 			break
 		}
 	}
 	return normalizeSelectedPaths(rawPaths), nil
+}
+
+func explorerWindowSelectedPaths(windows *ole.IDispatch, index int, targetHWND HWND) []string {
+	iv, err := oleutil.CallMethod(windows, "Item", index)
+	if err != nil || iv == nil {
+		clearExplorerVariant(iv)
+		return nil
+	}
+	defer clearExplorerVariant(iv)
+
+	browser := iv.ToIDispatch()
+	if browser == nil {
+		return nil
+	}
+	bh, ok := getDispatchIntProp(browser, "HWND")
+	if !ok {
+		return nil
+	}
+	if targetHWND != 0 && bh != int(targetHWND) {
+		return nil
+	}
+	dv, err := oleutil.GetProperty(browser, "Document")
+	if err != nil || dv == nil {
+		clearExplorerVariant(dv)
+		return nil
+	}
+	defer clearExplorerVariant(dv)
+
+	doc := dv.ToIDispatch()
+	if doc == nil {
+		return nil
+	}
+	sv, err := oleutil.CallMethod(doc, "SelectedItems")
+	if err != nil || sv == nil {
+		clearExplorerVariant(sv)
+		return nil
+	}
+	defer clearExplorerVariant(sv)
+
+	items := sv.ToIDispatch()
+	if items == nil {
+		return nil
+	}
+	n, ok := getDispatchIntProp(items, "Count")
+	if !ok || n <= 0 {
+		return nil
+	}
+	rawPaths := make([]string, 0, n)
+	for j := 0; j < n; j++ {
+		if p := explorerItemPath(items, j); p != "" {
+			rawPaths = append(rawPaths, p)
+		}
+	}
+	return rawPaths
+}
+
+func explorerItemPath(items *ole.IDispatch, index int) string {
+	fv, err := oleutil.CallMethod(items, "Item", index)
+	if err != nil || fv == nil {
+		clearExplorerVariant(fv)
+		return ""
+	}
+	defer clearExplorerVariant(fv)
+
+	item := fv.ToIDispatch()
+	if item == nil {
+		return ""
+	}
+	pv, err := oleutil.GetProperty(item, "Path")
+	if err != nil || pv == nil {
+		clearExplorerVariant(pv)
+		return ""
+	}
+	defer clearExplorerVariant(pv)
+	return pv.ToString()
 }
 
 func normalizeSelectedPaths(in []string) []string {

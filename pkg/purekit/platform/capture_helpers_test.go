@@ -3,8 +3,12 @@
 package platform
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 	"unsafe"
+
+	"pureutils/pkg/purekit/core"
 )
 
 func TestSendInputStructSizesWin64(t *testing.T) {
@@ -26,5 +30,114 @@ func TestWindowProbesSafe(t *testing.T) {
 	_, _ = ProbeForegroundWindow()
 	if b, ok := WindowBounds(0); ok || !b.Empty() {
 		t.Fatalf("WindowBounds(0) = (%+v, %v), want empty/false", b, ok)
+	}
+}
+
+func TestBGRAToRGBABytes(t *testing.T) {
+	src := []byte{
+		10, 20, 30, 0, // pixel 0: B=10, G=20, R=30, A=0
+		255, 128, 1, 42, // pixel 1: B=255, G=128, R=1, A=42
+	}
+	dst := make([]byte, len(src))
+	bgraToRGBABytes(src, dst)
+	want := []byte{
+		30, 20, 10, 255,
+		1, 128, 255, 255,
+	}
+	if !bytes.Equal(dst, want) {
+		t.Fatalf("bgraToRGBABytes = %v, want %v", dst, want)
+	}
+}
+
+func TestCaptureDIBSectionAndDDB(t *testing.T) {
+	const w, h = 16, 16
+	srcDC, _, _ := procCreateCompatibleDC.Call(0)
+	if srcDC == 0 {
+		t.Fatal("CreateCompatibleDC(src) failed")
+	}
+	defer procDeleteDC.Call(srcDC)
+
+	memDC, _, _ := procCreateCompatibleDC.Call(0)
+	if memDC == 0 {
+		t.Fatal("CreateCompatibleDC(mem) failed")
+	}
+	defer procDeleteDC.Call(memDC)
+
+	var bmi BitmapInfo
+	bmi.Header.BiSize = uint32(unsafe.Sizeof(bmi.Header))
+	bmi.Header.BiWidth = w
+	bmi.Header.BiHeight = -h
+	bmi.Header.BiPlanes = 1
+	bmi.Header.BiBitCount = 32
+	bmi.Header.BiCompression = BI_RGB
+	bmi.Header.BiSizeImage = uint32(w * h * 4)
+
+	var bitsPtr uintptr
+	srcBmp, _, err := procCreateDIBSection.Call(srcDC, ptr(unsafe.Pointer(&bmi)), DIB_RGB_COLORS, ptr(unsafe.Pointer(&bitsPtr)), 0, 0)
+	if srcBmp == 0 || bitsPtr == 0 {
+		t.Fatalf("CreateDIBSection(src) failed: %v", err)
+	}
+	defer procDeleteObject.Call(srcBmp)
+
+	oldSrc, _, _ := procSelectObject.Call(srcDC, srcBmp)
+	if oldSrc == 0 {
+		t.Fatal("SelectObject(src) failed")
+	}
+	defer procSelectObject.Call(srcDC, oldSrc)
+
+	srcPixels := unsafe.Slice((*byte)(unsafe.Pointer(bitsPtr)), w*h*4)
+	for i := 0; i < w*h; i++ {
+		srcPixels[i*4+0] = byte(i & 0xFF) // B
+		srcPixels[i*4+1] = 0x55            // G
+		srcPixels[i*4+2] = 0xAA            // R
+		srcPixels[i*4+3] = 0x00
+	}
+	_, _, _ = procGdiFlush.Call()
+
+	bounds := core.RectI{X: 0, Y: 0, W: w, H: h}
+	dibImg, err := captureWithDIBSection(HDC(srcDC), HDC(memDC), &bmi, bounds, false)
+	if err != nil {
+		t.Fatalf("captureWithDIBSection error: %v", err)
+	}
+	ddbImg, err := captureWithDDB(HDC(srcDC), HDC(memDC), &bmi, bounds, false)
+	if err != nil {
+		t.Fatalf("captureWithDDB error: %v", err)
+	}
+	for name, img := range map[string]struct {
+		pix []byte
+		w   int
+		h   int
+	}{
+		"DIBSection": {pix: dibImg.Pix, w: dibImg.Bounds().Dx(), h: dibImg.Bounds().Dy()},
+		"DDB":        {pix: ddbImg.Pix, w: ddbImg.Bounds().Dx(), h: ddbImg.Bounds().Dy()},
+	} {
+		if img.w != w || img.h != h {
+			t.Fatalf("%s bounds = %dx%d, want %dx%d", name, img.w, img.h, w, h)
+		}
+		for i := 0; i < w*h; i++ {
+			if img.pix[i*4+0] != 0xAA || img.pix[i*4+1] != 0x55 || img.pix[i*4+2] != byte(i&0xFF) || img.pix[i*4+3] != 255 {
+				t.Fatalf("%s pixel %d = [%d %d %d %d], want [170 85 %d 255]",
+					name, i, img.pix[i*4+0], img.pix[i*4+1], img.pix[i*4+2], img.pix[i*4+3], byte(i&0xFF))
+			}
+		}
+	}
+}
+
+func TestCaptureRectSmall(t *testing.T) {
+	vb := VirtualBounds()
+	if vb.Empty() {
+		t.Skip("no virtual desktop bounds in current session")
+	}
+	rect := core.RectI{X: vb.X, Y: vb.Y, W: min(16, vb.W), H: min(16, vb.H)}
+	img, err := CaptureRect(rect, false)
+	if err != nil {
+		msg := err.Error()
+		if strings.Contains(msg, "The handle is invalid") || strings.Contains(msg, "Access is denied") {
+			t.Skipf("interactive desktop BitBlt unavailable in this session: %v", err)
+		}
+		t.Fatalf("CaptureRect(%+v) error: %v", rect, err)
+	}
+	if img == nil || img.Bounds().Dx() != rect.W || img.Bounds().Dy() != rect.H {
+		t.Fatalf("CaptureRect(%+v) got %+v", rect, img)
 	}
 }

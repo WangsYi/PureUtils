@@ -414,6 +414,9 @@ func (h *HistoryService) Clear() error {
 
 // Prune applies the retention policy on writable clip.db.
 func (h *HistoryService) Prune() {
+	if h == nil || h.repo == nil {
+		return
+	}
 	cfg := h.cfg()
 	res, err := h.repo.Trim(cfg.History.MaxEntries, cfg.History.MaxAgeDays)
 	if err != nil {

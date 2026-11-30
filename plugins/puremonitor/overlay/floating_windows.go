@@ -56,6 +56,7 @@ type floatingOverlay struct {
 	dragOffsetY        int32
 	tracking           bool
 	altTempOpen        bool
+	altTimerActive     bool
 	menuOpen           bool
 	suppressHoverUntil time.Time
 
@@ -189,7 +190,7 @@ func (f *floatingOverlay) runThread() {
 	f.mu.Unlock()
 	close(f.readyCh)
 
-	procSetTimer.Call(hwnd, fltTimerAltPoll, 150, 0)
+	f.syncAltPollTimer(hwnd)
 	f.render()
 
 	var msg winMsg
@@ -208,7 +209,11 @@ func (f *floatingOverlay) runThread() {
 
 func (f *floatingOverlay) wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	switch uint32(msg) {
-	case wmAppRender, wmAppConfig:
+	case wmAppRender:
+		f.render()
+		return 0
+	case wmAppConfig:
+		f.syncAltPollTimer(hwnd)
 		f.render()
 		return 0
 	case wmDisplayChg, wmSettingChg, wmDpiChanged:
@@ -343,6 +348,25 @@ func (f *floatingOverlay) wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	return r
 }
 
+func (f *floatingOverlay) syncAltPollTimer(hwnd uintptr) {
+	f.mu.Lock()
+	wantThrough := f.cfg.FloatClickThrough
+	f.mu.Unlock()
+	if wantThrough {
+		if !f.altTimerActive {
+			procSetTimer.Call(hwnd, fltTimerAltPoll, 150, 0)
+			f.altTimerActive = true
+		}
+		return
+	}
+	if f.altTimerActive {
+		procKillTimer.Call(hwnd, fltTimerAltPoll)
+		f.altTimerActive = false
+	}
+	f.altTempOpen = false
+	f.setTransparentStyle(hwnd, false)
+}
+
 func (f *floatingOverlay) syncClickThroughAlt(hwnd uintptr) {
 	f.mu.Lock()
 	wantThrough := f.cfg.FloatClickThrough
@@ -451,6 +475,7 @@ func (f *floatingOverlay) showMenu(hwnd uintptr) {
 		newThr := f.cfg.FloatClickThrough
 		f.mu.Unlock()
 		f.setTransparentStyle(hwnd, newThr)
+		f.syncAltPollTimer(hwnd)
 		f.render()
 		if f.onStateSave != nil {
 			go f.onStateSave(saveX, saveY, col, lck, newThr)

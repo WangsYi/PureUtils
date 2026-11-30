@@ -69,3 +69,53 @@ func TestFormatDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestMPVOptionsForGPU(t *testing.T) {
+	hw := map[string]string{}
+	for _, kv := range mpvOptionsForGPU(1234, true) {
+		hw[kv[0]] = kv[1]
+	}
+	if hw["hwdec"] != "auto-safe" || hw["wid"] != "1234" {
+		t.Fatalf("hwGPU=true options unexpected: %+v", hw)
+	}
+	if _, ok := hw["profile"]; ok {
+		t.Fatalf("hwGPU=true should not force software profile: %+v", hw)
+	}
+
+	sw := map[string]string{}
+	for _, kv := range mpvOptionsForGPU(5678, false) {
+		sw[kv[0]] = kv[1]
+	}
+	if sw["hwdec"] != "no" || sw["vo"] != "gpu,direct3d" || sw["profile"] != "fast" ||
+		sw["scale"] != "bilinear" || sw["dither-depth"] != "no" || sw["deband"] != "no" {
+		t.Fatalf("hwGPU=false options unexpected: %+v", sw)
+	}
+}
+
+func TestShouldRepaintPlaybackTick(t *testing.T) {
+	repaint, sec, barPx := shouldRepaintPlaybackTick(1100*time.Millisecond, 100*time.Second, 200, 1920, false, -1, -1, 0, 0, false)
+	if !repaint || sec != 1 {
+		t.Fatalf("initial tick should repaint: repaint=%v sec=%d", repaint, sec)
+	}
+	// Same second and <2px change on 200px bar for 100s duration (1s=2px -> 0.5px stays in same 2px bucket)
+	repaint2, _, _ := shouldRepaintPlaybackTick(1300*time.Millisecond, 100*time.Second, 200, 1920, false, sec, barPx, 100*time.Second, 1920, false)
+	if repaint2 {
+		t.Fatal("sub-second sub-2px tick should skip repaint")
+	}
+	// Crossing second boundary triggers repaint.
+	repaint3, sec3, barPx3 := shouldRepaintPlaybackTick(2000*time.Millisecond, 100*time.Second, 200, 1920, false, sec, barPx, 100*time.Second, 1920, false)
+	if !repaint3 || sec3 != 2 {
+		t.Fatalf("second boundary should repaint: repaint=%v sec=%d barPx=%d", repaint3, sec3, barPx3)
+	}
+	// Long duration where seconds didn't change? Actually let's test barPx advance and toast expiration.
+	repaintToast, _, _ := shouldRepaintPlaybackTick(2000*time.Millisecond, 100*time.Second, 200, 1920, true, sec3, barPx3, 100*time.Second, 1920, false)
+	if !repaintToast {
+		t.Fatal("toast appearance/expiration should trigger repaint")
+	}
+	// Short video (2s total over 800px bar): within same second, +500ms moves 200px -> triggers barPx repaint.
+	_, s4, b4 := shouldRepaintPlaybackTick(100*time.Millisecond, 2*time.Second, 800, 1920, false, -1, -1, 0, 0, false)
+	repaintBar, _, _ := shouldRepaintPlaybackTick(600*time.Millisecond, 2*time.Second, 800, 1920, false, s4, b4, 2*time.Second, 1920, false)
+	if !repaintBar {
+		t.Fatal("2px+ progress bar advance within same second should trigger repaint")
+	}
+}

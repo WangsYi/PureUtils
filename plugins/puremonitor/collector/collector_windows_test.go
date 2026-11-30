@@ -401,3 +401,29 @@ func TestSampleDetailedToggleTopProcessesAndScratchRelease(t *testing.T) {
 		t.Fatalf("expected basic telemetry preserved in idle mode: ram=%d procs=%d", snapIdle.RAMTotalBytes, snapIdle.ProcessCount)
 	}
 }
+
+func TestEngineSampleWithOptionsSkipsPDHWhenUnused(t *testing.T) {
+	eng := NewEngine(t.TempDir(), false)
+	defer eng.Close()
+
+	// Lightweight taskbar CPU/RAM/Net sampling must NOT initialize disk or GPU PDH queries.
+	snapLight := eng.SampleWithOptions(SampleOptions{IncludeNet: true})
+	if snapLight.RAMTotalBytes == 0 {
+		t.Fatal("expected non-zero RAMTotalBytes for lightweight sample")
+	}
+	if eng.pdhSampler.diskQuery != 0 || eng.pdhSampler.gpuQuery != 0 {
+		t.Fatalf("expected unused PDH queries uninitialized, got disk=%v gpu=%v", eng.pdhSampler.diskQuery != 0, eng.pdhSampler.gpuQuery != 0)
+	}
+	if len(snapLight.TopCPU) != 0 || len(snapLight.Sensors) != 0 || len(snapLight.GPUs) != 0 {
+		t.Fatalf("expected skipped heavy slices empty: procs=%d sensors=%d gpus=%d", len(snapLight.TopCPU), len(snapLight.Sensors), len(snapLight.GPUs))
+	}
+
+	// Requesting DiskIO only initializes diskQuery without touching gpuQuery.
+	_ = eng.SampleWithOptions(SampleOptions{IncludeDiskIO: true})
+	if eng.pdhSampler.diskQuery == 0 {
+		t.Fatal("expected diskQuery initialized when IncludeDiskIO=true")
+	}
+	if eng.pdhSampler.gpuQuery != 0 {
+		t.Fatal("expected gpuQuery still uninitialized when IncludeGPU=false")
+	}
+}

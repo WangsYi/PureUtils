@@ -870,3 +870,63 @@ func TestPureMonitorVibrantAndTitleBarRender(t *testing.T) {
 		t.Fatalf("expected Overview tab active (idx=%d), texts=%v", dash.tabIdx, tt.Texts())
 	}
 }
+
+func TestComputeSampleOptionsAndIdleSkip(t *testing.T) {
+	cfg := config.DefaultPureMonitorConfig()
+	opts, active := computeSampleOptions(cfg, false, false, false)
+	if !active {
+		t.Fatal("expected default taskbar config active")
+	}
+	if !opts.IncludeNet || opts.IncludeDiskIO || opts.IncludeDiskTemp || opts.IncludeGPU || opts.IncludeCPUTemp || opts.IncludeProcs || opts.IncludeSensors {
+		t.Fatalf("default taskbar-only SampleOptions unexpected: %+v", opts)
+	}
+
+	// Floating overlay adds GPU + CPU temp demand, Dashboard adds everything.
+	cfgFloat := cfg.Clone()
+	cfgFloat.ShowFloating = true
+	optsFloat, activeFloat := computeSampleOptions(cfgFloat, false, false, false)
+	if !activeFloat || !optsFloat.IncludeGPU || !optsFloat.IncludeCPUTemp || optsFloat.IncludeProcs {
+		t.Fatalf("floating SampleOptions unexpected: %+v active=%v", optsFloat, activeFloat)
+	}
+	optsDash, activeDash := computeSampleOptions(cfg, true, false, false)
+	if !activeDash || !optsDash.IncludeProcs || !optsDash.IncludeSensors || !optsDash.IncludeDiskTemp {
+		t.Fatalf("dashboard SampleOptions unexpected: %+v active=%v", optsDash, activeDash)
+	}
+
+	// Detector.NeedsGPUTelemetry skips idle desktop/browser windows and triggers on fullscreen/game paths.
+	det := fps.NewDetector()
+	det.Configure(true, []string{"mygame"}, nil)
+	if det.NeedsGPUTelemetry(fps.ForegroundInfo{ExeName: "chrome"}) {
+		t.Fatal("expected ignored browser chrome to skip GPU telemetry")
+	}
+	if det.NeedsGPUTelemetry(fps.ForegroundInfo{ExeName: "notepad"}) {
+		t.Fatal("expected non-fullscreen notepad without FPS/game-path to skip GPU telemetry")
+	}
+	if det.NeedsGPUTelemetry(fps.ForegroundInfo{ExeName: "mygame", Fullscreen: true}) {
+		t.Fatal("expected whitelisted game not to need auto-detect GPU telemetry")
+	}
+	if !det.NeedsGPUTelemetry(fps.ForegroundInfo{ExeName: "witcher3", Fullscreen: true}) {
+		t.Fatal("expected fullscreen unknown app to request GPU telemetry")
+	}
+	if !det.NeedsGPUTelemetry(fps.ForegroundInfo{ExeName: "demo", ExePath: `D:\SteamLibrary\steamapps\common\Demo\demo.exe`}) {
+		t.Fatal("expected known game path to request GPU telemetry")
+	}
+
+	// When PureMonitor is disabled and Dashboard is closed, sampleTick must skip sampling cleanly.
+	h := newMockMonitorHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+
+	offCfg := config.DefaultPureMonitorConfig()
+	offCfg.Enabled = false
+	if err := p.ApplyConfig(offCfg); err != nil {
+		t.Fatal(err)
+	}
+	p.sampleTick()
+	if snap := p.Snapshot(); snap.RAMTotalBytes != 0 {
+		t.Fatalf("expected sampleTick skipped when Enabled=false & Dashboard closed, got RAM=%d", snap.RAMTotalBytes)
+	}
+}

@@ -877,13 +877,18 @@ func knownFolderPath(id *windows.GUID) string {
 	return windows.UTF16PtrToString((*uint16)(unsafe.Pointer(ptr)))
 }
 
-func withSTA(fn func() string) string {
+func withSTA(fn func() string) (res string) {
 	hr, _, _ := dragCoInitializeEx.Call(0, 0x2) // COINIT_APARTMENTTHREADED
 	if hr == oleHresultOK || hr == oleHresultFalse {
 		defer dragCoUninitialize.Call()
 	} else if uint32(hr) != oleRPCChangedMode {
 		return ""
 	}
+	defer func() {
+		if recover() != nil {
+			res = ""
+		}
+	}()
 	return fn()
 }
 

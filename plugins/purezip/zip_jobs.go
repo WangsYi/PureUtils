@@ -293,13 +293,13 @@ func (j *zipJob) snapshot() (archive.Progress, bool, time.Duration, zipJobState,
 	return j.prog, j.paused, elapsed, j.state, j.err, j.summary, j.prompt
 }
 
-// poke repaints the progress window, throttled to ~16 fps unless forced.
+// poke repaints the progress window, throttled to ~6 fps unless forced.
 func (j *zipJob) poke(force bool) {
 	if j.plugin.headless() {
 		return
 	}
 	now := time.Now().UnixMilli()
-	if !force && now-j.lastPoke.Load() < 60 {
+	if !force && now-j.lastPoke.Load() < 160 {
 		return
 	}
 	j.lastPoke.Store(now)

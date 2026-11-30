@@ -704,3 +704,81 @@ func TestPureClipVibrantRender(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoNilTrimAndClearSafe(t *testing.T) {
+	var nilRepo *Repo
+	if res, err := nilRepo.Trim(10, 7); err != nil || res.RemovedEntries != 0 {
+		t.Fatalf("nil Repo.Trim = (%+v, %v), want empty/nil", res, err)
+	}
+	if res, err := nilRepo.ClearAll(); err != nil || res.RemovedEntries != 0 {
+		t.Fatalf("nil Repo.ClearAll = (%+v, %v), want empty/nil", res, err)
+	}
+	emptyRepo := &Repo{}
+	if res, err := emptyRepo.Trim(10, 7); err != nil || res.RemovedEntries != 0 {
+		t.Fatalf("empty Repo.Trim = (%+v, %v), want empty/nil", res, err)
+	}
+	if res, err := emptyRepo.ClearAll(); err != nil || res.RemovedEntries != 0 {
+		t.Fatalf("empty Repo.ClearAll = (%+v, %v), want empty/nil", res, err)
+	}
+	var nilSvc *HistoryService
+	nilSvc.Prune()
+}
+
+func TestHistoryDirtyAndCheckerBitmap(t *testing.T) {
+	h := newTestHost(t, nil)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	if p.HasOpenWindows() {
+		t.Fatal("expected HasOpenWindows=false initially")
+	}
+	p.historyDirty.Store(false)
+	p.notifyChanged()
+	if !p.historyDirty.Load() {
+		t.Fatal("expected notifyChanged() to mark historyDirty=true when window is hidden/closed")
+	}
+	if err := p.ApplyConfig(p.Config()); err != nil {
+		t.Fatal(err)
+	}
+	if !p.historyDirty.Load() {
+		t.Fatal("expected ApplyConfig() to mark historyDirty=true when window is hidden/closed")
+	}
+
+	if bmp := buildClipCheckerBitmap(0, 10, true); bmp != nil {
+		t.Fatal("expected nil bitmap for zero width")
+	}
+	darkImg := buildClipCheckerImage(36, 24, true)
+	if darkImg == nil {
+		t.Fatal("expected non-nil dark checker image")
+	}
+	darkBmp := buildClipCheckerBitmap(36, 24, true)
+	if darkBmp == nil {
+		t.Fatal("expected non-nil dark checker bitmap")
+	}
+	defer darkBmp.ReleasePixels()
+	if bw, bh := darkBmp.Size(); bw != 36 || bh != 24 {
+		t.Fatalf("darkBmp.Size = (%d, %d), want (36, 24)", bw, bh)
+	}
+	lightBmp := buildClipCheckerBitmap(36, 24, false)
+	if lightBmp == nil {
+		t.Fatal("expected non-nil light checker bitmap")
+	}
+	defer lightBmp.ReleasePixels()
+
+	// Verify alternating dark tiles along cell boundary (cell=12).
+	c0 := darkImg.RGBAAt(2, 2)
+	c1 := darkImg.RGBAAt(14, 2)
+	c2 := darkImg.RGBAAt(14, 14)
+	if c0 != (color.RGBA{R: 18, G: 22, B: 32, A: 255}) {
+		t.Fatalf("tile (0,0) dark = %v, want rgb(18,22,32)", c0)
+	}
+	if c1 != (color.RGBA{R: 24, G: 29, B: 42, A: 255}) {
+		t.Fatalf("tile (1,0) dark = %v, want rgb(24,29,42)", c1)
+	}
+	if c2 != c0 {
+		t.Fatalf("tile (1,1) dark = %v, want %v", c2, c0)
+	}
+}

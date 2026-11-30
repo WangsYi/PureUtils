@@ -9,7 +9,6 @@ import (
 	"os"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"pureutils/pkg/purekit/core"
@@ -253,7 +252,7 @@ func (s *pickerSession) topModeBar(c *ui.Context, pal pureui.Palette) {
 
 	ui.Row(c).Absolute().Top(mon.Y + 14).Left(mon.X).Width(mon.W).Justify(ui.Center).Children(func() {
 		ui.Column(c).Padding(7, 12).Gap(5).Radius(14).AlignItems(ui.Center).
-			Material(glass.Glass{Tint: pal.HudTint}).
+			Material(pureui.HudGlass(pal.HudTint)).
 			Border(1, pal.HudBorder).
 			InsetShadow(0, 1, 0, 0, pal.HudHighlight).
 			Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.45)).
@@ -408,7 +407,9 @@ func (s *pickerSession) drawBadgePill(p *ui.Painter, target ui.Rect, text string
 	}
 	y = clampf(y, mon.Y+74, maxf(mon.Y+74, mon.Y+mon.H-ph-8))
 	pill := ui.Rect{X: x, Y: y, W: pw, H: ph}
-	p.Shadow(pill, 8, 0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.45))
+	if p.Accelerated() {
+		p.Shadow(pill, 8, 0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.45))
+	}
 	p.Fill(pill, ui.RGBA(14, 17, 24, 0.92), 8)
 	p.Stroke(pill, ui.RGBA(255, 255, 255, 0.16), 8, 1)
 	p.Fill(ui.Rect{X: x + 9, Y: y + (ph-6)/2, W: 6, H: 6}, dotCol, 3)

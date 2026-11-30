@@ -4,12 +4,10 @@ import (
 	_ "embed"
 	"fmt"
 	"image"
-	"image/color"
 	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -17,17 +15,14 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/i18n"
+	pureui "pureutils/pkg/purekit/ui"
 )
 
-const (
-	releaseDelay = 800 * time.Millisecond
-	hudDelay     = 2600 * time.Millisecond
-)
+const hudDelay = 2600 * time.Millisecond
 
 //go:embed icon.png
 var viewerIconPNG []byte
@@ -90,7 +85,12 @@ type Viewer struct {
 	viewW float32
 	viewH float32
 
-	seq atomic.Int64
+	seq     atomic.Int64
+	scanSeq atomic.Int64
+
+	frameCursor    ui.Point
+	frameCursorOK  bool
+	frameMouseDown bool
 
 	slideshow bool
 	slideStop chan struct{}
@@ -181,6 +181,7 @@ func (v *Viewer) OpenImage(title string, img image.Image) {
 	if v.closed.Load() || img == nil {
 		return
 	}
+	v.scanSeq.Add(1)
 	v.stopAnimation()
 	v.clearPreload()
 	v.items = nil
@@ -439,6 +440,7 @@ func (v *Viewer) Shutdown() {
 	if !v.closed.CompareAndSwap(false, true) {
 		return
 	}
+	v.scanSeq.Add(1)
 	v.wheel.Uninstall()
 	if v.space != nil {
 		v.space.Shutdown()
@@ -473,29 +475,39 @@ func (v *Viewer) releaseChecker() {
 
 // ScanDir collects image paths in dir using the viewer's current recursive & sort settings.
 func (v *Viewer) ScanDir(dir string) []string {
+	return scanDirWithOpts(dir, v.prefs.Recursive, v.prefs.Sort, v.prefs.SortDesc)
+}
+
+func scanDirWithOpts(dir string, recursive bool, sortMode string, sortDesc bool) []string {
 	type fileEntry struct {
 		path string
 		mod  time.Time
 		size int64
 	}
+	needMeta := sortMode == "modified" || sortMode == "size"
 	var files []fileEntry
-	add := func(path string) {
+	addEntry := func(path string, d os.DirEntry) {
 		if !IsImagePath(path) {
 			return
 		}
-		st, err := os.Stat(path)
-		if err != nil || st.IsDir() {
-			return
+		entry := fileEntry{path: path}
+		if needMeta && d != nil {
+			info, err := d.Info()
+			if err != nil || info.IsDir() {
+				return
+			}
+			entry.mod = info.ModTime()
+			entry.size = info.Size()
 		}
-		files = append(files, fileEntry{path: path, mod: st.ModTime(), size: st.Size()})
+		files = append(files, entry)
 	}
 
-	if v.prefs.Recursive {
+	if recursive {
 		_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 			if err != nil || d == nil || d.IsDir() {
 				return nil
 			}
-			add(path)
+			addEntry(path, d)
 			return nil
 		})
 	} else {
@@ -505,12 +517,12 @@ func (v *Viewer) ScanDir(dir string) []string {
 		}
 		for _, e := range entries {
 			if !e.IsDir() {
-				add(filepath.Join(dir, e.Name()))
+				addEntry(filepath.Join(dir, e.Name()), e)
 			}
 		}
 	}
 
-	switch v.prefs.Sort {
+	switch sortMode {
 	case "modified":
 		sort.SliceStable(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
 	case "size":
@@ -522,7 +534,7 @@ func (v *Viewer) ScanDir(dir string) []string {
 			return NaturalLess(filepath.Base(files[i].path), filepath.Base(files[j].path))
 		})
 	}
-	if v.prefs.SortDesc && v.prefs.Sort != "random" {
+	if sortDesc && sortMode != "random" {
 		for i, j := 0, len(files)-1; i < j; i, j = i+1, j-1 {
 			files[i], files[j] = files[j], files[i]
 		}
@@ -533,6 +545,16 @@ func (v *Viewer) ScanDir(dir string) []string {
 		out[i] = files[i].path
 	}
 	return out
+}
+
+func indexOfCleanPath(items []string, target string) int {
+	cleanTarget := filepath.Clean(target)
+	for i, p := range items {
+		if strings.EqualFold(filepath.Clean(p), cleanTarget) {
+			return i
+		}
+	}
+	return -1
 }
 
 // OpenPath loads a file or scans a directory and displays the selected image.
@@ -546,21 +568,38 @@ func (v *Viewer) OpenPath(path string) {
 		v.info = tr(v.prefs.Language, "cannotDecode") + " " + filepath.Base(abs)
 		return
 	}
+	scanID := v.scanSeq.Add(1)
 
 	if st.IsDir() {
 		v.dir = abs
 	} else {
 		v.dir = filepath.Dir(abs)
 	}
+
+	// Start decoding the clicked file immediately without blocking the UI thread on large directory scans.
+	if !st.IsDir() && !v.cb.Headless && IsImagePath(abs) {
+		v.items = []string{abs}
+		v.idx = 0
+		v.loadCurrent()
+		dir, rec, sortMode, sortDesc := v.dir, v.prefs.Recursive, v.prefs.Sort, v.prefs.SortDesc
+		go func() {
+			items := scanDirWithOpts(dir, rec, sortMode, sortDesc)
+			if v.closed.Load() || v.scanSeq.Load() != scanID {
+				return
+			}
+			mygo.RunOnMain(func() {
+				v.applyDirScan(scanID, abs, items)
+			})
+		}()
+		return
+	}
+
 	items := v.ScanDir(v.dir)
 	v.items = items
 	v.idx = 0
 	if !st.IsDir() {
-		for i, p := range items {
-			if strings.EqualFold(filepath.Clean(p), filepath.Clean(abs)) {
-				v.idx = i
-				break
-			}
+		if found := indexOfCleanPath(items, abs); found >= 0 {
+			v.idx = found
 		}
 	}
 	if len(items) == 0 {
@@ -578,19 +617,35 @@ func (v *Viewer) OpenPath(path string) {
 	v.loadCurrent()
 }
 
+func (v *Viewer) applyDirScan(scanID int64, targetAbs string, items []string) {
+	if v.closed.Load() || v.scanSeq.Load() != scanID {
+		return
+	}
+	found := indexOfCleanPath(items, targetAbs)
+	if found < 0 {
+		items = append([]string{targetAbs}, items...)
+		found = 0
+	}
+	v.items = items
+	v.idx = found
+	v.updateInfo()
+	v.preloadNext()
+	if v.win != nil {
+		v.win.Invalidate()
+	}
+}
+
 func (v *Viewer) rescan() {
 	if v.dir == "" {
 		return
 	}
+	v.scanSeq.Add(1)
 	old := v.path
 	items := v.ScanDir(v.dir)
 	v.items = items
 	v.idx = 0
-	for i, p := range items {
-		if strings.EqualFold(filepath.Clean(p), filepath.Clean(old)) {
-			v.idx = i
-			break
-		}
+	if found := indexOfCleanPath(items, old); found >= 0 {
+		v.idx = found
 	}
 	if len(items) == 0 {
 		v.path = ""
@@ -715,7 +770,6 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 	v.off = ui.Point{}
 	v.hudVisible = true
 	v.updateInfo()
-	v.releaseLater(bmp)
 	if v.win != nil {
 		v.win.Invalidate()
 	}
@@ -832,26 +886,39 @@ func (v *Viewer) startAnimation() {
 
 func (v *Viewer) preloadNext() {
 	n := v.prefs.PreloadCount
-	if n <= 0 || len(v.items) == 0 || v.cb.Headless {
+	if n <= 0 || len(v.items) <= 1 || v.cb.Headless {
 		return
 	}
 	base := v.idx
 	path := v.path
+	seq := v.seq.Load()
+	seen := map[string]bool{path: true}
+	var targets []string
 	for i := 1; i <= n; i++ {
 		p := v.items[(base+i)%len(v.items)]
-		if p == path || IsAnimatedExt(p) {
+		if seen[p] || IsAnimatedExt(p) {
 			continue
 		}
+		seen[p] = true
 		v.preloadMu.Lock()
 		_, exists := v.preload[p]
 		v.preloadMu.Unlock()
-		if exists {
-			continue
+		if !exists {
+			targets = append(targets, p)
 		}
-		go func(p string) {
+	}
+	if len(targets) == 0 {
+		return
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		for _, p := range targets {
+			if v.closed.Load() || v.seq.Load() != seq {
+				return
+			}
 			bmp, raw, sw, sh, ex, alpha, err := DecodePreview(p, previewDim, 0, false)
 			if err != nil || bmp == nil {
-				return
+				continue
 			}
 			v.preloadMu.Lock()
 			if v.closed.Load() {
@@ -865,19 +932,22 @@ func (v *Viewer) preloadNext() {
 			if _, ok := v.preload[p]; ok {
 				v.preloadMu.Unlock()
 				bmp.ReleasePixels()
-				return
+				continue
 			}
 			v.preload[p] = preloadEntry{bmp: bmp, raw: raw, sw: sw, sh: sh, ex: ex, alpha: alpha}
 			for len(v.preload) > v.prefs.PreloadCount {
 				for k, e := range v.preload {
+					if k == p {
+						continue
+					}
 					delete(v.preload, k)
 					e.bmp.ReleasePixels()
 					break
 				}
 			}
 			v.preloadMu.Unlock()
-		}(p)
-	}
+		}
+	}()
 }
 
 func (v *Viewer) takePreload(path string) *preloadEntry {
@@ -901,26 +971,6 @@ func (v *Viewer) clearPreload() {
 		e.bmp.ReleasePixels()
 		delete(v.preload, k)
 	}
-}
-
-func (v *Viewer) releaseLater(bmp *ui.Bitmap) {
-	if v.cb.Headless || v.closed.Load() {
-		return
-	}
-	time.AfterFunc(releaseDelay, func() {
-		if v.closed.Load() || v.cb.Headless {
-			return
-		}
-		mygo.RunOnMain(func() {
-			if v.bmp == bmp {
-				bmp.ReleasePixels()
-				debug.FreeOSMemory()
-				if v.win != nil {
-					v.win.Invalidate()
-				}
-			}
-		})
-	})
 }
 
 func (v *Viewer) prev() {
@@ -989,7 +1039,6 @@ func (v *Viewer) maybeLoadFull(z float32) {
 			if old != nil && old != bmp {
 				old.ReleasePixels()
 			}
-			v.releaseLater(bmp)
 			v.updateInfo()
 			if v.win != nil {
 				v.win.Invalidate()
@@ -1274,10 +1323,20 @@ func (v *Viewer) View(c *ui.Context) {
 	c.SetTheme(ui.DarkTheme())
 	v.viewW, v.viewH = c.Size()
 
+	v.frameCursorOK = false
+	v.frameMouseDown = false
+	if !v.cb.Headless && v.win != nil {
+		if x, y, ok := cursorClient(v.win.NativeHandle()); ok {
+			v.frameCursor = ui.Point{X: x, Y: y}
+			v.frameCursorOK = true
+			v.frameMouseDown = mouseDown()
+		}
+	}
+
 	v.handleKeys(c)
 
-	if (v.settingsOpen || v.sortOpen) && !v.cb.Headless && v.win != nil && mouseDown() && time.Since(v.menuOpenedAt) > 150*time.Millisecond {
-		if x, y, ok := cursorClient(v.win.NativeHandle()); ok && !v.menuContains(x, y) {
+	if (v.settingsOpen || v.sortOpen) && !v.cb.Headless && v.win != nil && v.frameMouseDown && time.Since(v.menuOpenedAt) > 150*time.Millisecond {
+		if v.frameCursorOK && !v.menuContains(v.frameCursor.X, v.frameCursor.Y) {
 			v.closeMenus()
 		}
 	}
@@ -1346,22 +1405,29 @@ func (v *Viewer) View(c *ui.Context) {
 
 func checkerBitmap(w, h int) *ui.Bitmap {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	if w <= 0 || h <= 0 {
+		return ui.NewBitmap(img)
+	}
 	const cell = 20
-	for y := 0; y < h; y += cell {
-		for x := 0; x < w; x += cell {
-			on := ((x/cell)+(y/cell))%2 == 0
-			v := uint8(34)
-			if on {
-				v = 44
-			}
-			cw := min(cell, w-x)
-			ch := min(cell, h-y)
-			for yy := y; yy < y+ch; yy++ {
-				for xx := x; xx < x+cw; xx++ {
-					img.SetRGBA(xx, yy, color.RGBA{R: v, G: v, B: v, A: 255})
-				}
-			}
+	stride := w * 4
+	evenRow := make([]byte, stride)
+	oddRow := make([]byte, stride)
+	for x := 0; x < w; x++ {
+		on := (x/cell)%2 == 0
+		evV, odV := uint8(44), uint8(34)
+		if on {
+			evV, odV = 34, 44
 		}
+		o := x * 4
+		evenRow[o], evenRow[o+1], evenRow[o+2], evenRow[o+3] = evV, evV, evV, 255
+		oddRow[o], oddRow[o+1], oddRow[o+2], oddRow[o+3] = odV, odV, odV, 255
+	}
+	for y := 0; y < h; y++ {
+		src := evenRow
+		if (y/cell)%2 != 0 {
+			src = oddRow
+		}
+		copy(img.Pix[y*img.Stride:y*img.Stride+stride], src)
 	}
 	return ui.NewBitmap(img)
 }
@@ -1428,7 +1494,7 @@ func (v *Viewer) drawHUD(c *ui.Context) {
 		ui.Box(c).
 			Absolute().Left(12).Top(12).
 			Padding(6, 10).
-			Material(glass.Glass{Tint: ui.RGBA(18, 20, 26, 0.84)}).
+			Material(pureui.HudGlass(ui.RGBA(18, 20, 26, 0.84))).
 			Border(1, ui.RGBA(255, 255, 255, 0.14)).
 			Radius(6).
 			Children(func() {
@@ -1441,7 +1507,7 @@ func (v *Viewer) drawHUD(c *ui.Context) {
 					Absolute().Left(12).Top(46).
 					Padding(8, 10).
 					MaxWidth(480).
-					Material(glass.Glass{Tint: ui.RGBA(18, 20, 26, 0.84)}).
+					Material(pureui.HudGlass(ui.RGBA(18, 20, 26, 0.84))).
 					Border(1, ui.RGBA(255, 255, 255, 0.14)).
 					Radius(6).
 					Gap(2).
@@ -1459,15 +1525,12 @@ func (v *Viewer) drawHUD(c *ui.Context) {
 }
 
 func (v *Viewer) pointerIn(btn ui.Element) bool {
-	if v.win == nil || v.cb.Headless {
-		return false
-	}
-	x, y, ok := cursorClient(v.win.NativeHandle())
-	if !ok {
+	if !v.frameCursorOK || v.cb.Headless {
 		return false
 	}
 	r := btn.Bounds()
-	return x >= r.X && x <= r.X+r.W && y >= r.Y && y <= r.Y+r.H
+	return v.frameCursor.X >= r.X && v.frameCursor.X <= r.X+r.W &&
+		v.frameCursor.Y >= r.Y && v.frameCursor.Y <= r.Y+r.H
 }
 
 func (v *Viewer) elemHovered(btn ui.Element) bool {
@@ -1478,7 +1541,7 @@ func (v *Viewer) elemPressed(btn ui.Element, hovered bool) bool {
 	if v.cb.Headless {
 		return btn.Pressed()
 	}
-	return btn.Pressed() || (hovered && mouseDown())
+	return btn.Pressed() || (hovered && v.frameMouseDown)
 }
 
 func (v *Viewer) toolButton(c *ui.Context, key string, icon *ui.SVG, tip string, active, disabled bool, fn func()) ui.Element {
@@ -1530,7 +1593,7 @@ func (v *Viewer) drawToolbar(c *ui.Context) {
 			Children(func() {
 				ui.Row(c).
 					Padding(6).
-					Material(glass.Glass{Tint: ui.RGBA(18, 20, 26, 0.86)}).
+					Material(pureui.HudGlass(ui.RGBA(18, 20, 26, 0.86))).
 					Radius(12).
 					Border(1, ui.RGBA(255, 255, 255, 0.14)).
 					Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.40)).
@@ -2131,6 +2194,7 @@ func (v *Viewer) deleteCurrent() {
 	}
 	v.showToast(tr(lang, "deleted"))
 	if len(v.items) <= 1 {
+		v.scanSeq.Add(1)
 		v.items = nil
 		v.path = ""
 		v.bmp = nil

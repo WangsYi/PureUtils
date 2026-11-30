@@ -55,6 +55,7 @@ type Plugin struct {
 
 	stopCh   chan struct{}
 	loopDone chan struct{}
+	wakeCh   chan struct{}
 
 	synthMu   sync.Mutex
 	synthSnap *collector.SystemSnapshot
@@ -138,8 +139,10 @@ func (p *Plugin) Start() error {
 	ov := p.overlays
 	p.stopCh = make(chan struct{})
 	p.loopDone = make(chan struct{})
+	p.wakeCh = make(chan struct{}, 1)
 	stopCh := p.stopCh
 	doneCh := p.loopDone
+	wakeCh := p.wakeCh
 	p.mu.Unlock()
 
 	if host != nil && !host.Headless() && os.Getenv("PUREUTILS_INSTANCE_ID") == "" {
@@ -151,7 +154,7 @@ func (p *Plugin) Start() error {
 			ov.ApplyConfig(cfg)
 		}
 		p.reconcileETW()
-		go p.runSamplerLoop(stopCh, doneCh)
+		go p.runSamplerLoop(stopCh, doneCh, wakeCh)
 	} else {
 		close(doneCh)
 	}
@@ -169,6 +172,7 @@ func (p *Plugin) Stop() error {
 	doneCh := p.loopDone
 	p.stopCh = nil
 	p.loopDone = nil
+	p.wakeCh = nil
 	ov := p.overlays
 	etw := p.etw
 	eng := p.engine
@@ -204,16 +208,93 @@ func (p *Plugin) Stop() error {
 	return nil
 }
 
-func (p *Plugin) runSamplerLoop(stopCh, doneCh chan struct{}) {
+func (p *Plugin) signalWake() {
+	p.mu.RLock()
+	ch := p.wakeCh
+	p.mu.RUnlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (p *Plugin) samplingScheduleState() (active bool, interval time.Duration) {
+	p.mu.RLock()
+	cfg := p.cfg
+	dash := p.dash
+	p.mu.RUnlock()
+	dashOpen := dash != nil && dash.IsOpen()
+	active = dashOpen || (cfg.Enabled && (cfg.ShowTaskbar || cfg.ShowFloating || cfg.GameFPSEnabled))
+	interval = time.Duration(cfg.RefreshIntervalMs) * time.Millisecond
+	if interval < 500*time.Millisecond {
+		interval = 500 * time.Millisecond
+	}
+	return active, interval
+}
+
+func computeSampleOptions(cfg config.PureMonitorConfig, dashOpen, hudActive, needGameGPU bool) (collector.SampleOptions, bool) {
+	active := dashOpen || (cfg.Enabled && (cfg.ShowTaskbar || cfg.ShowFloating || cfg.GameFPSEnabled))
+	if !active {
+		return collector.SampleOptions{}, false
+	}
+	if dashOpen {
+		return collector.FullSampleOptions(true), true
+	}
+
+	var opts collector.SampleOptions
+	if needGameGPU {
+		opts.IncludeGPU = true
+	}
+	applyMetrics := func(list []string) {
+		for _, raw := range list {
+			switch collector.MetricID(raw) {
+			case collector.MetricNetDown, collector.MetricNetUp:
+				opts.IncludeNet = true
+			case collector.MetricDiskRead, collector.MetricDiskWrite:
+				opts.IncludeDiskIO = true
+			case collector.MetricDiskTemp:
+				opts.IncludeDiskTemp = true
+			case collector.MetricGPU, collector.MetricGPUTemp, collector.MetricGPUPower, collector.MetricGPUFan, collector.MetricVRAM:
+				opts.IncludeGPU = true
+			case collector.MetricCPUTemp, collector.MetricCPUPower:
+				opts.IncludeCPUTemp = true
+			}
+		}
+	}
+	if cfg.Enabled && cfg.ShowTaskbar {
+		applyMetrics(cfg.TaskbarMetrics)
+	}
+	if cfg.Enabled && cfg.ShowFloating {
+		applyMetrics(cfg.FloatMetrics)
+		applyMetrics(cfg.FloatCollapsedMetrics)
+	}
+	if cfg.Enabled && cfg.GameFPSEnabled && hudActive {
+		applyMetrics(cfg.GameHUDMetrics)
+	}
+	return opts, true
+}
+
+func (p *Plugin) runSamplerLoop(stopCh, doneCh, wakeCh chan struct{}) {
 	defer close(doneCh)
-	p.sampleTick()
+	if active, _ := p.samplingScheduleState(); active {
+		p.sampleTick()
+	}
 
 	for {
-		p.mu.RLock()
-		interval := time.Duration(p.cfg.RefreshIntervalMs) * time.Millisecond
-		p.mu.RUnlock()
-		if interval < 500*time.Millisecond {
-			interval = 500 * time.Millisecond
+		active, interval := p.samplingScheduleState()
+		if !active {
+			select {
+			case <-stopCh:
+				return
+			case <-wakeCh:
+				if ok, _ := p.samplingScheduleState(); ok {
+					p.sampleTick()
+				}
+				continue
+			}
 		}
 
 		tmr := time.NewTimer(interval)
@@ -221,6 +302,11 @@ func (p *Plugin) runSamplerLoop(stopCh, doneCh chan struct{}) {
 		case <-stopCh:
 			tmr.Stop()
 			return
+		case <-wakeCh:
+			tmr.Stop()
+			if ok, _ := p.samplingScheduleState(); ok {
+				p.sampleTick()
+			}
 		case <-tmr.C:
 			p.sampleTick()
 		}
@@ -238,32 +324,65 @@ func (p *Plugin) sampleTick() {
 	ov := p.overlays
 	dash := p.dash
 	hudUser := p.hudUserVisible
+	prevGameActive := p.gameState.Active
 	p.mu.RUnlock()
 
 	if eng == nil {
 		return
 	}
-	snap := eng.SampleDetailed(dash != nil && dash.IsOpen())
-
-	// Merge helper FPS if ETW runs in elevated helper instead of main process.
-	var helperFPS []collector.HelperPIDFPS
-	if srv := eng.HelperServer(); srv != nil {
-		if hf, ok := srv.Latest(); ok {
-			helperFPS = hf.PIDFPS
-		}
+	dashOpen := dash != nil && dash.IsOpen()
+	if !dashOpen && (!cfg.Enabled || (!cfg.ShowTaskbar && !cfg.ShowFloating && !cfg.GameFPSEnabled)) {
+		p.mu.Lock()
+		p.gameState = fps.GameState{}
+		p.mu.Unlock()
+		return
 	}
 
-	var gState fps.GameState
+	var fg fps.ForegroundInfo
 	var monX, monY, monW, monH int
-	if cfg.Enabled && cfg.GameFPSEnabled && det != nil {
-		fg, mx, my, mw, mh := p.probe.Probe()
-		monX, monY, monW, monH = mx, my, mw, mh
+	var hasFG bool
+	var helperFPS []collector.HelperPIDFPS
+	var needGameGPU, hudActive bool
+	gameTracking := cfg.Enabled && cfg.GameFPSEnabled && det != nil
+	if gameTracking {
+		fg, monX, monY, monW, monH = p.probe.Probe()
+		hasFG = true
+		if fStats != nil {
+			fStats.Prune(now, 5*time.Second)
+			if st, ok := fStats.StatsForPID(fg.PID, fps.MonotonicNowNS()); ok {
+				fg.FPS = st.FPS
+			}
+		}
+		if srv := eng.HelperServer(); srv != nil {
+			if hf, ok := srv.Latest(); ok {
+				helperFPS = hf.PIDFPS
+			}
+		}
+		if fg.FPS <= 0 && len(helperFPS) > 0 {
+			for _, hf := range helperFPS {
+				if hf.PID == fg.PID {
+					fg.FPS = hf.FPS
+					break
+				}
+			}
+		}
+		needGameGPU = det.NeedsGPUTelemetry(fg)
+		hudActive = hudUser && (prevGameActive || det.IsWhitelisted(fg))
+	}
+
+	opts, active := computeSampleOptions(cfg, dashOpen, hudActive, needGameGPU)
+	if !active {
+		return
+	}
+	snap := eng.SampleWithOptions(opts)
+
+	var gState fps.GameState
+	if gameTracking && hasFG {
 		if u, ok := snap.PerPIDGPU[fg.PID]; ok {
 			fg.GPU3DPct = u.Util3D
 			fg.GPUVideoPct = u.UtilVideo
 		}
 		if fStats != nil {
-			fStats.Prune(now, 5*time.Second)
 			if st, ok := fStats.StatsForPID(fg.PID, fps.MonotonicNowNS()); ok {
 				fg.FPS = st.FPS
 				snap.FPS = st.FPS
@@ -291,7 +410,7 @@ func (p *Plugin) sampleTick() {
 			}
 		}
 		gState = det.Evaluate(fg, now)
-		gState.MonitorX, gState.MonitorY, gState.MonitorW, gState.MonitorH = mx, my, mw, mh
+		gState.MonitorX, gState.MonitorY, gState.MonitorW, gState.MonitorH = monX, monY, monW, monH
 		if gState.Active {
 			snap.GameName = gState.ExeName
 			snap.GamePID = gState.PID
@@ -383,6 +502,7 @@ func (p *Plugin) ApplyConfig(cfg config.PureMonitorConfig) error {
 		ov.ApplyConfig(cfg)
 	}
 	p.reconcileETW()
+	p.signalWake()
 	return nil
 }
 
@@ -575,6 +695,7 @@ func (p *Plugin) OpenDashboard() {
 		dash := p.dash
 		p.mu.Unlock()
 		dash.Open()
+		p.signalWake()
 	}
 	if p.host != nil && p.host.Headless() {
 		open()

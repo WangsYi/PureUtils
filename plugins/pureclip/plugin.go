@@ -36,6 +36,7 @@ type Plugin struct {
 	view         *historyView
 	previewWin   *mygo.Window
 	previewState historyPreviewState
+	historyDirty atomic.Bool
 
 	changeMu   sync.Mutex
 	changeNext atomic.Int64
@@ -150,7 +151,9 @@ func (p *Plugin) Stop() error {
 				w := p.win
 				p.win = nil
 				p.view = nil
-				w.Close()
+				if !w.IsDestroyed() {
+					w.Close()
+				}
 			}
 		})
 	}
@@ -211,9 +214,11 @@ func (p *Plugin) ApplyConfig(next config.PureClipConfig) error {
 			svc.StopMonitoring()
 		}
 	}
+	p.historyDirty.Store(true)
 	if !p.headless() {
 		mygo.RunOnMain(func() {
-			if p.win != nil && p.view != nil {
+			if p.win != nil && !p.win.IsDestroyed() && p.win.IsVisible() && p.view != nil {
+				p.historyDirty.Store(false)
 				p.view.Reload()
 				p.win.Invalidate()
 			}
@@ -267,11 +272,13 @@ func (p *Plugin) notifyChanged() {
 	for _, s := range subs {
 		s.fn()
 	}
+	p.historyDirty.Store(true)
 	if p.headless() {
 		return
 	}
 	mygo.RunOnMain(func() {
-		if p.win != nil && p.view != nil {
+		if p.win != nil && !p.win.IsDestroyed() && p.win.IsVisible() && p.view != nil {
+			p.historyDirty.Store(false)
 			p.view.Reload()
 			p.win.Invalidate()
 		}
@@ -279,6 +286,15 @@ func (p *Plugin) notifyChanged() {
 			p.host.RebuildTray()
 		}
 	})
+}
+
+func (p *Plugin) notifyWindowHidden() {
+	p.mu.RLock()
+	h := p.host
+	p.mu.RUnlock()
+	if h != nil {
+		h.NotifyWindowClosed()
+	}
 }
 
 func (p *Plugin) subscribeChanged(fn func()) func() {
@@ -392,7 +408,7 @@ func (p *Plugin) canPreviewImage() bool {
 }
 
 func (p *Plugin) HasOpenWindows() bool {
-	return p.win != nil
+	return p.win != nil && !p.win.IsDestroyed() && p.win.IsVisible()
 }
 
 func (p *Plugin) ShouldStayInTray() bool { return true }

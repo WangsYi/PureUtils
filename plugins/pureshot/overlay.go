@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	xdraw "golang.org/x/image/draw"
 
@@ -64,6 +63,9 @@ type captureSession struct {
 
 	shotBitmap     *ui.Bitmap
 	magnifier      *ui.Bitmap
+	magnifierBuf   *image.RGBA
+	magnifierPX    int
+	magnifierPY    int
 	magnifierColor color.RGBA
 
 	contentW, contentH float64
@@ -178,6 +180,9 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 	s.hoveredWindow = s.hitWindow(curPos)
 	s.shotBitmap = ui.NewBitmap(frame)
 	mag := image.NewRGBA(image.Rect(0, 0, 120, 120))
+	s.magnifierBuf = mag
+	s.magnifierPX = math.MinInt
+	s.magnifierPY = math.MinInt
 	s.magnifier = ui.NewBitmap(mag)
 	s.magnifier.Pixelated()
 	s.updateMagnifier(curPos)
@@ -380,7 +385,7 @@ func (s *captureSession) guidePill(c *ui.Context, pal pureui.Palette) {
 	}
 	ui.Row(c).Absolute().Top(mon.Y + 16).Left(mon.X).Width(mon.W).Justify(ui.Center).PassThrough().Children(func() {
 		ui.Row(c).Padding(7, 14).Gap(8).Radius(999).AlignItems(ui.Center).
-			Material(glass.Glass{Tint: pal.HudTint}).
+			Material(pureui.HudGlass(pal.HudTint)).
 			Border(1, pal.HudBorder).
 			InsetShadow(0, 1, 0, 0, pal.HudHighlight).
 			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.42)).
@@ -654,7 +659,9 @@ func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
 					strokeW = 2
 				}
 				dot := ui.Rect{X: item.x - hd/2, Y: item.y - hd/2, W: hd, H: hd}
-				p.Shadow(dot, hd/2, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.45))
+				if p.Accelerated() {
+					p.Shadow(dot, hd/2, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.45))
+				}
 				p.Fill(dot, fillCol, hd/2)
 				p.Stroke(dot, strokeCol, hd/2, strokeW)
 			}
@@ -693,15 +700,16 @@ func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
 		p.Fill(ui.Rect{X: r.X, Y: cy, W: r.W, H: 1}, ui.RGBA(255, 255, 255, 0.38), 0)
 	}
 
-	if s.plugin.Config().Capture.ShowMagnifier && !s.textEditing &&
-		(s.mode == modeNone || s.mode == modeSelect || s.mode == modeResize) {
+	if s.magnifierVisible() {
 		s.drawMagnifier(p)
 	}
 	if s.status != "" {
 		mon := s.monitorDIPRect(s.monitorBoundsAt(s.cursor))
 		w, h := p.MeasureText(0, ui.Span{Text: s.status, Size: 12})
 		pill := ui.Rect{X: mon.X + 16, Y: mon.Y + 16, W: w + 34, H: h + 14}
-		p.Shadow(pill, 9, 0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.42))
+		if p.Accelerated() {
+			p.Shadow(pill, 9, 0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.42))
+		}
 		p.Fill(pill, ui.RGBA(14, 17, 24, 0.92), 9)
 		p.Stroke(pill, ui.RGBA(255, 255, 255, 0.16), 9, 1)
 		p.Line(pill.X+9, pill.Y+1, pill.X+pill.W-9, pill.Y+1, 1, ui.RGBA(255, 255, 255, 0.14))
@@ -723,7 +731,9 @@ func (s *captureSession) drawRuler(p *ui.Painter, sel ui.Rect, phys core.RectI) 
 	x = clampf(x, mon.X+6, maxf(mon.X+6, mon.X+mon.W-pw-6))
 	y = clampf(y, mon.Y+6, maxf(mon.Y+6, mon.Y+mon.H-ph-6))
 	pill := ui.Rect{X: x, Y: y, W: pw, H: ph}
-	p.Shadow(pill, 8, 0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.40))
+	if p.Accelerated() {
+		p.Shadow(pill, 8, 0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.40))
+	}
 	p.Fill(pill, ui.RGBA(14, 17, 24, 0.90), 8)
 	p.Stroke(pill, ui.RGBA(255, 255, 255, 0.16), 8, 1)
 	p.Line(pill.X+8, pill.Y+1, pill.X+pill.W-8, pill.Y+1, 1, ui.RGBA(255, 255, 255, 0.14))
@@ -752,7 +762,9 @@ func (s *captureSession) drawMagnifier(p *ui.Painter) {
 	y = clampf(y, mon.Y+8, maxf(mon.Y+8, mon.Y+mon.H-panelH-8))
 
 	card := ui.Rect{X: x, Y: y, W: panelW, H: panelH}
-	p.Shadow(card, 12, 0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.50))
+	if p.Accelerated() {
+		p.Shadow(card, 12, 0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.50))
+	}
 	p.Fill(card, ui.RGBA(14, 17, 24, 0.92), 12)
 	p.Stroke(card, ui.RGBA(255, 255, 255, 0.16), 12, 1)
 	p.Line(card.X+12, card.Y+1, card.X+card.W-12, card.Y+1, 1, ui.RGBA(255, 255, 255, 0.14))
@@ -763,11 +775,13 @@ func (s *captureSession) drawMagnifier(p *ui.Painter) {
 	midY := imgRect.Y + imgSize/2 - cell/2
 	p.Clip(imgRect, 10, func() {
 		p.Image(s.magnifier, imgRect, ui.FillBox)
-		gridCol := ui.RGBA(255, 255, 255, 0.08)
-		for i := 1; i < 31; i++ {
-			off := float32(i) * cell
-			p.Line(imgRect.X+off, imgRect.Y, imgRect.X+off, imgRect.Y+imgSize, 0.75, gridCol)
-			p.Line(imgRect.X, imgRect.Y+off, imgRect.X+imgSize, imgRect.Y+off, 0.75, gridCol)
+		if p.Accelerated() {
+			gridCol := ui.RGBA(255, 255, 255, 0.08)
+			for i := 1; i < 31; i++ {
+				off := float32(i) * cell
+				p.Line(imgRect.X+off, imgRect.Y, imgRect.X+off, imgRect.Y+imgSize, 0.75, gridCol)
+				p.Line(imgRect.X, imgRect.Y+off, imgRect.X+imgSize, imgRect.Y+off, 0.75, gridCol)
+			}
 		}
 		axisCol := ui.RGBA(96, 165, 250, 0.52)
 		cyLine := midY + cell/2
@@ -1049,6 +1063,7 @@ func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 	case ui.InputPointerMove:
 		p := s.toPhysical(ev.X, ev.Y)
 		s.cursor = p
+		magVis := s.magnifierVisible()
 		s.updateMagnifier(p)
 		switch s.mode {
 		case modeSelect:
@@ -1069,8 +1084,12 @@ func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 			}
 		default:
 			if s.hasSelection() {
+				prevHover := s.hoverHandle
 				s.hoverHandle = s.hitHandle(ev.X, ev.Y)
 				s.hoveredWindow = core.RectI{}
+				if !magVis && s.hoverHandle == prevHover {
+					return false
+				}
 			} else {
 				s.hoverHandle = handleNone
 				s.hoveredWindow = s.hitWindow(p)
@@ -1172,7 +1191,6 @@ func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 		}
 		p := s.toPhysical(ev.X, ev.Y)
 		s.cursor = p
-		s.updateMagnifier(p)
 		switch s.mode {
 		case modeSelect:
 			s.finalizeSelection(p)
@@ -1189,6 +1207,7 @@ func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 			s.finalizeDraft(p)
 		}
 		s.mode = modeNone
+		s.updateMagnifier(p)
 		s.invalidate()
 		return true
 	}
@@ -1413,11 +1432,20 @@ func (s *captureSession) finalizeDraft(p core.Point) {
 	s.invalidate()
 }
 
+func (s *captureSession) magnifierVisible() bool {
+	return s.plugin != nil && s.plugin.Config().Capture.ShowMagnifier && !s.textEditing &&
+		(s.mode == modeNone || s.mode == modeSelect || s.mode == modeResize)
+}
+
 func (s *captureSession) updateMagnifier(p core.Point) {
-	if s.magnifier == nil || s.frame == nil {
+	if s.magnifier == nil || s.frame == nil || !s.magnifierVisible() {
 		return
 	}
 	cx, cy := int(math.Round(p.X))-s.monitor.Bounds.X, int(math.Round(p.Y))-s.monitor.Bounds.Y
+	if cx == s.magnifierPX && cy == s.magnifierPY {
+		return
+	}
+	s.magnifierPX, s.magnifierPY = cx, cy
 	s.magnifierColor = color.RGBA{}
 	if cx >= s.frame.Bounds().Min.X && cx < s.frame.Bounds().Max.X &&
 		cy >= s.frame.Bounds().Min.Y && cy < s.frame.Bounds().Max.Y {
@@ -1427,9 +1455,14 @@ func (s *captureSession) updateMagnifier(p core.Point) {
 	if src.Empty() {
 		return
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, 120, 120))
-	xdraw.NearestNeighbor.Scale(dst, dst.Bounds(), s.frame, src, xdraw.Src, nil)
-	s.magnifier.Update(dst)
+	if s.magnifierBuf == nil {
+		s.magnifierBuf = image.NewRGBA(image.Rect(0, 0, 120, 120))
+	}
+	if src.Dx() < 31 || src.Dy() < 31 {
+		clear(s.magnifierBuf.Pix)
+	}
+	xdraw.NearestNeighbor.Scale(s.magnifierBuf, s.magnifierBuf.Bounds(), s.frame, src, xdraw.Src, nil)
+	s.magnifier.Update(s.magnifierBuf)
 }
 
 func (s *captureSession) copyMagnifierColor() {
@@ -1483,7 +1516,7 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 
 	dock := ui.Column(c).Absolute().Left(left).Top(top).MaxWidth(maxDockW).
 		Padding(8, 10).Gap(7).Radius(16).
-		Material(glass.Glass{Tint: pal.HudTint}).
+		Material(pureui.HudGlass(pal.HudTint)).
 		Border(1, pal.HudBorder).
 		InsetShadow(0, 1, 0, 0, pal.HudHighlight).
 		Shadow(0, 14, 36, 0, ui.RGBA(0, 0, 0, 0.55))
@@ -1725,7 +1758,7 @@ func (s *captureSession) textEditor(c *ui.Context, pal pureui.Palette) {
 	colUI := ui.RGBA(s.color.R(), s.color.G(), s.color.B(), 1)
 	borderCol := ui.RGBA(s.color.R(), s.color.G(), s.color.B(), 0.85)
 	ui.Column(c).Absolute().Left(x).Top(y).Width(w).Padding(11).Gap(9).Radius(12).
-		Material(glass.Glass{Tint: ui.RGBA(16, 19, 27, 0.94)}).
+		Material(pureui.HudGlass(ui.RGBA(16, 19, 27, 0.94))).
 		Border(1.5, borderCol).
 		InsetShadow(0, 1, 0, 0, pal.HudHighlight).
 		Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.52)).Children(func() {
@@ -1789,6 +1822,8 @@ func (s *captureSession) resetSelection() {
 	s.textValue = ""
 	s.hoverHandle = handleNone
 	s.activeHandle = handleNone
+	s.magnifierPX = math.MinInt
+	s.magnifierPY = math.MinInt
 	s.status = ""
 	s.invalidate()
 }

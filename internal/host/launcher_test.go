@@ -353,3 +353,53 @@ func TestLauncherSettingsPersistenceAndTrayToggle(t *testing.T) {
 		t.Fatalf("hotkeys[host.launcher] = (%q, %v), want Alt+Space", g.String(), ok)
 	}
 }
+
+func TestLauncherAsyncContextMergeGuard(t *testing.T) {
+	paths := testHostPaths(t)
+	spy := &launcherSpyPlugin{}
+	app, err := NewApp(Options{
+		Paths:    paths,
+		Config:   config.Load(paths.Settings),
+		Headless: true,
+		Plugins:  []purekit.Plugin{spy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown()
+
+	app.launcherCtxProvider = func() purekit.MatchContext { return purekit.MatchContext{} }
+	app.ShowLauncher()
+	lv := app.launcherView
+	if lv == nil || lv.hasContext() {
+		t.Fatalf("expected empty initial context, got %+v", lv)
+	}
+
+	// Late async context merges cleanly while launcher is open.
+	lv.mergeAsyncContext([]string{`D:\docs\late.zip`}, &core.ClipboardContent{Text: "hello"})
+	if !lv.hasContext() || !hasLauncherItem(lv.items, "spy", "late.zip") {
+		t.Fatalf("expected merged file context in launcher items, got %+v", lv.items)
+	}
+
+	// Once cleared by the user, late arrivals must NOT repopulate context.
+	lv.clearContext()
+	if !lv.ctxCleared || lv.hasContext() {
+		t.Fatal("expected clearContext to set ctxCleared and empty context")
+	}
+	lv.mergeAsyncContext([]string{`D:\docs\stale.zip`}, nil)
+	if lv.hasContext() || hasLauncherItem(lv.items, "spy", "stale.zip") {
+		t.Fatalf("expected stale async merge ignored after clearContext, got %+v", lv.items)
+	}
+
+	// Verify ToggleLauncher state transitions and closed guard.
+	app.ToggleLauncher()
+	if !lv.closed || app.launcherOpen() {
+		t.Fatal("expected ToggleLauncher to close open launcher")
+	}
+	lv2 := newLauncherView(app, purekit.MatchContext{})
+	lv2.closed = true
+	lv2.mergeAsyncContext([]string{`D:\docs\closed.zip`}, nil)
+	if lv2.hasContext() {
+		t.Fatal("expected async merge ignored when closed")
+	}
+}

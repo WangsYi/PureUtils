@@ -252,6 +252,9 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 	pureui.SettingCard(c, i18n.S("实时效果预览", "Live Pin Preview"), "", pal, func() {
 		ui.Box(c).Height(112).FillWidth().Radius(10).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
 			tile := float32(14)
+			if !p.Accelerated() {
+				tile = 28
+			}
 			c1 := ui.RGB(28, 32, 42)
 			c2 := ui.RGB(38, 43, 56)
 			if !pal.Dark {
@@ -275,7 +278,9 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			py := r.Y + (r.H-ph)/2
 			card := ui.Rect{X: px, Y: py, W: pw, H: ph}
 			alpha := float32(v.opacity)
-			p.Shadow(card, 8, 0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.28*alpha))
+			if p.Accelerated() {
+				p.Shadow(card, 8, 0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.28*alpha))
+			}
 			p.FillGradient(card, ui.LinearGradient{
 				From:  ui.RGBA(42, 65, 118, alpha),
 				To:    ui.RGBA(24, 34, 62, alpha),
