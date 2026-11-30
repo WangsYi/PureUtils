@@ -116,6 +116,13 @@ type spaceHookManager struct {
 
 	seq atomic.Int64
 
+	pendingShowSeq   int64
+	pendingShowTimer *time.Timer
+	revealCloaked    bool
+	revealPending    bool
+	revealGen        int64
+	revealTimer      *time.Timer
+
 	shouldIgnore func() bool
 	headless     bool
 	logf         func(string, ...any)
@@ -236,6 +243,8 @@ func (m *spaceHookManager) Shutdown() {
 	}
 	if !m.headless {
 		mygo.RunOnMain(func() {
+			m.cancelPendingShow()
+			m.cancelCloakedReveal()
 			if m.win != nil {
 				win := m.win
 				m.win = nil
@@ -244,6 +253,8 @@ func (m *spaceHookManager) Shutdown() {
 				}
 			}
 		})
+	} else {
+		m.cancelPendingShow()
 	}
 }
 
@@ -422,16 +433,110 @@ func (m *spaceHookManager) followArrowNavigation(fgHWND uintptr) {
 	})
 }
 
+func (m *spaceHookManager) cancelPendingShow() {
+	m.pendingShowSeq = 0
+	if m.pendingShowTimer != nil {
+		m.pendingShowTimer.Stop()
+		m.pendingShowTimer = nil
+	}
+}
+
+func (m *spaceHookManager) schedulePendingShow(seq int64, delay time.Duration) {
+	m.cancelPendingShow()
+	m.pendingShowSeq = seq
+	m.pendingShowTimer = time.AfterFunc(delay, func() {
+		if m.closed.Load() || m.headless {
+			return
+		}
+		mygo.RunOnMain(func() {
+			if m.closed.Load() || m.pendingShowSeq != seq || !m.active.Load() {
+				return
+			}
+			m.cancelPendingShow()
+			m.showWindow()
+		})
+	})
+}
+
+func (m *spaceHookManager) cancelCloakedReveal() {
+	m.revealGen++
+	m.revealPending = false
+	wasCloaked := m.revealCloaked
+	m.revealCloaked = false
+	if m.revealTimer != nil {
+		m.revealTimer.Stop()
+		m.revealTimer = nil
+	}
+	if wasCloaked && !m.headless && m.win != nil && !m.win.IsDestroyed() {
+		setWindowCloak(m.win.NativeHandle(), false)
+	}
+}
+
+func (m *spaceHookManager) beginCloakedReveal(hwnd uintptr) {
+	m.revealGen++
+	gen := m.revealGen
+	if m.revealTimer != nil {
+		m.revealTimer.Stop()
+		m.revealTimer = nil
+	}
+	if hwnd != 0 && setWindowCloak(hwnd, true) {
+		m.revealCloaked = true
+		m.revealPending = true
+		m.revealTimer = time.AfterFunc(250*time.Millisecond, func() {
+			if m.closed.Load() || m.headless {
+				return
+			}
+			mygo.RunOnMain(func() {
+				m.finishCloakedReveal(gen)
+			})
+		})
+		return
+	}
+	m.revealCloaked = false
+	m.revealPending = false
+}
+
+func (m *spaceHookManager) finishCloakedReveal(gen int64) {
+	if gen != m.revealGen || !m.revealCloaked {
+		return
+	}
+	m.revealPending = false
+	m.revealCloaked = false
+	if m.revealTimer != nil {
+		m.revealTimer.Stop()
+		m.revealTimer = nil
+	}
+	if m.win != nil && !m.win.IsDestroyed() {
+		hwnd := m.win.NativeHandle()
+		flushWindowGDI()
+		setWindowCloak(hwnd, false)
+	}
+}
+
 func (m *spaceHookManager) Show(path string) {
 	if path == "" || m.closed.Load() {
 		return
 	}
+	samePath := m.curPath != "" && strings.EqualFold(filepath.Clean(m.curPath), filepath.Clean(path))
 	m.active.Store(true)
 	m.curPath = path
 	m.loading = true
 	seq := m.seq.Add(1)
+	if !samePath {
+		if m.bmp != nil {
+			m.bmp.ReleasePixels()
+			m.bmp = nil
+		}
+		m.srcW = 0
+		m.srcH = 0
+	}
+	m.cancelPendingShow()
 	if !m.headless {
-		m.showWindow()
+		if m.win == nil || m.win.IsDestroyed() || !m.win.IsVisible() {
+			m.schedulePendingShow(seq, 80*time.Millisecond)
+		} else {
+			m.showWindow()
+		}
 	}
 	go func() {
 		bmp, _, sw, sh, _, _, err := DecodePreview(path, spacePreviewMaxDim, 0, false)
@@ -452,19 +557,21 @@ func (m *spaceHookManager) Show(path string) {
 				m.Hide()
 				return
 			}
-			if m.bmp != nil {
+			if m.bmp != nil && m.bmp != bmp {
 				m.bmp.ReleasePixels()
 			}
 			m.bmp = bmp
 			m.srcW = sw
 			m.srcH = sh
 			m.loading = false
+			m.cancelPendingShow()
 			m.showWindow()
 		})
 	}()
 }
 
 func (m *spaceHookManager) Hide() {
+	m.cancelPendingShow()
 	m.seq.Add(1)
 	m.spaceGen.Add(1)
 	m.active.Store(false)
@@ -474,6 +581,7 @@ func (m *spaceHookManager) Hide() {
 	if m.win != nil && !m.win.IsDestroyed() {
 		m.win.Hide()
 	}
+	m.cancelCloakedReveal()
 	if m.bmp != nil {
 		m.bmp.ReleasePixels()
 		m.bmp = nil
@@ -521,11 +629,13 @@ func (m *spaceHookManager) showWindow() {
 		m.winX, m.winY, m.winW, m.winH = x, y, w, h
 		win.ShowInactive()
 	} else {
+		wasHidden := !m.win.IsVisible()
 		if m.winW != w || m.winH != h || m.winX != x || m.winY != y {
 			m.win.SetBounds(mygo.Rectangle{X: x, Y: y, Width: w, Height: h})
 			m.winX, m.winY, m.winW, m.winH = x, y, w, h
 		}
-		if !m.win.IsVisible() {
+		if wasHidden {
+			m.beginCloakedReveal(m.win.NativeHandle())
 			m.win.ShowInactive()
 		}
 	}
@@ -563,6 +673,18 @@ func (m *spaceHookManager) view(c *ui.Context) {
 					ui.Text(c, label).FontSize(12).TextColor(ui.RGB(243, 244, 246))
 				})
 		})
+	}
+	if !m.headless && m.revealPending {
+		m.revealPending = false
+		gen := m.revealGen
+		go func() {
+			if m.closed.Load() {
+				return
+			}
+			mygo.RunOnMain(func() {
+				m.finishCloakedReveal(gen)
+			})
+		}()
 	}
 }
 

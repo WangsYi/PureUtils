@@ -7,6 +7,8 @@ import (
 	"image"
 	"math"
 	"os"
+	"runtime"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -33,6 +35,7 @@ type pickerSession struct {
 	display  mygo.Display
 
 	backdrop           *ui.Bitmap
+	dimmedBackdrop     *ui.Bitmap
 	contentW, contentH float64
 	cursor             core.Point
 
@@ -147,6 +150,14 @@ func (a *Plugin) openPicker(mode pickerMode) {
 	s.win = win
 	win.OnClose(func(_ *mygo.CloseEvent) {
 		s.closed = true
+		if s.backdrop != nil {
+			s.backdrop.ReleasePixels()
+			s.backdrop = nil
+		}
+		if s.dimmedBackdrop != nil {
+			s.dimmedBackdrop.ReleasePixels()
+			s.dimmedBackdrop = nil
+		}
 		if a.picker == s {
 			a.picker = nil
 			a.pickerActive.Store(false)
@@ -330,8 +341,90 @@ func pickerPillBtn(c *ui.Context, icon *ui.SVG, label, tooltip string, pal pureu
 	}
 }
 
+func (s *pickerSession) ensureDimmedBackdrop() *ui.Bitmap {
+	if s.dimmedBackdrop != nil {
+		return s.dimmedBackdrop
+	}
+	if s.frame == nil {
+		return nil
+	}
+	b := s.frame.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	srcPix := s.frame.Pix
+	dstPix := dst.Pix
+	dstStride := dst.Stride
+	const invA = uint32(133) // round((1 - 0.48) * 256)
+	fillRows := func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			si := s.frame.PixOffset(b.Min.X, b.Min.Y+y)
+			di := y * dstStride
+			for x := 0; x < w; x++ {
+				dstPix[di+0] = byte((uint32(srcPix[si+0])*invA + 128) >> 8)
+				dstPix[di+1] = byte((uint32(srcPix[si+1])*invA + 128) >> 8)
+				dstPix[di+2] = byte((uint32(srcPix[si+2])*invA + 128) >> 8)
+				dstPix[di+3] = 255
+				si += 4
+				di += 4
+			}
+		}
+	}
+	if w*h >= 1<<20 {
+		workers := min(runtime.GOMAXPROCS(0), 4)
+		if workers > 1 && h >= workers {
+			var wg sync.WaitGroup
+			for i := 0; i < workers; i++ {
+				y0 := i * h / workers
+				y1 := (i + 1) * h / workers
+				wg.Add(1)
+				go func(start, end int) {
+					defer wg.Done()
+					fillRows(start, end)
+				}(y0, y1)
+			}
+			wg.Wait()
+			s.dimmedBackdrop = ui.NewBitmap(dst)
+			return s.dimmedBackdrop
+		}
+	}
+	fillRows(0, h)
+	s.dimmedBackdrop = ui.NewBitmap(dst)
+	return s.dimmedBackdrop
+}
+
+func (s *pickerSession) drawBrightCutout(p *ui.Painter, phys core.RectI, dst ui.Rect) {
+	if s.backdrop == nil || phys.W <= 0 || phys.H <= 0 || s.monitor.Bounds.W <= 0 || s.monitor.Bounds.H <= 0 {
+		return
+	}
+	bw, bh := s.backdrop.Size()
+	if bw <= 0 || bh <= 0 {
+		return
+	}
+	kx := float32(bw) / float32(s.monitor.Bounds.W)
+	ky := float32(bh) / float32(s.monitor.Bounds.H)
+	src := ui.Rect{
+		X: float32(phys.X-s.monitor.Bounds.X) * kx,
+		Y: float32(phys.Y-s.monitor.Bounds.Y) * ky,
+		W: float32(phys.W) * kx,
+		H: float32(phys.H) * ky,
+	}
+	p.ImageRegion(s.backdrop, src, dst, ui.ImageOptions{})
+}
+
 func (s *pickerSession) draw(p *ui.Painter, r ui.Rect) {
-	if s.backdrop != nil {
+	reduced := !p.Accelerated() || pureui.UseReducedEffects()
+	usedStaticDim := false
+	if reduced {
+		if dimBmp := s.ensureDimmedBackdrop(); dimBmp != nil {
+			p.Image(dimBmp, r, ui.FillBox)
+			usedStaticDim = true
+		} else if s.backdrop != nil {
+			p.Image(s.backdrop, r, ui.FillBox)
+		}
+	} else if s.backdrop != nil {
 		p.Image(s.backdrop, r, ui.FillBox)
 	}
 	dim := ui.RGBA(0, 0, 0, 0.48)
@@ -339,14 +432,22 @@ func (s *pickerSession) draw(p *ui.Painter, r ui.Rect) {
 	if s.dragging && s.dragSelection().W >= 8 && s.dragSelection().H >= 8 {
 		phys := s.dragSelection()
 		sel := s.rectToDIP(phys)
-		s.paintCutout(p, r, sel, dim)
+		if usedStaticDim {
+			s.drawBrightCutout(p, phys, sel)
+		} else {
+			s.paintCutout(p, r, sel, dim)
+		}
 		p.Stroke(sel, ui.Hex("#EF4444"), 0, 2)
 		drawCornerBrackets(p, sel, minf(14, minf(sel.W, sel.H)/4), 2.5, ui.RGB(255, 255, 255))
 		s.drawBadgePill(p, sel, fmt.Sprintf("%d × %d px", phys.W, phys.H), phys, ui.Hex("#EF4444"))
 	} else if s.hoveredWindow != nil && s.hoveredWindow.Bounds.W >= 8 && s.hoveredWindow.Bounds.H >= 8 {
 		clipped := s.hoveredWindow.Bounds.Intersect(s.monitor.Bounds)
 		hw := s.rectToDIP(clipped)
-		s.paintCutout(p, r, hw, dim)
+		if usedStaticDim {
+			s.drawBrightCutout(p, clipped, hw)
+		} else {
+			s.paintCutout(p, r, hw, dim)
+		}
 		borderCol := ui.Hex("#38BDF8")
 		if s.mode == pickerModeWindow {
 			borderCol = ui.Hex("#22C55E")
@@ -365,7 +466,7 @@ func (s *pickerSession) draw(p *ui.Painter, r ui.Rect) {
 		}
 		badge := fmt.Sprintf("%s · %d × %d", title, clipped.W, clipped.H)
 		s.drawBadgePill(p, hw, badge, clipped, borderCol)
-	} else {
+	} else if !usedStaticDim {
 		p.Fill(r, dim, 0)
 	}
 

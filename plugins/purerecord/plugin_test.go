@@ -5,6 +5,7 @@ package purerecord
 import (
 	"context"
 	"image"
+	"image/color"
 	"os"
 	"path/filepath"
 	"sync"
@@ -644,4 +645,61 @@ func TestPureRecordLiveBarNeedsRepaint(t *testing.T) {
 	if !need {
 		t.Fatal("expected true when paused toggles")
 	}
+}
+
+func TestPureRecordPickerDimmedBackdropAndLoggerNilSafe(t *testing.T) {
+	frame := image.NewRGBA(image.Rect(0, 0, 640, 480))
+	for y := 0; y < 480; y++ {
+		for x := 0; x < 640; x++ {
+			frame.SetRGBA(x, y, color.RGBA{R: 200, G: 160, B: 120, A: 255})
+		}
+	}
+	monRect := core.RectI{X: 0, Y: 0, W: 640, H: 480}
+	ps := &pickerSession{
+		frame:    frame,
+		monitor:  platform.Monitor{Bounds: monRect, Work: monRect, Scale: 1, Primary: true},
+		monitors: []platform.Monitor{{Bounds: monRect, Work: monRect, Scale: 1, Primary: true}},
+		backdrop: ui.NewBitmap(frame),
+		cursor:   core.Point{X: 320, Y: 240},
+		mode:     pickerModeRegion,
+		dragging: true,
+		dragStart: core.Point{X: 100, Y: 80},
+		dragCurrent: core.Point{X: 360, Y: 280},
+		contentW: 640,
+		contentH: 480,
+	}
+	defer func() {
+		if ps.backdrop != nil {
+			ps.backdrop.ReleasePixels()
+		}
+		if ps.dimmedBackdrop != nil {
+			ps.dimmedBackdrop.ReleasePixels()
+		}
+	}()
+
+	dimBmp := ps.ensureDimmedBackdrop()
+	if dimBmp == nil {
+		t.Fatal("expected non-nil dimmedBackdrop")
+	}
+	bw, bh := dimBmp.Size()
+	if bw != 640 || bh != 480 {
+		t.Fatalf("dimmedBackdrop size = %dx%d, want 640x480", bw, bh)
+	}
+
+	tt := ui.NewTester(ps.view, 640, 480)
+	for _, vibrant := range []bool{true, false} {
+		for _, dark := range []bool{true, false} {
+			tt.SetVibrancy(vibrant)
+			tt.SetDark(dark)
+			tt.Frame()
+			tt.Advance(500 * time.Millisecond)
+			if tt.Image() == nil {
+				t.Fatalf("expected non-nil picker frame for vibrant=%v dark=%v", vibrant, dark)
+			}
+		}
+	}
+
+	// Nil-safe logging when host/logger is absent.
+	(&recordSession{}).logInfof("nil-safe check %d", 1)
+	(&recordSession{plugin: NewPlugin()}).logInfof("nil-host check %d", 2)
 }

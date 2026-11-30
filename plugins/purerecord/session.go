@@ -347,7 +347,9 @@ func (a *Plugin) openRecordSession(
 		a.host.SetGlobalHookSuppressed("purerecord:session", true)
 	}
 	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), hudPhysBounds, true)
-	_ = platform.SetWindowExcludeFromCapture(platform.HWND(win.NativeHandle()), true)
+	if mode != engine.SourceWindow {
+		_ = platform.SetWindowExcludeFromCapture(platform.HWND(win.NativeHandle()), true)
+	}
 	win.Show()
 	win.Focus()
 	win.SetAlwaysOnTop(true)
@@ -749,10 +751,27 @@ func liveBarNeedsRepaint(prev liveBarPaintKey, stats engine.LiveStats, paused bo
 	return prev, false
 }
 
+func (s *recordSession) logInfof(format string, args ...any) {
+	p := s.plugin
+	if p == nil {
+		return
+	}
+	p.mu.RLock()
+	h := p.host
+	p.mu.RUnlock()
+	if h == nil {
+		return
+	}
+	if l := h.Log(); l != nil {
+		l.Infof(format, args...)
+	}
+}
+
 func (s *recordSession) pollLoop(stopCh chan struct{}) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	var lastPaint liveBarPaintKey
+	startedLogged := false
 	for {
 		select {
 		case <-stopCh:
@@ -764,6 +783,7 @@ func (s *recordSession) pollLoop(stopCh chan struct{}) {
 			mode := s.mode
 			hwnd := s.targetHWND
 			curRect := s.rect
+			presetID := s.presetID
 			showBorder := s.cfg.ShowRecordingBorder
 			s.mu.Unlock()
 			if ls == nil || (st != recordStateRecording && st != recordStatePaused) {
@@ -789,6 +809,15 @@ func (s *recordSession) pollLoop(stopCh chan struct{}) {
 				}
 			}
 			cur, err := ls.Stats()
+			if err == nil && !startedLogged && cur.CaptureMethod != "" {
+				startedLogged = true
+				preset := engine.PresetByID(presetID)
+				fps := preset.TargetFPS
+				if fps <= 0 {
+					fps = 30
+				}
+				s.logInfof("purerecord started: mode=%d method=%s hw=%v rect=%dx%d fps=%d", mode, cur.CaptureMethod, cur.UsingHardware, curRect.W, curRect.H, fps)
+			}
 			now := time.Now()
 			s.mu.Lock()
 			if s.liveSess != ls || (s.state != recordStateRecording && s.state != recordStatePaused) {
@@ -888,6 +917,9 @@ func (s *recordSession) stopAndExport() {
 			s.mu.Unlock()
 			s.syncWindowSize()
 			return
+		}
+		if st, stErr := ls.Stats(); stErr == nil {
+			s.logInfof("purerecord stopped: method=%s frames=%d dropped=%d elapsed=%dms", st.CaptureMethod, st.FramesEncoded, st.DroppedFrames, st.ElapsedMs)
 		}
 		ls.Close()
 		_, _ = s.completeRawFile(context.Background(), raw, true)

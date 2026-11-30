@@ -16,6 +16,7 @@
 #include <mmdeviceapi.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -55,12 +56,32 @@ extern "C" {
 #define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
 #endif
 
-#ifndef CAPTUREBLT
-#define CAPTUREBLT 0x40000000UL
+#ifndef DXGI_ADAPTER_FLAG_REMOTE
+#define DXGI_ADAPTER_FLAG_REMOTE 1
+#endif
+
+#ifndef DXGI_ADAPTER_FLAG_SOFTWARE
+#define DXGI_ADAPTER_FLAG_SOFTWARE 2
+#endif
+
+#ifndef DXGI_ERROR_INVALID_CALL
+#define DXGI_ERROR_INVALID_CALL ((HRESULT)0x887A0001L)
+#endif
+
+#ifndef DXGI_ERROR_NOT_FOUND
+#define DXGI_ERROR_NOT_FOUND ((HRESULT)0x887A0002L)
 #endif
 
 #ifndef DXGI_ERROR_WAS_STILL_DRAWING
 #define DXGI_ERROR_WAS_STILL_DRAWING ((HRESULT)0x887A000AL)
+#endif
+
+#ifndef DXGI_ERROR_ACCESS_LOST
+#define DXGI_ERROR_ACCESS_LOST ((HRESULT)0x887A0026L)
+#endif
+
+#ifndef DXGI_ERROR_WAIT_TIMEOUT
+#define DXGI_ERROR_WAIT_TIMEOUT ((HRESULT)0x887A0027L)
 #endif
 
 #ifndef D3D11_MAP_FLAG_DO_NOT_WAIT
@@ -122,6 +143,7 @@ typedef HRESULT(WINAPI* PFN_RoInitialize)(int initType);
 typedef HRESULT(WINAPI* PFN_RoGetActivationFactory)(PRE_HSTRING classId, REFIID iid, void** factory);
 typedef HRESULT(WINAPI* PFN_WindowsCreateStringReference)(const wchar_t* src, uint32_t len, PRE_HSTRING_HEADER* hdr, PRE_HSTRING* out);
 typedef HRESULT(WINAPI* PFN_CreateDirect3D11DeviceFromDXGIDevice)(IDXGIDevice* dxgiDevice, IUnknown** graphicsDevice);
+typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID riid, void** ppFactory);
 typedef HRESULT(WINAPI* PFN_D3D11CreateDevice)(
     IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT,
     ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
@@ -152,6 +174,10 @@ static const IID kIID_IGraphicsCaptureSession5 =
     {0x67C0EA62, 0x1F85, 0x5061, {0x92, 0x5A, 0x23, 0x9B, 0xE0, 0xAC, 0x09, 0xCB}};
 static const IID kIID_ID3D11Texture2D =
     {0x6F15AAF2, 0xD208, 0x4E89, {0x9A, 0xB4, 0x48, 0x95, 0x35, 0xD3, 0x4F, 0x9C}};
+static const IID kIID_IDXGIFactory1 =
+    {0x770AAE78, 0xF26F, 0x4DBA, {0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87}};
+static const IID kIID_IDXGIAdapter1 =
+    {0x29038F61, 0x3839, 0x4626, {0x91, 0xFD, 0x08, 0x68, 0x79, 0x01, 0x1A, 0x05}};
 static const IID kIID_IDXGIOutput1 =
     {0x00CDFEA8, 0x939B, 0x4384, {0xBC, 0x76, 0xB9, 0x57, 0x79, 0xE3, 0xDD, 0x60}};
 static const IID kIID_IAudioClientLocal =
@@ -400,7 +426,83 @@ static bool probe_mp4_faststart(const wchar_t* wpath) {
     return fast;
 }
 
-// ---- Dynamic capability probing ----
+// ---- Adapter classification & dynamic capability probing ----
+static bool is_software_or_virtual_adapter_desc(const DXGI_ADAPTER_DESC1& desc) {
+    if ((desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) != 0) {
+        return true;
+    }
+    switch (desc.VendorId) {
+    case 0x1414:
+    case 0x15AD:
+    case 0x80EE:
+    case 0x1AF4:
+    case 0x1B36:
+    case 0x1234:
+    case 0x1AB8:
+    case 0x5853:
+        return true;
+    default:
+        break;
+    }
+    std::string lower;
+    lower.reserve(128);
+    for (size_t i = 0; i < 128 && desc.Description[i] != L'\0'; ++i) {
+        wchar_t ch = desc.Description[i];
+        if (ch >= L'A' && ch <= L'Z') {
+            lower.push_back(static_cast<char>(ch - L'A' + L'a'));
+        } else if (ch >= 0 && ch < 128) {
+            lower.push_back(static_cast<char>(ch));
+        }
+    }
+    static const char* const kVirtualKeywords[] = {
+        "basic render",
+        "microsoft basic",
+        "warp",
+        "vmware",
+        "svga",
+        "virtualbox",
+        "vbox",
+        "qxl",
+        "virtio",
+        "hyper-v",
+        "parallels",
+        "citrix",
+        "remote display",
+        "llvmpipe",
+        "swiftshader",
+    };
+    for (const char* kw : kVirtualKeywords) {
+        if (lower.find(kw) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool probe_primary_adapter_is_virtual() {
+    HMODULE dxgi = LoadLibraryA("dxgi.dll");
+    if (!dxgi) return true;
+    auto pCreateFactory1 = reinterpret_cast<PFN_CreateDXGIFactory1>(
+        reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1")));
+    bool virt = true;
+    if (pCreateFactory1) {
+        IDXGIFactory1* factory = nullptr;
+        if (SUCCEEDED(pCreateFactory1(kIID_IDXGIFactory1, reinterpret_cast<void**>(&factory))) && factory) {
+            IDXGIAdapter1* adp = nullptr;
+            if (SUCCEEDED(factory->EnumAdapters1(0, &adp)) && adp) {
+                DXGI_ADAPTER_DESC1 desc = {};
+                if (SUCCEEDED(adp->GetDesc1(&desc))) {
+                    virt = is_software_or_virtual_adapter_desc(desc);
+                }
+                adp->Release();
+            }
+            factory->Release();
+        }
+    }
+    FreeLibrary(dxgi);
+    return virt;
+}
+
 static bool can_init_wgc_runtime() {
     HMODULE combase = LoadLibraryA("combase.dll");
     HMODULE d3d11 = LoadLibraryA("d3d11.dll");
@@ -437,7 +539,7 @@ static const AVCodec* find_h264_encoder(bool prefer_hw, bool* out_hw) {
     return avcodec_find_encoder_by_name("libx264");
 }
 
-// ---- Frame Capture Backend (WGC -> DXGI -> GDI fallback) ----
+// ---- Frame Capture Backend (DXGI -> WGC -> GDI fallback) ----
 enum class GrabResult { NoFrame, Unchanged, NewFrame };
 typedef void (*PixelFrameCallback)(const uint8_t* bgra, int stride, void* user);
 
@@ -447,6 +549,7 @@ public:
     virtual uint32_t method() const = 0;
     virtual int width() const = 0;
     virtual int height() const = 0;
+    virtual bool needs_fallback() const { return false; }
     virtual GrabResult grab_bgra_direct(bool draw_cursor, PixelFrameCallback on_pixels, void* user) = 0;
 };
 
@@ -492,24 +595,31 @@ public:
                 sy = wr.top;
             }
         }
-        BitBlt(mem_dc_, 0, 0, width_, height_, screen_dc_, sx, sy, SRCCOPY | CAPTUREBLT);
+        // Omit CAPTUREBLT so Windows keeps hardware cursor compositing unblocked while recording.
+        BitBlt(mem_dc_, 0, 0, width_, height_, screen_dc_, sx, sy, SRCCOPY);
         if (draw_cursor) {
             CURSORINFO ci = {};
             ci.cbSize = sizeof(ci);
             if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor) {
-                ICONINFO ii = {};
-                int hx = 0, hy = 0;
-                if (GetIconInfo(ci.hCursor, &ii)) {
-                    hx = static_cast<int>(ii.xHotspot);
-                    hy = static_cast<int>(ii.yHotspot);
-                    if (ii.hbmMask) DeleteObject(ii.hbmMask);
-                    if (ii.hbmColor) DeleteObject(ii.hbmColor);
+                if (ci.hCursor != last_hcursor_) {
+                    ICONINFO ii = {};
+                    int hx = 0, hy = 0;
+                    if (GetIconInfo(ci.hCursor, &ii)) {
+                        hx = static_cast<int>(ii.xHotspot);
+                        hy = static_cast<int>(ii.yHotspot);
+                        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+                        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+                    }
+                    last_hcursor_ = ci.hCursor;
+                    last_hx_ = hx;
+                    last_hy_ = hy;
                 }
-                int cx = ci.ptScreenPos.x - sx - hx;
-                int cy = ci.ptScreenPos.y - sy - hy;
+                int cx = ci.ptScreenPos.x - sx - last_hx_;
+                int cy = ci.ptScreenPos.y - sy - last_hy_;
                 DrawIconEx(mem_dc_, cx, cy, ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
             }
         }
+        GdiFlush();
         on_pixels(static_cast<const uint8_t*>(bits_), width_ * 4, user);
         return GrabResult::NewFrame;
     }
@@ -526,6 +636,413 @@ private:
     HBITMAP dib_ = nullptr;
     HBITMAP old_bmp_ = nullptr;
     void* bits_ = nullptr;
+    HCURSOR last_hcursor_ = nullptr;
+    int last_hx_ = 0;
+    int last_hy_ = 0;
+};
+
+class DXGICapturer final : public ScreenCapturer {
+public:
+    static std::unique_ptr<DXGICapturer> create(const pre_record_config_t& cfg, int cap_w, int cap_h, HMONITOR mon) {
+        if (cfg.source_mode == PRE_SOURCE_WINDOW) {
+            return nullptr;
+        }
+        if (!mon) {
+            POINT pt = {cfg.left + even_floor(cap_w) / 2, cfg.top + even_floor(cap_h) / 2};
+            mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        }
+        if (!mon) {
+            return nullptr;
+        }
+        if (cfg.source_mode == PRE_SOURCE_REGION) {
+            MONITORINFO mi = {};
+            mi.cbSize = sizeof(mi);
+            int rw = even_floor(cap_w);
+            int rh = even_floor(cap_h);
+            if (!GetMonitorInfoW(mon, &mi) ||
+                cfg.left < mi.rcMonitor.left ||
+                cfg.top < mi.rcMonitor.top ||
+                (cfg.left + rw) > mi.rcMonitor.right ||
+                (cfg.top + rh) > mi.rcMonitor.bottom) {
+                return nullptr;
+            }
+        }
+
+        HMODULE dxgi = LoadLibraryA("dxgi.dll");
+        HMODULE d3d11 = LoadLibraryA("d3d11.dll");
+        if (!dxgi || !d3d11) {
+            if (dxgi) FreeLibrary(dxgi);
+            if (d3d11) FreeLibrary(d3d11);
+            return nullptr;
+        }
+        auto pCreateFactory1 = reinterpret_cast<PFN_CreateDXGIFactory1>(
+            reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1")));
+        auto pD3DCreate = reinterpret_cast<PFN_D3D11CreateDevice>(
+            reinterpret_cast<void*>(GetProcAddress(d3d11, "D3D11CreateDevice")));
+        if (!pCreateFactory1 || !pD3DCreate) {
+            FreeLibrary(d3d11);
+            FreeLibrary(dxgi);
+            return nullptr;
+        }
+
+        IDXGIAdapter1* chosen_adp = nullptr;
+        IDXGIOutput1* chosen_out1 = nullptr;
+        DXGI_OUTPUT_DESC chosen_odesc = {};
+        IDXGIFactory1* factory = nullptr;
+        if (SUCCEEDED(pCreateFactory1(kIID_IDXGIFactory1, reinterpret_cast<void**>(&factory))) && factory) {
+            for (UINT ai = 0;; ++ai) {
+                IDXGIAdapter1* adp = nullptr;
+                if (factory->EnumAdapters1(ai, &adp) == DXGI_ERROR_NOT_FOUND || !adp) break;
+                DXGI_ADAPTER_DESC1 adesc = {};
+                bool skip = FAILED(adp->GetDesc1(&adesc)) || is_software_or_virtual_adapter_desc(adesc);
+                if (!skip) {
+                    for (UINT oi = 0;; ++oi) {
+                        IDXGIOutput* out = nullptr;
+                        if (adp->EnumOutputs(oi, &out) == DXGI_ERROR_NOT_FOUND || !out) break;
+                        DXGI_OUTPUT_DESC odesc = {};
+                        if (SUCCEEDED(out->GetDesc(&odesc)) && odesc.Monitor == mon) {
+                            IDXGIOutput1* out1 = nullptr;
+                            if (SUCCEEDED(out->QueryInterface(kIID_IDXGIOutput1, reinterpret_cast<void**>(&out1))) && out1) {
+                                chosen_adp = adp;
+                                chosen_adp->AddRef();
+                                chosen_out1 = out1;
+                                chosen_odesc = odesc;
+                            }
+                        }
+                        out->Release();
+                        if (chosen_out1) break;
+                    }
+                }
+                adp->Release();
+                if (chosen_out1) break;
+            }
+            factory->Release();
+        }
+        if (!chosen_adp || !chosen_out1) {
+            safe_release(chosen_out1);
+            safe_release(chosen_adp);
+            FreeLibrary(d3d11);
+            FreeLibrary(dxgi);
+            return nullptr;
+        }
+
+        int mon_w = even_floor(static_cast<int>(chosen_odesc.DesktopCoordinates.right - chosen_odesc.DesktopCoordinates.left));
+        int mon_h = even_floor(static_cast<int>(chosen_odesc.DesktopCoordinates.bottom - chosen_odesc.DesktopCoordinates.top));
+        int crop_x = 0;
+        int crop_y = 0;
+        int out_w = mon_w;
+        int out_h = mon_h;
+        if (cfg.source_mode == PRE_SOURCE_REGION) {
+            crop_x = std::max(0, static_cast<int>(cfg.left - chosen_odesc.DesktopCoordinates.left));
+            crop_y = std::max(0, static_cast<int>(cfg.top - chosen_odesc.DesktopCoordinates.top));
+            out_w = even_floor(std::min(cap_w, mon_w - crop_x));
+            out_h = even_floor(std::min(cap_h, mon_h - crop_y));
+        }
+        if (out_w < 2 || out_h < 2) {
+            safe_release(chosen_out1);
+            safe_release(chosen_adp);
+            FreeLibrary(d3d11);
+            FreeLibrary(dxgi);
+            return nullptr;
+        }
+
+        ID3D11Device* dev = nullptr;
+        ID3D11DeviceContext* ctx = nullptr;
+        D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+        D3D_FEATURE_LEVEL chosen = D3D_FEATURE_LEVEL_11_0;
+        HRESULT hr = pD3DCreate(
+            chosen_adp, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            levels, 2, D3D11_SDK_VERSION, &dev, &chosen, &ctx);
+        safe_release(chosen_adp);
+        if (FAILED(hr) || !dev || !ctx) {
+            safe_release(chosen_out1);
+            safe_release(ctx);
+            safe_release(dev);
+            FreeLibrary(d3d11);
+            FreeLibrary(dxgi);
+            return nullptr;
+        }
+
+        IDXGIOutputDuplication* dupl = nullptr;
+        hr = chosen_out1->DuplicateOutput(dev, &dupl);
+        safe_release(chosen_out1);
+        if (FAILED(hr) || !dupl) {
+            safe_release(ctx);
+            safe_release(dev);
+            FreeLibrary(d3d11);
+            FreeLibrary(dxgi);
+            return nullptr;
+        }
+
+        D3D11_TEXTURE2D_DESC st_desc = {};
+        st_desc.Width = static_cast<UINT>(out_w);
+        st_desc.Height = static_cast<UINT>(out_h);
+        st_desc.MipLevels = 1;
+        st_desc.ArraySize = 1;
+        st_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        st_desc.SampleDesc.Count = 1;
+        st_desc.Usage = D3D11_USAGE_STAGING;
+        st_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* staging = nullptr;
+        if (FAILED(dev->CreateTexture2D(&st_desc, nullptr, &staging)) || !staging) {
+            safe_release(dupl);
+            safe_release(ctx);
+            safe_release(dev);
+            FreeLibrary(d3d11);
+            FreeLibrary(dxgi);
+            return nullptr;
+        }
+
+        return std::unique_ptr<DXGICapturer>(new DXGICapturer(
+            dxgi, d3d11, dev, ctx, dupl, staging, crop_x, crop_y, out_w, out_h));
+    }
+
+    ~DXGICapturer() override {
+        safe_release(dupl_);
+        safe_release(staging_);
+        safe_release(d3d_ctx_);
+        safe_release(d3d_dev_);
+        if (d3d11_) FreeLibrary(d3d11_);
+        if (dxgi_) FreeLibrary(dxgi_);
+    }
+
+    uint32_t method() const override { return PRE_METHOD_DXGI; }
+    int width() const override { return out_w_; }
+    int height() const override { return out_h_; }
+    bool needs_fallback() const override { return access_lost_; }
+
+    GrabResult grab_bgra_direct(bool draw_cursor, PixelFrameCallback on_pixels, void* user) override {
+        if (!dupl_ || !staging_ || !d3d_ctx_ || !on_pixels) return GrabResult::NoFrame;
+
+        DXGI_OUTDUPL_FRAME_INFO fi = {};
+        IDXGIResource* res = nullptr;
+        HRESULT hr = dupl_->AcquireNextFrame(0, &fi, &res);
+        if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
+            safe_release(res);
+            access_lost_ = true;
+            return has_desktop_ ? GrabResult::Unchanged : GrabResult::NoFrame;
+        }
+        if (hr == S_OK) {
+            if (fi.LastPresentTime.QuadPart != 0 && res) {
+                ID3D11Texture2D* tex = nullptr;
+                if (SUCCEEDED(res->QueryInterface(kIID_ID3D11Texture2D, reinterpret_cast<void**>(&tex))) && tex) {
+                    D3D11_TEXTURE2D_DESC td = {};
+                    tex->GetDesc(&td);
+                    int copy_w = std::min(out_w_, std::max(0, static_cast<int>(td.Width) - crop_x_));
+                    int copy_h = std::min(out_h_, std::max(0, static_cast<int>(td.Height) - crop_y_));
+                    if (copy_w > 0 && copy_h > 0) {
+                        D3D11_BOX box = {
+                            static_cast<UINT>(crop_x_),
+                            static_cast<UINT>(crop_y_),
+                            0,
+                            static_cast<UINT>(crop_x_ + copy_w),
+                            static_cast<UINT>(crop_y_ + copy_h),
+                            1,
+                        };
+                        d3d_ctx_->CopySubresourceRegion(staging_, 0, 0, 0, 0, tex, 0, &box);
+                        D3D11_MAPPED_SUBRESOURCE mapped = {};
+                        if (SUCCEEDED(d3d_ctx_->Map(staging_, 0, D3D11_MAP_READ, 0, &mapped))) {
+                            const uint8_t* src = static_cast<const uint8_t*>(mapped.pData);
+                            const size_t dst_stride = static_cast<size_t>(out_w_) * 4;
+                            const size_t copy_bytes = static_cast<size_t>(copy_w) * 4;
+                            for (int y = 0; y < copy_h; ++y) {
+                                std::memcpy(
+                                    desktop_bgra_.data() + static_cast<size_t>(y) * dst_stride,
+                                    src + static_cast<size_t>(y) * mapped.RowPitch,
+                                    copy_bytes);
+                            }
+                            d3d_ctx_->Unmap(staging_, 0);
+                            has_desktop_ = true;
+                            dirty_ = true;
+                        }
+                    }
+                    tex->Release();
+                }
+            }
+            if (fi.LastMouseUpdateTime.QuadPart != 0) {
+                ptr_pos_ = fi.PointerPosition.Position;
+                ptr_visible_ = (fi.PointerPosition.Visible != FALSE);
+                if (fi.PointerShapeBufferSize > 0) {
+                    ptr_shape_.resize(fi.PointerShapeBufferSize);
+                    UINT req_sz = 0;
+                    if (FAILED(dupl_->GetFramePointerShape(
+                            fi.PointerShapeBufferSize, ptr_shape_.data(), &req_sz, &ptr_shape_info_))) {
+                        ptr_shape_.clear();
+                    }
+                }
+                if (draw_cursor) {
+                    dirty_ = true;
+                }
+            }
+            safe_release(res);
+            dupl_->ReleaseFrame();
+        } else if (hr != DXGI_ERROR_WAIT_TIMEOUT) {
+            safe_release(res);
+            access_lost_ = true;
+            return has_desktop_ ? GrabResult::Unchanged : GrabResult::NoFrame;
+        }
+
+        if (!has_desktop_) {
+            return GrabResult::NoFrame;
+        }
+        if (!dirty_) {
+            return GrabResult::Unchanged;
+        }
+        dirty_ = false;
+
+        if (draw_cursor && ptr_visible_ && !ptr_shape_.empty()) {
+            compose_cursor();
+            on_pixels(compose_bgra_.data(), out_w_ * 4, user);
+        } else {
+            on_pixels(desktop_bgra_.data(), out_w_ * 4, user);
+        }
+        return GrabResult::NewFrame;
+    }
+
+private:
+    DXGICapturer(
+        HMODULE dxgi,
+        HMODULE d3d11,
+        ID3D11Device* dev,
+        ID3D11DeviceContext* ctx,
+        IDXGIOutputDuplication* dupl,
+        ID3D11Texture2D* staging,
+        int crop_x,
+        int crop_y,
+        int out_w,
+        int out_h)
+        : dxgi_(dxgi),
+          d3d11_(d3d11),
+          d3d_dev_(dev),
+          d3d_ctx_(ctx),
+          dupl_(dupl),
+          staging_(staging),
+          crop_x_(crop_x),
+          crop_y_(crop_y),
+          out_w_(out_w),
+          out_h_(out_h),
+          desktop_bgra_(static_cast<size_t>(out_w) * static_cast<size_t>(out_h) * 4, 0) {}
+
+    void compose_cursor() {
+        compose_bgra_ = desktop_bgra_;
+        const int pw = static_cast<int>(ptr_shape_info_.Width);
+        const int raw_ph = static_cast<int>(ptr_shape_info_.Height);
+        const int pitch = static_cast<int>(ptr_shape_info_.Pitch);
+        const int base_x = static_cast<int>(ptr_pos_.x) - crop_x_;
+        const int base_y = static_cast<int>(ptr_pos_.y) - crop_y_;
+        const size_t dst_stride = static_cast<size_t>(out_w_) * 4;
+
+        if (ptr_shape_info_.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME) {
+            int h = raw_ph / 2;
+            for (int py = 0; py < h; ++py) {
+                int dy = base_y + py;
+                if (dy < 0 || dy >= out_h_) continue;
+                for (int px = 0; px < pw; ++px) {
+                    int dx = base_x + px;
+                    if (dx < 0 || dx >= out_w_) continue;
+                    size_t and_idx = static_cast<size_t>(py) * static_cast<size_t>(pitch) + static_cast<size_t>(px >> 3);
+                    size_t xor_idx = static_cast<size_t>(py + h) * static_cast<size_t>(pitch) + static_cast<size_t>(px >> 3);
+                    if (and_idx >= ptr_shape_.size() || xor_idx >= ptr_shape_.size()) continue;
+                    uint8_t mask = static_cast<uint8_t>(0x80 >> (px & 7));
+                    bool and_bit = (ptr_shape_[and_idx] & mask) != 0;
+                    bool xor_bit = (ptr_shape_[xor_idx] & mask) != 0;
+                    uint8_t* dst = compose_bgra_.data() + static_cast<size_t>(dy) * dst_stride + static_cast<size_t>(dx) * 4;
+                    if (!and_bit && !xor_bit) {
+                        dst[0] = 0;
+                        dst[1] = 0;
+                        dst[2] = 0;
+                        dst[3] = 255;
+                    } else if (!and_bit && xor_bit) {
+                        dst[0] = 255;
+                        dst[1] = 255;
+                        dst[2] = 255;
+                        dst[3] = 255;
+                    } else if (and_bit && xor_bit) {
+                        dst[0] ^= 0xFF;
+                        dst[1] ^= 0xFF;
+                        dst[2] ^= 0xFF;
+                        dst[3] = 255;
+                    }
+                }
+            }
+        } else if (ptr_shape_info_.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR) {
+            for (int py = 0; py < raw_ph; ++py) {
+                int dy = base_y + py;
+                if (dy < 0 || dy >= out_h_) continue;
+                for (int px = 0; px < pw; ++px) {
+                    int dx = base_x + px;
+                    if (dx < 0 || dx >= out_w_) continue;
+                    size_t sidx = static_cast<size_t>(py) * static_cast<size_t>(pitch) + static_cast<size_t>(px) * 4;
+                    if (sidx + 3 >= ptr_shape_.size()) continue;
+                    uint8_t sb = ptr_shape_[sidx + 0];
+                    uint8_t sg = ptr_shape_[sidx + 1];
+                    uint8_t sr = ptr_shape_[sidx + 2];
+                    uint8_t sa = ptr_shape_[sidx + 3];
+                    if (sa == 0) continue;
+                    uint8_t* dst = compose_bgra_.data() + static_cast<size_t>(dy) * dst_stride + static_cast<size_t>(dx) * 4;
+                    if (sa == 255) {
+                        dst[0] = sb;
+                        dst[1] = sg;
+                        dst[2] = sr;
+                        dst[3] = 255;
+                    } else {
+                        uint32_t inv = 255U - sa;
+                        dst[0] = static_cast<uint8_t>(std::min<uint32_t>(255U, sb + (static_cast<uint32_t>(dst[0]) * inv + 127U) / 255U));
+                        dst[1] = static_cast<uint8_t>(std::min<uint32_t>(255U, sg + (static_cast<uint32_t>(dst[1]) * inv + 127U) / 255U));
+                        dst[2] = static_cast<uint8_t>(std::min<uint32_t>(255U, sr + (static_cast<uint32_t>(dst[2]) * inv + 127U) / 255U));
+                        dst[3] = 255;
+                    }
+                }
+            }
+        } else if (ptr_shape_info_.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR) {
+            for (int py = 0; py < raw_ph; ++py) {
+                int dy = base_y + py;
+                if (dy < 0 || dy >= out_h_) continue;
+                for (int px = 0; px < pw; ++px) {
+                    int dx = base_x + px;
+                    if (dx < 0 || dx >= out_w_) continue;
+                    size_t sidx = static_cast<size_t>(py) * static_cast<size_t>(pitch) + static_cast<size_t>(px) * 4;
+                    if (sidx + 3 >= ptr_shape_.size()) continue;
+                    uint8_t sb = ptr_shape_[sidx + 0];
+                    uint8_t sg = ptr_shape_[sidx + 1];
+                    uint8_t sr = ptr_shape_[sidx + 2];
+                    uint8_t sa = ptr_shape_[sidx + 3];
+                    uint8_t* dst = compose_bgra_.data() + static_cast<size_t>(dy) * dst_stride + static_cast<size_t>(dx) * 4;
+                    if (sa == 0) {
+                        dst[0] = sb;
+                        dst[1] = sg;
+                        dst[2] = sr;
+                        dst[3] = 255;
+                    } else if (sa == 0xFF) {
+                        dst[0] ^= sb;
+                        dst[1] ^= sg;
+                        dst[2] ^= sr;
+                        dst[3] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    HMODULE dxgi_ = nullptr;
+    HMODULE d3d11_ = nullptr;
+    ID3D11Device* d3d_dev_ = nullptr;
+    ID3D11DeviceContext* d3d_ctx_ = nullptr;
+    IDXGIOutputDuplication* dupl_ = nullptr;
+    ID3D11Texture2D* staging_ = nullptr;
+    int crop_x_ = 0;
+    int crop_y_ = 0;
+    int out_w_ = 0;
+    int out_h_ = 0;
+    bool has_desktop_ = false;
+    bool dirty_ = false;
+    bool access_lost_ = false;
+    std::vector<uint8_t> desktop_bgra_;
+    std::vector<uint8_t> compose_bgra_;
+    POINT ptr_pos_ = {};
+    bool ptr_visible_ = false;
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO ptr_shape_info_ = {};
+    std::vector<uint8_t> ptr_shape_;
 };
 
 class WGCCapturer final : public ScreenCapturer {
@@ -581,10 +1098,11 @@ public:
         auto* pool = static_cast<PRE_IDirect3D11CaptureFramePool*>(frame_pool_);
 
         void* frame = nullptr;
-        // Drain to latest arrived frame for crisp low latency
+        // Drain to latest arrived frame for crisp low latency and return skipped WinRT frames promptly.
         for (int tries = 0; tries < 6; ++tries) {
             void* next_frame = nullptr;
             if (FAILED(pool->lpVtbl->TryGetNextFrame(pool, &next_frame)) || !next_frame) break;
+            close_winrt(frame);
             safe_winrt_release(frame);
             frame = next_frame;
         }
@@ -594,8 +1112,17 @@ public:
             D3D11_MAPPED_SUBRESOURCE mapped = {};
             HRESULT hr = d3d_ctx_->Map(staging_[slot], 0, D3D11_MAP_READ, map_flags, &mapped);
             if (SUCCEEDED(hr)) {
-                on_pixels(static_cast<const uint8_t*>(mapped.pData), static_cast<int>(mapped.RowPitch), user);
+                const size_t row_bytes = static_cast<size_t>(out_w_) * 4;
+                copy_buf_.resize(row_bytes * static_cast<size_t>(out_h_));
+                const uint8_t* src = static_cast<const uint8_t*>(mapped.pData);
+                for (int y = 0; y < out_h_; ++y) {
+                    std::memcpy(
+                        copy_buf_.data() + static_cast<size_t>(y) * row_bytes,
+                        src + static_cast<size_t>(y) * mapped.RowPitch,
+                        row_bytes);
+                }
                 d3d_ctx_->Unmap(staging_[slot], 0);
+                on_pixels(copy_buf_.data(), out_w_ * 4, user);
             }
             return hr;
         };
@@ -616,8 +1143,10 @@ public:
                     }
                     access->lpVtbl->base.Release(access);
                 }
+                close_winrt(surface);
                 safe_winrt_release(surface);
             }
+            close_winrt(frame);
             safe_winrt_release(frame);
 
             if (copied) {
@@ -723,6 +1252,21 @@ private:
 
         IDXGIDevice* dxgi_dev = nullptr;
         if (FAILED(d3d_dev_->QueryInterface(IID_PPV_ARGS(&dxgi_dev))) || !dxgi_dev) return false;
+        IDXGIAdapter* base_adp = nullptr;
+        if (SUCCEEDED(dxgi_dev->GetAdapter(&base_adp)) && base_adp) {
+            IDXGIAdapter1* adp1 = nullptr;
+            if (SUCCEEDED(base_adp->QueryInterface(kIID_IDXGIAdapter1, reinterpret_cast<void**>(&adp1))) && adp1) {
+                DXGI_ADAPTER_DESC1 adesc = {};
+                bool is_virt = SUCCEEDED(adp1->GetDesc1(&adesc)) && is_software_or_virtual_adapter_desc(adesc);
+                adp1->Release();
+                if (is_virt) {
+                    base_adp->Release();
+                    dxgi_dev->Release();
+                    return false;
+                }
+            }
+            base_adp->Release();
+        }
         IUnknown* winrt_unk = nullptr;
         hr = pCreateD3D(dxgi_dev, &winrt_unk);
         dxgi_dev->Release();
@@ -778,12 +1322,12 @@ private:
         if (FAILED(pWinStr(cls_pool, static_cast<UINT32>(wcslen(cls_pool)), &hdr2, &hs2))) return false;
         PRE_IDirect3D11CaptureFramePoolStatics* statics2 = nullptr;
         if (SUCCEEDED(pRoGet(hs2, kIID_IDirect3D11CaptureFramePoolStatics2, reinterpret_cast<void**>(&statics2))) && statics2) {
-            hr = statics2->lpVtbl->Create(statics2, winrt_dev_, 87 /*B8G8R8A8*/, 3, item_size, &frame_pool_);
+            hr = statics2->lpVtbl->Create(statics2, winrt_dev_, 87 /*B8G8R8A8*/, 2, item_size, &frame_pool_);
             statics2->lpVtbl->base.base.Release(statics2);
         } else {
             PRE_IDirect3D11CaptureFramePoolStatics* statics1 = nullptr;
             if (SUCCEEDED(pRoGet(hs2, kIID_IDirect3D11CaptureFramePoolStatics, reinterpret_cast<void**>(&statics1))) && statics1) {
-                hr = statics1->lpVtbl->Create(statics1, winrt_dev_, 87, 3, item_size, &frame_pool_);
+                hr = statics1->lpVtbl->Create(statics1, winrt_dev_, 87, 2, item_size, &frame_pool_);
                 statics1->lpVtbl->base.base.Release(statics1);
             }
         }
@@ -825,6 +1369,7 @@ private:
     ID3D11Device* d3d_dev_ = nullptr;
     ID3D11DeviceContext* d3d_ctx_ = nullptr;
     ID3D11Texture2D* staging_[2] = {nullptr, nullptr};
+    std::vector<uint8_t> copy_buf_;
     void* winrt_dev_ = nullptr;
     void* item_ = nullptr;
     void* frame_pool_ = nullptr;
@@ -1138,7 +1683,7 @@ static void configure_h264_encoder(
     SYSTEM_INFO si = {};
     GetSystemInfo(&si);
     int logical_cpus = std::max(1, static_cast<int>(si.dwNumberOfProcessors));
-    int live_threads = std::clamp(logical_cpus / 2, 2, 6);
+    int live_threads = std::clamp(logical_cpus / 3, 1, 4);
 
     ctx->width = w;
     ctx->height = h;
@@ -1149,16 +1694,16 @@ static void configure_h264_encoder(
     ctx->level = 41;
 
     if (!is_mf && lossless_raw) {
-        // Full 4:4:4 chroma at near-lossless CRF 10 so UI text and colored edges retain
+        // Full 4:4:4 chroma at high quality so UI text and colored edges retain
         // single-pixel precision before GIF palette quantization.
         ctx->pix_fmt = AV_PIX_FMT_YUV444P;
         ctx->profile = AV_PROFILE_H264_HIGH_444_PREDICTIVE;
         ctx->bit_rate = 0;
-        av_opt_set(ctx->priv_data, "crf", "10", 0);
+        av_opt_set(ctx->priv_data, "crf", live_zerolatency ? "12" : "10", 0);
         if (is_x264) {
             if (live_zerolatency) {
                 ctx->thread_count = live_threads;
-                av_opt_set(ctx->priv_data, "preset", "superfast", 0);
+                av_opt_set(ctx->priv_data, "preset", "ultrafast", 0);
                 av_opt_set(ctx->priv_data, "x264-params", "rc-lookahead=0:sync-lookahead=0:sliced-threads=0", 0);
             } else {
                 av_opt_set(ctx->priv_data, "preset", "veryfast", 0);
@@ -1172,6 +1717,9 @@ static void configure_h264_encoder(
         // Require real GPU hardware MFT; if unavailable, avcodec_open2 fails and falls back to libx264
         // rather than silently using Microsoft's low-quality software H264 Encoder MFT.
         av_opt_set(ctx->priv_data, "hw_encoding", "1", 0);
+        if (live_zerolatency) {
+            av_opt_set(ctx->priv_data, "scenario", "live_streaming", 0);
+        }
         int64_t target_kbps = (video_kbps > 0) ? video_kbps : compute_auto_video_kbps(w, h, fps);
         ctx->bit_rate = target_kbps * 1000LL;
         if (video_kbps > 0) {
@@ -1187,8 +1735,9 @@ static void configure_h264_encoder(
     } else {
         ctx->pix_fmt = AV_PIX_FMT_YUV420P;
         ctx->profile = AV_PROFILE_H264_HIGH;
+        int eff_crf = (live_zerolatency && video_kbps <= 0) ? 20 : (crf > 0 ? crf : 18);
         char crf_buf[16];
-        std::snprintf(crf_buf, sizeof(crf_buf), "%d", crf > 0 ? crf : 18);
+        std::snprintf(crf_buf, sizeof(crf_buf), "%d", eff_crf);
         if (video_kbps > 0 && !live_zerolatency) {
             // CRF-capped VBV preserves near-lossless CRF quality on desktop UI while enforcing
             // the target ceiling for WeChat file-size limits.
@@ -1207,7 +1756,7 @@ static void configure_h264_encoder(
         if (is_x264) {
             if (live_zerolatency) {
                 ctx->thread_count = live_threads;
-                av_opt_set(ctx->priv_data, "preset", "superfast", 0);
+                av_opt_set(ctx->priv_data, "preset", "ultrafast", 0);
                 av_opt_set(ctx->priv_data, "x264-params", "rc-lookahead=0:sync-lookahead=0:sliced-threads=0", 0);
             } else {
                 av_opt_set(ctx->priv_data, "preset", "medium", 0);
@@ -1218,6 +1767,139 @@ static void configure_h264_encoder(
     if (fmt && (fmt->oformat->flags & AVFMT_GLOBALHEADER)) {
         ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     }
+}
+
+struct EncodePipeline {
+    CRITICAL_SECTION cs = {};
+    CONDITION_VARIABLE cv = {};
+
+    int w = 0;
+    int h = 0;
+    int fps = 30;
+
+    std::vector<uint8_t> staging_bgra;
+    std::vector<uint8_t> encode_bgra;
+    int staging_stride = 0;
+    bool has_pending = false;
+    bool pending_unchanged = false;
+    bool encoding_busy = false;
+    bool stop = false;
+    int64_t next_vpts = 0;
+    int64_t next_apts = 0;
+
+    pre_session_s* sess = nullptr;
+    AudioCapturer* audio = nullptr;
+    bool has_audio = false;
+    AVFormatContext* fmt = nullptr;
+    AVCodecContext* venc = nullptr;
+    AVStream* vst = nullptr;
+    AVCodecContext* aenc = nullptr;
+    AVStream* ast = nullptr;
+    AVAudioFifo* afifo = nullptr;
+    SwsContext* sws = nullptr;
+    AVFrame* yuv_frame = nullptr;
+    AVPacket* work_pkt = nullptr;
+};
+
+static DWORD WINAPI encode_thread_proc(LPVOID param) {
+    auto* p = static_cast<EncodePipeline*>(param);
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+
+    std::vector<float> audio_interleaved;
+    std::vector<float> ch_l, ch_r;
+
+    auto drain_audio = [&]() {
+        if (!p->has_audio || !p->audio || !p->afifo || !p->aenc) return;
+        p->audio->drain_mixed_stereo_48k(audio_interleaved);
+        if (InterlockedCompareExchange(&p->sess->paused_flag, 0, 0) != 0) {
+            return;
+        }
+        if (!audio_interleaved.empty()) {
+            int nsamp = static_cast<int>(audio_interleaved.size() / 2);
+            ch_l.resize(static_cast<size_t>(nsamp));
+            ch_r.resize(static_cast<size_t>(nsamp));
+            for (int i = 0; i < nsamp; ++i) {
+                ch_l[i] = audio_interleaved[i * 2];
+                ch_r[i] = audio_interleaved[i * 2 + 1];
+            }
+            void* ptrs[2] = {ch_l.data(), ch_r.data()};
+            av_audio_fifo_write(p->afifo, ptrs, nsamp);
+        }
+        const int frame_sz = p->aenc->frame_size > 0 ? p->aenc->frame_size : 1024;
+        while (av_audio_fifo_size(p->afifo) >= frame_sz) {
+            AVFrame* af = av_frame_alloc();
+            if (!af) break;
+            af->nb_samples = frame_sz;
+            av_channel_layout_copy(&af->ch_layout, &p->aenc->ch_layout);
+            af->format = p->aenc->sample_fmt;
+            af->sample_rate = p->aenc->sample_rate;
+            if (av_frame_get_buffer(af, 0) >= 0) {
+                av_audio_fifo_read(p->afifo, reinterpret_cast<void**>(af->data), frame_sz);
+                af->pts = p->next_apts;
+                p->next_apts += frame_sz;
+                send_encode_frame(p->fmt, p->aenc, p->ast, af, p->work_pkt);
+            }
+            av_frame_free(&af);
+        }
+    };
+
+    while (true) {
+        EnterCriticalSection(&p->cs);
+        while (!p->has_pending && !p->stop) {
+            SleepConditionVariableCS(&p->cv, &p->cs, p->has_audio ? 15 : 50);
+            if (p->has_audio && !p->has_pending && !p->stop) {
+                break;
+            }
+        }
+        const bool stopping = p->stop;
+        const bool got_frame = p->has_pending;
+        const bool unchanged = p->pending_unchanged;
+        const int stride = p->staging_stride;
+        if (got_frame) {
+            if (!unchanged) {
+                p->encode_bgra.swap(p->staging_bgra);
+            }
+            p->has_pending = false;
+            p->encoding_busy = true;
+        }
+        LeaveCriticalSection(&p->cs);
+
+        drain_audio();
+
+        if (!got_frame) {
+            if (stopping) break;
+            continue;
+        }
+
+        if (!unchanged && stride > 0 &&
+            p->encode_bgra.size() >= static_cast<size_t>(stride) * static_cast<size_t>(p->h)) {
+            av_frame_make_writable(p->yuv_frame);
+            const uint8_t* src_slices[1] = {p->encode_bgra.data()};
+            const int src_strides[1] = {stride};
+            sws_scale(p->sws, src_slices, src_strides, 0, p->h, p->yuv_frame->data, p->yuv_frame->linesize);
+        }
+        av_frame_make_writable(p->yuv_frame);
+        p->yuv_frame->pts = p->next_vpts++;
+        send_encode_frame(p->fmt, p->venc, p->vst, p->yuv_frame, p->work_pkt);
+
+        EnterCriticalSection(&p->sess->cs);
+        p->sess->frames_encoded = p->next_vpts;
+        p->sess->elapsed_ms = (p->next_vpts * 1000LL) / p->fps;
+        LeaveCriticalSection(&p->sess->cs);
+
+        EnterCriticalSection(&p->cs);
+        p->encoding_busy = false;
+        LeaveCriticalSection(&p->cs);
+    }
+
+    drain_audio();
+    flush_encoder(p->fmt, p->venc, p->vst, nullptr);
+    if (p->aenc && p->ast) flush_encoder(p->fmt, p->aenc, p->ast, nullptr);
+    av_write_trailer(p->fmt);
+
+    CoUninitialize();
+    return 0;
 }
 
 static DWORD WINAPI session_thread_proc(LPVOID param) {
@@ -1252,18 +1934,30 @@ static DWORD WINAPI session_thread_proc(LPVOID param) {
     if (req_w < 16) req_w = 640;
     if (req_h < 16) req_h = 480;
 
-    std::unique_ptr<ScreenCapturer> capturer;
-    if (auto wgc = WGCCapturer::create(sess->cfg, req_w, req_h, target_mon)) {
-        capturer = std::move(wgc);
-    }
-    if (!capturer) {
+    const bool is_virtual_gpu = probe_primary_adapter_is_virtual();
+    auto create_capturer = [&](bool allow_dxgi, bool allow_wgc, int gdi_w, int gdi_h) -> std::unique_ptr<ScreenCapturer> {
+        if (!is_virtual_gpu) {
+            if (allow_dxgi && sess->cfg.source_mode != PRE_SOURCE_WINDOW) {
+                if (auto dxgi = DXGICapturer::create(sess->cfg, gdi_w, gdi_h, target_mon)) {
+                    return dxgi;
+                }
+            }
+            if (allow_wgc) {
+                if (auto wgc = WGCCapturer::create(sess->cfg, gdi_w, gdi_h, target_mon)) {
+                    return wgc;
+                }
+            }
+        }
         auto gdi = std::make_unique<GDICapturer>(
-            sess->cfg.left, sess->cfg.top, req_w, req_h,
+            sess->cfg.left, sess->cfg.top, gdi_w, gdi_h,
             reinterpret_cast<HWND>(sess->cfg.hwnd), sess->cfg.source_mode);
-        if (gdi->valid()) capturer = std::move(gdi);
-    }
+        if (gdi->valid()) return gdi;
+        return nullptr;
+    };
+
+    std::unique_ptr<ScreenCapturer> capturer = create_capturer(true, true, req_w, req_h);
     if (!capturer) {
-        set_error("Failed to initialize WGC/GDI screen capturer");
+        set_error("Failed to initialize DXGI/WGC/GDI screen capturer");
         InterlockedExchange(&sess->active_flag, 0);
         CoUninitialize();
         return 1;
@@ -1295,7 +1989,8 @@ static DWORD WINAPI session_thread_proc(LPVOID param) {
 
     const bool lossless_raw = (sess->cfg.reserved_flags & PRE_FLAG_LOSSLESS_RAW) != 0;
     bool using_hw = false;
-    const AVCodec* vcodec = find_h264_encoder(!lossless_raw && (sess->cfg.prefer_hardware_enc != 0), &using_hw);
+    const AVCodec* vcodec = find_h264_encoder(
+        !lossless_raw && !is_virtual_gpu && (sess->cfg.prefer_hardware_enc != 0), &using_hw);
     if (!vcodec) {
         avformat_free_context(fmt);
         audio.stop();
@@ -1448,28 +2143,84 @@ static DWORD WINAPI session_thread_proc(LPVOID param) {
     }
 
     AVPacket* work_pkt = av_packet_alloc();
-    std::vector<float> audio_interleaved;
-    std::vector<float> ch_l, ch_r;
 
-    struct ScaleFrameCtx {
-        SwsContext* sws;
-        AVFrame* yuv;
+    EncodePipeline pipe;
+    InitializeCriticalSection(&pipe.cs);
+    InitializeConditionVariable(&pipe.cv);
+    pipe.w = w;
+    pipe.h = h;
+    pipe.fps = fps;
+    pipe.sess = sess;
+    pipe.audio = &audio;
+    pipe.has_audio = has_audio;
+    pipe.fmt = fmt;
+    pipe.venc = venc;
+    pipe.vst = vst;
+    pipe.aenc = aenc;
+    pipe.ast = ast;
+    pipe.afifo = afifo;
+    pipe.sws = sws;
+    pipe.yuv_frame = yuv_frame;
+    pipe.work_pkt = work_pkt;
+
+    struct GrabCaptureTarget {
+        std::vector<uint8_t>* dst;
+        int w;
         int h;
-    } scale_ctx = {sws, yuv_frame, h};
-    auto on_pixels = [](const uint8_t* bgra, int stride, void* user) {
-        auto* ctx = static_cast<ScaleFrameCtx*>(user);
-        av_frame_make_writable(ctx->yuv);
-        const uint8_t* src_slices[1] = {bgra};
-        const int src_strides[1] = {stride};
-        sws_scale(ctx->sws, src_slices, src_strides, 0, ctx->h, ctx->yuv->data, ctx->yuv->linesize);
+        int stride;
+        bool got;
+    };
+    auto on_capture_pixels = [](const uint8_t* bgra, int stride, void* user) {
+        auto* t = static_cast<GrabCaptureTarget*>(user);
+        if (!t || !t->dst || !bgra || stride <= 0) return;
+        const size_t tight_stride = static_cast<size_t>(t->w) * 4;
+        t->dst->resize(tight_stride * static_cast<size_t>(t->h));
+        if (static_cast<size_t>(stride) == tight_stride) {
+            std::memcpy(t->dst->data(), bgra, tight_stride * static_cast<size_t>(t->h));
+        } else {
+            const size_t copy_bytes = std::min(tight_stride, static_cast<size_t>(stride));
+            for (int y = 0; y < t->h; ++y) {
+                std::memcpy(
+                    t->dst->data() + static_cast<size_t>(y) * tight_stride,
+                    bgra + static_cast<size_t>(y) * static_cast<size_t>(stride),
+                    copy_bytes);
+            }
+        }
+        t->stride = static_cast<int>(tight_stride);
+        t->got = true;
     };
 
-    // Wait briefly (up to ~200ms) for initial WGC frame arrival so frame 0 starts cleanly on real pixels.
+    // Wait briefly (up to ~200ms) for initial DXGI/WGC frame arrival so frame 0 starts cleanly on real pixels.
+    bool got_initial_frame = false;
     for (int wait_i = 0; wait_i < 20 && InterlockedCompareExchange(&sess->stop_flag, 0, 0) == 0; ++wait_i) {
-        if (capturer->grab_bgra_direct(sess->cfg.include_cursor != 0, on_pixels, &scale_ctx) == GrabResult::NewFrame) {
+        GrabCaptureTarget init_target = {&pipe.staging_bgra, w, h, 0, false};
+        if (capturer->grab_bgra_direct(sess->cfg.include_cursor != 0, on_capture_pixels, &init_target) == GrabResult::NewFrame &&
+            init_target.got) {
+            pipe.staging_stride = init_target.stride;
+            pipe.pending_unchanged = false;
+            pipe.has_pending = true;
+            got_initial_frame = true;
             break;
         }
         Sleep(10);
+    }
+
+    HANDLE encode_thread = CreateThread(nullptr, 0, encode_thread_proc, &pipe, 0, nullptr);
+    if (!encode_thread) {
+        DeleteCriticalSection(&pipe.cs);
+        av_packet_free(&work_pkt);
+        av_frame_free(&yuv_frame);
+        sws_freeContext(sws);
+        if (afifo) av_audio_fifo_free(afifo);
+        avcodec_free_context(&aenc);
+        avcodec_free_context(&venc);
+        if (!(fmt->oformat->flags & AVFMT_NOFILE)) avio_closep(&fmt->pb);
+        avformat_free_context(fmt);
+        audio.stop();
+        set_error("Failed to create encoder thread");
+        InterlockedExchange(&sess->active_flag, 0);
+        CoUninitialize();
+        return 7;
     }
 
     HANDLE wait_timer = nullptr;
@@ -1486,9 +2237,7 @@ static DWORD WINAPI session_thread_proc(LPVOID param) {
     QueryPerformanceCounter(&prev_qpc);
 
     const double frame_interval_ms = 1000.0 / static_cast<double>(fps);
-    double accum_ms = frame_interval_ms;
-    int64_t next_vpts = 0;
-    int64_t next_apts = 0;
+    double accum_ms = got_initial_frame ? 0.0 : frame_interval_ms;
 
     while (InterlockedCompareExchange(&sess->stop_flag, 0, 0) == 0) {
         LARGE_INTEGER now_qpc = {};
@@ -1497,41 +2246,11 @@ static DWORD WINAPI session_thread_proc(LPVOID param) {
         prev_qpc = now_qpc;
 
         if (InterlockedCompareExchange(&sess->paused_flag, 0, 0) != 0) {
-            audio.drain_mixed_stereo_48k(audio_interleaved);
             Sleep(25);
             continue;
         }
 
         accum_ms += dt_ms;
-        if (has_audio && afifo && aenc) {
-            audio.drain_mixed_stereo_48k(audio_interleaved);
-            if (!audio_interleaved.empty()) {
-                int nsamp = static_cast<int>(audio_interleaved.size() / 2);
-                ch_l.resize(static_cast<size_t>(nsamp));
-                ch_r.resize(static_cast<size_t>(nsamp));
-                for (int i = 0; i < nsamp; ++i) {
-                    ch_l[i] = audio_interleaved[i * 2];
-                    ch_r[i] = audio_interleaved[i * 2 + 1];
-                }
-                void* ptrs[2] = {ch_l.data(), ch_r.data()};
-                av_audio_fifo_write(afifo, ptrs, nsamp);
-            }
-            const int frame_sz = aenc->frame_size > 0 ? aenc->frame_size : 1024;
-            while (av_audio_fifo_size(afifo) >= frame_sz) {
-                AVFrame* af = av_frame_alloc();
-                af->nb_samples = frame_sz;
-                av_channel_layout_copy(&af->ch_layout, &aenc->ch_layout);
-                af->format = aenc->sample_fmt;
-                af->sample_rate = aenc->sample_rate;
-                av_frame_get_buffer(af, 0);
-                av_audio_fifo_read(afifo, reinterpret_cast<void**>(af->data), frame_sz);
-                af->pts = next_apts;
-                next_apts += frame_sz;
-                send_encode_frame(fmt, aenc, ast, af, work_pkt);
-                av_frame_free(&af);
-            }
-        }
-
         if (accum_ms < frame_interval_ms) {
             double wait_ms = std::min(frame_interval_ms - accum_ms, 20.0);
             if (wait_ms >= 0.5) {
@@ -1541,19 +2260,59 @@ static DWORD WINAPI session_thread_proc(LPVOID param) {
                     if (SetWaitableTimer(wait_timer, &due, 0, nullptr, nullptr, FALSE)) {
                         WaitForSingleObject(wait_timer, 50);
                     } else {
-                        Sleep(std::max<DWORD>(1, static_cast<DWORD>(wait_ms)));
+                        Sleep(1);
                     }
                 } else {
-                    Sleep(std::max<DWORD>(1, static_cast<DWORD>(wait_ms)));
+                    Sleep(1);
                 }
+                continue;
             }
+            // Remain <0.5ms to next frame: capture immediately instead of busy-spinning.
+        }
+
+        EnterCriticalSection(&pipe.cs);
+        bool encoder_busy = pipe.has_pending || pipe.encoding_busy;
+        LeaveCriticalSection(&pipe.cs);
+
+        if (encoder_busy) {
+            EnterCriticalSection(&sess->cs);
+            sess->dropped_frames += 1;
+            LeaveCriticalSection(&sess->cs);
+            accum_ms = std::max(0.0, std::min(accum_ms - frame_interval_ms, frame_interval_ms));
+            Sleep(1);
             continue;
         }
 
-        capturer->grab_bgra_direct(sess->cfg.include_cursor != 0, on_pixels, &scale_ctx);
-        av_frame_make_writable(yuv_frame);
-        yuv_frame->pts = next_vpts++;
-        send_encode_frame(fmt, venc, vst, yuv_frame, work_pkt);
+        GrabCaptureTarget capture_target = {&pipe.staging_bgra, w, h, 0, false};
+        GrabResult gr = capturer->grab_bgra_direct(
+            sess->cfg.include_cursor != 0, on_capture_pixels, &capture_target);
+
+        if (capturer->needs_fallback()) {
+            capturer.reset();
+            capturer = create_capturer(false, true, w, h);
+            if (!capturer) break;
+            EnterCriticalSection(&sess->cs);
+            sess->capture_method = capturer->method();
+            LeaveCriticalSection(&sess->cs);
+            capture_target = {&pipe.staging_bgra, w, h, 0, false};
+            gr = capturer->grab_bgra_direct(
+                sess->cfg.include_cursor != 0, on_capture_pixels, &capture_target);
+        }
+
+        if (gr == GrabResult::NewFrame && capture_target.got) {
+            EnterCriticalSection(&pipe.cs);
+            pipe.staging_stride = capture_target.stride;
+            pipe.pending_unchanged = false;
+            pipe.has_pending = true;
+            LeaveCriticalSection(&pipe.cs);
+            WakeConditionVariable(&pipe.cv);
+        } else if (gr == GrabResult::Unchanged) {
+            EnterCriticalSection(&pipe.cs);
+            pipe.pending_unchanged = true;
+            pipe.has_pending = true;
+            LeaveCriticalSection(&pipe.cs);
+            WakeConditionVariable(&pipe.cv);
+        }
 
         accum_ms -= frame_interval_ms;
         if (accum_ms > frame_interval_ms * 3.0) {
@@ -1563,17 +2322,20 @@ static DWORD WINAPI session_thread_proc(LPVOID param) {
             LeaveCriticalSection(&sess->cs);
             accum_ms = std::fmod(accum_ms, frame_interval_ms);
         }
-
-        EnterCriticalSection(&sess->cs);
-        sess->frames_encoded = next_vpts;
-        sess->elapsed_ms = (next_vpts * 1000LL) / fps;
-        LeaveCriticalSection(&sess->cs);
+        if (accum_ms < 0.0) {
+            accum_ms = 0.0;
+        }
     }
 
     if (wait_timer) CloseHandle(wait_timer);
-    flush_encoder(fmt, venc, vst, nullptr);
-    if (aenc && ast) flush_encoder(fmt, aenc, ast, nullptr);
-    av_write_trailer(fmt);
+
+    EnterCriticalSection(&pipe.cs);
+    pipe.stop = true;
+    LeaveCriticalSection(&pipe.cs);
+    WakeConditionVariable(&pipe.cv);
+    WaitForSingleObject(encode_thread, 15000);
+    CloseHandle(encode_thread);
+    DeleteCriticalSection(&pipe.cs);
 
     av_packet_free(&work_pkt);
     av_frame_free(&yuv_frame);

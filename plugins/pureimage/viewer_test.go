@@ -898,3 +898,63 @@ func TestViewerPreviewDimAndPendingDirScanStat(t *testing.T) {
 		t.Fatal("expected hideWindow to clear pendingDirScan")
 	}
 }
+
+func TestViewerStaleVisualClearAndRevealTimers(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "first.png")
+	bad := filepath.Join(dir, "corrupt.png")
+	writeTestPNG(t, p1, 32, 24, color.RGBA{R: 255, A: 255})
+	if err := os.WriteFile(bad, []byte("not-a-valid-png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	v := New(config.DefaultPureImageConfig(), Callbacks{Headless: true})
+	defer v.Shutdown()
+
+	// Opening a different corrupt/missing image must immediately clear the previous image state
+	// instead of leaving p1 visible while decoding fails or proceeds.
+	v.OpenPath(p1)
+	if v.bmp == nil || v.srcW != 32 || v.srcH != 24 {
+		t.Fatalf("expected p1 decoded cleanly, got bmp=%v dims=%dx%d", v.bmp != nil, v.srcW, v.srcH)
+	}
+	v.OpenPath(bad)
+	if v.bmp != nil || v.currentImg != nil || v.srcW != 0 || v.srcH != 0 || v.previewW != 0 {
+		t.Fatalf("expected stale image state cleared on different path, got bmp=%v img=%v dims=%dx%d previewW=%d",
+			v.bmp != nil, v.currentImg != nil, v.srcW, v.srcH, v.previewW)
+	}
+
+	// Reopening p1 then verifying applyPreview clears pendingShowSeq / pendingShowTimer.
+	v.OpenPath(p1)
+	seq := v.seq.Add(1)
+	v.loading = true
+	v.pendingShowSeq = seq
+	v.pendingShowTimer = time.AfterFunc(time.Hour, func() {})
+	img2 := image.NewRGBA(image.Rect(0, 0, 12, 10))
+	bmp2 := ui.NewBitmap(img2)
+	v.applyPreview(p1, seq, bmp2, img2, 12, 10, ExifData{}, false, nil)
+	if v.pendingShowSeq != 0 || v.pendingShowTimer != nil {
+		t.Fatalf("expected applyPreview to cancel pendingShow, got seq=%d timer=%v", v.pendingShowSeq, v.pendingShowTimer != nil)
+	}
+
+	// hideWindow must clear pending timers and dimensions cleanly.
+	v.pendingShowSeq = 42
+	v.pendingShowTimer = time.AfterFunc(time.Hour, func() {})
+	v.revealTimer = time.AfterFunc(time.Hour, func() {})
+	v.hideWindow()
+	if v.bmp != nil || v.srcW != 0 || v.srcH != 0 || v.pendingShowSeq != 0 || v.pendingShowTimer != nil || v.revealTimer != nil {
+		t.Fatalf("hideWindow left stale visual/timer state: bmp=%v dims=%dx%d showSeq=%d",
+			v.bmp != nil, v.srcW, v.srcH, v.pendingShowSeq)
+	}
+
+	// Explorer space preview Show(otherPath) must clear previous bmp immediately.
+	mgr := newSpaceHookManager(true, nil, nil)
+	defer mgr.Shutdown()
+	mgr.curPath = p1
+	mgr.bmp = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 20, 10)))
+	mgr.srcW = 20
+	mgr.srcH = 10
+	mgr.Show(bad)
+	if mgr.bmp != nil || mgr.srcW != 0 || mgr.srcH != 0 {
+		t.Fatalf("spaceHookManager.Show did not clear stale bitmap: bmp=%v dims=%dx%d", mgr.bmp != nil, mgr.srcW, mgr.srcH)
+	}
+}

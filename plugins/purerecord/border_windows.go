@@ -11,7 +11,6 @@ import (
 	"golang.org/x/sys/windows"
 
 	"pureutils/pkg/purekit/core"
-	"pureutils/pkg/purekit/platform"
 )
 
 type borderState int
@@ -276,7 +275,6 @@ func (b *recordingBorder) runThread() {
 		)
 		if hwnd != 0 {
 			bSetLayeredWindowAttr.Call(hwnd, 0, 255, bLWAAlpha)
-			_ = platform.SetWindowExcludeFromCapture(platform.HWND(hwnd), true)
 			b.hwnds[i] = hwnd
 			borderMap.Store(hwnd, b)
 		}

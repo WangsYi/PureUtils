@@ -148,8 +148,14 @@ type Viewer struct {
 	toast     string
 	toastTill time.Time
 
-	openStartedAt  time.Time
-	pendingDirScan *pendingDirScan
+	openStartedAt    time.Time
+	pendingDirScan   *pendingDirScan
+	pendingShowSeq   int64
+	pendingShowTimer *time.Timer
+	revealCloaked    bool
+	revealPending    bool
+	revealGen        int64
+	revealTimer      *time.Timer
 
 	wheel      wheelHook
 	space      *spaceHookManager
@@ -187,12 +193,18 @@ func (v *Viewer) Open(path string) {
 	if v.space != nil {
 		v.space.Hide()
 	}
+	reusingHidden := !v.cb.Headless && v.win != nil && !v.win.IsDestroyed() && !v.winVisible
+	v.cancelPendingShow()
 	if strings.TrimSpace(path) != "" {
 		v.OpenPath(path)
 	} else if v.path == "" && v.currentImg == nil {
 		v.info = tr(v.prefs.Language, "open")
 	}
 	if !v.cb.Headless {
+		if reusingHidden && v.loading && v.bmp == nil {
+			v.schedulePendingShow(v.seq.Load(), 120*time.Millisecond)
+			return
+		}
 		v.ensureWindow()
 	}
 }
@@ -202,9 +214,14 @@ func (v *Viewer) OpenImage(title string, img image.Image) {
 	if v.closed.Load() || img == nil {
 		return
 	}
+	v.cancelPendingShow()
 	v.scanSeq.Add(1)
 	v.pendingDirScan = nil
 	v.stopAnimation()
+	if v.bmp != nil {
+		v.bmp.ReleasePixels()
+		v.bmp = nil
+	}
 	v.clearPreload()
 	v.items = nil
 	v.idx = 0
@@ -259,11 +276,110 @@ func (v *Viewer) IsOpen() bool {
 	return v.win != nil && v.winVisible
 }
 
+func (v *Viewer) cancelPendingShow() {
+	v.pendingShowSeq = 0
+	if v.pendingShowTimer != nil {
+		v.pendingShowTimer.Stop()
+		v.pendingShowTimer = nil
+	}
+}
+
+func (v *Viewer) schedulePendingShow(seq int64, delay time.Duration) {
+	v.cancelPendingShow()
+	v.pendingShowSeq = seq
+	v.pendingShowTimer = time.AfterFunc(delay, func() {
+		if v.closed.Load() || v.cb.Headless {
+			return
+		}
+		mygo.RunOnMain(func() {
+			if v.closed.Load() || v.pendingShowSeq != seq {
+				return
+			}
+			v.cancelPendingShow()
+			v.ensureWindow()
+		})
+	})
+}
+
+func (v *Viewer) cancelCloakedReveal() {
+	v.revealGen++
+	v.revealPending = false
+	wasCloaked := v.revealCloaked
+	v.revealCloaked = false
+	if v.revealTimer != nil {
+		v.revealTimer.Stop()
+		v.revealTimer = nil
+	}
+	if wasCloaked && !v.cb.Headless && v.win != nil && !v.win.IsDestroyed() {
+		setWindowCloak(v.win.NativeHandle(), false)
+	}
+}
+
+func (v *Viewer) beginCloakedReveal(hwnd uintptr) {
+	v.revealGen++
+	gen := v.revealGen
+	if v.revealTimer != nil {
+		v.revealTimer.Stop()
+		v.revealTimer = nil
+	}
+	if hwnd != 0 && setWindowCloak(hwnd, true) {
+		v.revealCloaked = true
+		v.revealPending = true
+		v.revealTimer = time.AfterFunc(250*time.Millisecond, func() {
+			if v.closed.Load() || v.cb.Headless {
+				return
+			}
+			mygo.RunOnMain(func() {
+				v.finishCloakedReveal(gen)
+			})
+		})
+		return
+	}
+	v.revealCloaked = false
+	v.revealPending = false
+}
+
+func (v *Viewer) finishCloakedReveal(gen int64) {
+	if gen != v.revealGen || !v.revealCloaked {
+		return
+	}
+	v.revealPending = false
+	v.revealCloaked = false
+	if v.revealTimer != nil {
+		v.revealTimer.Stop()
+		v.revealTimer = nil
+	}
+	if v.win != nil && !v.win.IsDestroyed() {
+		hwnd := v.win.NativeHandle()
+		flushWindowGDI()
+		setWindowCloak(hwnd, false)
+		if v.winVisible {
+			v.win.Focus()
+			focusViewerWindow(hwnd)
+		}
+	}
+}
+
+func (v *Viewer) clearStaleVisual() {
+	v.stopAnimation()
+	if v.bmp != nil {
+		v.bmp.ReleasePixels()
+		v.bmp = nil
+	}
+	v.currentImg = nil
+	v.baseImg = nil
+	v.srcW = 0
+	v.srcH = 0
+	v.previewW = 0
+	v.hasAlpha = false
+}
+
 func (v *Viewer) ensureWindow() {
 	if v.cb.Headless || v.closed.Load() {
 		return
 	}
 	if v.win != nil && !v.win.IsDestroyed() {
+		wasHidden := !v.winVisible
 		if v.path != "" {
 			v.win.SetTitle("PureImage — " + filepath.Base(v.path))
 		} else if v.displayName != "" {
@@ -272,6 +388,14 @@ func (v *Viewer) ensureWindow() {
 			v.win.SetTitle("PureImage")
 		}
 		v.winVisible = true
+		if wasHidden {
+			// Keep the previously rendered HWND pixels cloaked by DWM until the new frame presents.
+			v.beginCloakedReveal(v.win.NativeHandle())
+			v.win.Show()
+			v.showHUD()
+			v.win.Invalidate()
+			return
+		}
 		v.win.Show()
 		v.win.Focus()
 		focusViewerWindow(v.win.NativeHandle())
@@ -349,6 +473,7 @@ func (v *Viewer) ensureWindow() {
 
 func (v *Viewer) hideWindow() {
 	v.winVisible = false
+	v.cancelPendingShow()
 	v.scanSeq.Add(1)
 	v.seq.Add(1)
 	v.pendingDirScan = nil
@@ -359,9 +484,16 @@ func (v *Viewer) hideWindow() {
 	}
 	v.clearPreload()
 	v.releaseChecker()
-	v.bmp = nil
+	if v.bmp != nil {
+		v.bmp.ReleasePixels()
+		v.bmp = nil
+	}
 	v.currentImg = nil
 	v.baseImg = nil
+	v.srcW = 0
+	v.srcH = 0
+	v.previewW = 0
+	v.hasAlpha = false
 	v.path = ""
 	v.displayName = ""
 	v.items = nil
@@ -389,6 +521,7 @@ func (v *Viewer) hideWindow() {
 		}
 		v.win.Hide()
 	}
+	v.cancelCloakedReveal()
 	if v.cb.OnAllClosed != nil {
 		v.cb.OnAllClosed()
 	}
@@ -530,6 +663,8 @@ func (v *Viewer) Shutdown() {
 	}
 	v.shuttingDown.Store(true)
 	v.winVisible = false
+	v.cancelPendingShow()
+	v.cancelCloakedReveal()
 	v.scanSeq.Add(1)
 	v.wheel.Uninstall()
 	if v.space != nil {
@@ -656,6 +791,10 @@ func (v *Viewer) OpenPath(path string) {
 	}
 	scanID := v.scanSeq.Add(1)
 	v.pendingDirScan = nil
+	sameOpen := v.path != "" && strings.EqualFold(filepath.Clean(v.path), filepath.Clean(abs))
+	if !sameOpen {
+		v.clearStaleVisual()
+	}
 
 	// Fast non-blocking path for GUI file opens: avoid synchronous os.Stat, IsAPNGPath,
 	// and directory scans on the UI thread before decoding the clicked image.
@@ -917,17 +1056,30 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 	v.stopAnimation()
 	v.loading = false
 	if err != nil || bmp == nil {
-		v.bmp = nil
+		if v.bmp != nil {
+			v.bmp.ReleasePixels()
+			v.bmp = nil
+		}
 		v.currentImg = nil
 		v.info = tr(v.prefs.Language, "cannotDecode") + " " + filepath.Base(path)
 		if v.win != nil {
 			v.win.Invalidate()
 		}
 		v.openStartedAt = time.Time{}
+		if v.pendingShowSeq == seq {
+			v.cancelPendingShow()
+			if !v.cb.Headless {
+				v.ensureWindow()
+			}
+		}
 		v.startPendingDirScan()
 		return
 	}
+	oldBmp := v.bmp
 	v.bmp = bmp
+	if oldBmp != nil && oldBmp != bmp {
+		oldBmp.ReleasePixels()
+	}
 	v.currentImg = raw
 	v.srcW = sw
 	v.srcH = sh
@@ -947,6 +1099,12 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 		v.previewWin.Invalidate()
 	}
 	v.logOpenTiming(path, sw, sh, pw, ph)
+	if v.pendingShowSeq == seq {
+		v.cancelPendingShow()
+		if !v.cb.Headless {
+			v.ensureWindow()
+		}
+	}
 	if !v.cb.Headless {
 		v.startPendingDirScan()
 		v.preloadNext()
@@ -963,20 +1121,33 @@ func (v *Viewer) applyAnimation(path string, seq int64, frames []*ui.Bitmap, fir
 	v.stopAnimation()
 	v.loading = false
 	if err != nil || len(frames) == 0 {
-		v.bmp = nil
+		if v.bmp != nil {
+			v.bmp.ReleasePixels()
+			v.bmp = nil
+		}
 		v.currentImg = nil
 		v.info = tr(v.prefs.Language, "cannotDecode") + " " + filepath.Base(path)
 		if v.win != nil {
 			v.win.Invalidate()
 		}
 		v.openStartedAt = time.Time{}
+		if v.pendingShowSeq == seq {
+			v.cancelPendingShow()
+			if !v.cb.Headless {
+				v.ensureWindow()
+			}
+		}
 		v.startPendingDirScan()
 		return
 	}
+	oldBmp := v.bmp
 	v.animFrames = frames
 	v.animDelays = delays
 	v.animIdx = 0
 	v.bmp = frames[0]
+	if oldBmp != nil && oldBmp != frames[0] {
+		oldBmp.ReleasePixels()
+	}
 	v.currentImg = firstImg
 	v.srcW = sw
 	v.srcH = sh
@@ -1001,6 +1172,12 @@ func (v *Viewer) applyAnimation(path string, seq int64, frames []*ui.Bitmap, fir
 		v.previewWin.Invalidate()
 	}
 	v.logOpenTiming(path, sw, sh, pw, ph)
+	if v.pendingShowSeq == seq {
+		v.cancelPendingShow()
+		if !v.cb.Headless {
+			v.ensureWindow()
+		}
+	}
 	if !v.cb.Headless {
 		v.startPendingDirScan()
 	}
@@ -1596,6 +1773,19 @@ func (v *Viewer) View(c *ui.Context) {
 		v.drawSort(c)
 	}
 	v.drawToast(c)
+	if !v.cb.Headless && v.revealPending {
+		v.revealPending = false
+		gen := v.revealGen
+		// Dispatch off-thread so finishCloakedReveal runs strictly after WM_PAINT finishes presenting this frame.
+		go func() {
+			if v.closed.Load() {
+				return
+			}
+			mygo.RunOnMain(func() {
+				v.finishCloakedReveal(gen)
+			})
+		}()
+	}
 }
 
 func checkerBitmap(w, h int) *ui.Bitmap {
