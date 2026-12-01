@@ -39,11 +39,9 @@ func SetWindowExcludeFromCapture(h HWND, exclude bool) error {
 	return nil
 }
 
-// SendMouseWheelAt moves the cursor to physical desktop coordinates (physX, physY)
-// and sends a single vertical mouse wheel input event (negative delta scrolls down).
-func SendMouseWheelAt(physX, physY int, wheelDelta int32) error {
+// SendMouseWheel injects a vertical mouse wheel event at the current cursor position.
+func SendMouseWheel(wheelDelta int32) error {
 	_ = EnsurePerMonitorV2()
-	procSetCursorPos.Call(uintptr(int32(physX)), uintptr(int32(physY)))
 	in := MouseSendInput{
 		Type: INPUT_MOUSE,
 		Mi: MouseInput{
@@ -56,6 +54,14 @@ func SendMouseWheelAt(physX, physY int, wheelDelta int32) error {
 		return fmt.Errorf("SendInput mouse wheel: %w", err)
 	}
 	return nil
+}
+
+// SendMouseWheelAt moves the cursor to physical desktop coordinates (physX, physY)
+// and sends a single vertical mouse wheel input event (negative delta scrolls down).
+func SendMouseWheelAt(physX, physY int, wheelDelta int32) error {
+	_ = EnsurePerMonitorV2()
+	procSetCursorPos.Call(uintptr(int32(physX)), uintptr(int32(physY)))
+	return SendMouseWheel(wheelDelta)
 }
 
 // IsKeyDown reports whether the physical virtual key vk is currently pressed.

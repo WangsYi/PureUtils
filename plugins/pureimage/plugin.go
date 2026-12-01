@@ -175,6 +175,9 @@ func (p *Plugin) handleImagePreview(_ context.Context, raw any) (any, error) {
 	case "toggle_quick_preview":
 		p.ToggleQuickPreview()
 		return purekit.ImagePreviewResponse{}, nil
+	case "quick_preview_path":
+		p.QuickPreviewPath(req.Path)
+		return purekit.ImagePreviewResponse{}, nil
 	default:
 		return nil, fmt.Errorf("pureimage: unknown %s action %q", purekit.CapImagePreview, req.Action)
 	}
@@ -280,6 +283,16 @@ func (p *Plugin) ToggleQuickPreview() {
 	p.mu.RUnlock()
 	if v != nil {
 		v.ToggleQuickPreview()
+	}
+}
+
+// QuickPreviewPath toggles or shows the floating space-style preview for path.
+func (p *Plugin) QuickPreviewPath(path string) {
+	p.mu.RLock()
+	v := p.viewer
+	p.mu.RUnlock()
+	if v != nil {
+		v.QuickPreviewPath(path)
 	}
 }
 

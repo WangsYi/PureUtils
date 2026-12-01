@@ -41,6 +41,9 @@ type Plugin struct {
 	changeMu   sync.Mutex
 	changeNext atomic.Int64
 	changeSubs []changeSubscriber
+
+	idleMu    sync.Mutex
+	idleTimer *time.Timer
 }
 
 type changeSubscriber struct {
@@ -128,6 +131,7 @@ func (p *Plugin) Start() error {
 }
 
 func (p *Plugin) Stop() error {
+	p.cancelIdleRelease()
 	if p.unsubClip != nil {
 		p.unsubClip()
 		p.unsubClip = nil
@@ -295,6 +299,44 @@ func (p *Plugin) notifyWindowHidden() {
 	if h != nil {
 		h.NotifyWindowClosed()
 	}
+}
+
+func (p *Plugin) cancelIdleRelease() {
+	p.idleMu.Lock()
+	if p.idleTimer != nil {
+		p.idleTimer.Stop()
+		p.idleTimer = nil
+	}
+	p.idleMu.Unlock()
+}
+
+func (p *Plugin) scheduleIdleRelease() {
+	if p.headless() {
+		return
+	}
+	p.idleMu.Lock()
+	if p.idleTimer != nil {
+		p.idleTimer.Stop()
+	}
+	p.idleTimer = time.AfterFunc(90*time.Second, func() {
+		if p.headless() {
+			return
+		}
+		mygo.RunOnMain(func() {
+			p.closeHistoryPreview()
+			if p.win != nil && !p.win.IsDestroyed() && !p.win.IsVisible() {
+				w := p.win
+				v := p.view
+				p.win = nil
+				p.view = nil
+				if v != nil {
+					v.clearImageCaches()
+				}
+				w.Close()
+			}
+		})
+	})
+	p.idleMu.Unlock()
 }
 
 func (p *Plugin) subscribeChanged(fn func()) func() {

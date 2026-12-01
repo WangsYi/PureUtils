@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -75,14 +76,16 @@ func (NativeBackend) SupportsPause() bool { return true }
 func (NativeBackend) SupportsAudio() bool { return true }
 
 func (NativeBackend) Start(req CaptureRequest) (LiveSession, error) {
-	if err := LoadEngine(); err != nil {
-		return nil, err
-	}
 	if req.OutputPath == "" {
 		return nil, errors.New("empty recording output path")
 	}
+	procs, err := acquireEngine()
+	if err != nil {
+		return nil, err
+	}
 	outBytes, err := windows.BytePtrFromString(req.OutputPath)
 	if err != nil {
+		releaseEngine()
 		return nil, err
 	}
 	fps := req.FPS
@@ -118,15 +121,18 @@ func (NativeBackend) Start(req CaptureRequest) (LiveSession, error) {
 		cfg.Height = 0
 	}
 	var handle uintptr
-	rc, _, _ := preSessionCreate.Call(
+	rc, _, _ := syscall.SyscallN(
+		procs.sessionCreate,
 		uintptr(unsafe.Pointer(&cfg)),
 		uintptr(unsafe.Pointer(&handle)),
 	)
 	runtime.KeepAlive(outBytes)
 	if int32(rc) != 0 || handle == 0 {
-		return nil, engineError(int32(rc))
+		err := engineError(procs, int32(rc))
+		releaseEngine()
+		return nil, err
 	}
-	return &nativeSession{handle: handle}, nil
+	return &nativeSession{handle: handle, procs: procs}, nil
 }
 
 func (NativeBackend) ProbeMedia(path string) (MediaInfo, error) {
@@ -144,6 +150,7 @@ func (NativeBackend) TranscodeGIF(_ context.Context, inPath, outPath string, pla
 type nativeSession struct {
 	mu     sync.Mutex
 	handle uintptr
+	procs  engineProcs
 	closed bool
 }
 
@@ -153,9 +160,9 @@ func (s *nativeSession) Start() error {
 	if s.closed || s.handle == 0 {
 		return errors.New("session closed")
 	}
-	rc, _, _ := preSessionStart.Call(s.handle)
+	rc, _, _ := syscall.SyscallN(s.procs.sessionStart, s.handle)
 	if int32(rc) != 0 {
-		return engineError(int32(rc))
+		return engineError(s.procs, int32(rc))
 	}
 	return nil
 }
@@ -166,9 +173,9 @@ func (s *nativeSession) SetPaused(paused bool) error {
 	if s.closed || s.handle == 0 {
 		return errors.New("session closed")
 	}
-	rc, _, _ := preSessionPause.Call(s.handle, uintptr(boolToInt32(paused)))
+	rc, _, _ := syscall.SyscallN(s.procs.sessionPause, s.handle, uintptr(boolToInt32(paused)))
 	if int32(rc) != 0 {
-		return engineError(int32(rc))
+		return engineError(s.procs, int32(rc))
 	}
 	return nil
 }
@@ -179,9 +186,9 @@ func (s *nativeSession) Stop() error {
 	if s.closed || s.handle == 0 {
 		return nil
 	}
-	rc, _, _ := preSessionStop.Call(s.handle)
+	rc, _, _ := syscall.SyscallN(s.procs.sessionStop, s.handle)
 	if int32(rc) != 0 {
-		return engineError(int32(rc))
+		return engineError(s.procs, int32(rc))
 	}
 	return nil
 }
@@ -194,9 +201,9 @@ func (s *nativeSession) Stats() (LiveStats, error) {
 	}
 	var st preStats
 	st.Size = uint32(unsafe.Sizeof(st))
-	rc, _, _ := preSessionStats.Call(s.handle, uintptr(unsafe.Pointer(&st)))
+	rc, _, _ := syscall.SyscallN(s.procs.sessionStats, s.handle, uintptr(unsafe.Pointer(&st)))
 	if int32(rc) != 0 {
-		return LiveStats{}, engineError(int32(rc))
+		return LiveStats{}, engineError(s.procs, int32(rc))
 	}
 	method := "GDI"
 	switch st.CaptureMethod {
@@ -226,10 +233,13 @@ func (s *nativeSession) Close() {
 		return
 	}
 	h := s.handle
+	procs := s.procs
 	s.handle = 0
+	s.procs = engineProcs{}
 	s.closed = true
 	s.mu.Unlock()
-	_, _, _ = preSessionDestroy.Call(h)
+	_, _, _ = syscall.SyscallN(procs.sessionDestroy, h)
+	releaseEngine()
 }
 
 func boolToInt32(v bool) int32 {
@@ -338,6 +348,11 @@ func WarmupBackendAsync(externalFFmpeg string, onDone func(Backend)) {
 			}
 		}
 	}()
+}
+
+// FormatNativeEngineName formats a display label for the loaded native engine capabilities.
+func FormatNativeEngineName(caps uint32) string {
+	return formatNativeEngineName(caps)
 }
 
 func formatNativeEngineName(caps uint32) string {

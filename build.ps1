@@ -1,4 +1,4 @@
-﻿# PureUtils（PureShot + PureRecord + PureClip + PureImage + PureVideo + PureZip + PureMonitor）Go/MyGo 开发与打包脚本：build / test / run / publish / pack / clean
+﻿# PureUtils（PureShot + PureRecord + PureClip + PureImage + PureVideo + PureZip + PureMonitor + PureFind）Go/MyGo 开发与打包脚本：build / test / run / publish / pack / clean
 param(
     [ValidateSet('build', 'test', 'ui', 'e2e', 'coverage', 'ci', 'run', 'publish', 'pack', 'clean', 'help')]
     [string]$Command = 'build',
@@ -6,7 +6,7 @@ param(
     [string]$Configuration = 'Release',
     [string]$Version = '1.8.2',
     [switch]$CoreOnly,
-    [ValidateSet('pureshot', 'purerecord', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor')]
+    [ValidateSet('pureshot', 'purerecord', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor', 'purefind')]
     [string[]]$Exclude = @(),
     [string]$ShotDir = '',
     [string]$CovDir = '',
@@ -69,6 +69,16 @@ try {
             $args += @('-tags', ($tags -join ' '))
         }
         $args += @('-o', $OutPath, '.')
+        Invoke-Go $args
+    }
+
+    function Build-USNService([string]$OutPath) {
+        $args = @('build', '-trimpath', '-buildvcs=false')
+        $ldflags = @("-X=pureutils/pkg/purekit/core.AppVersion=$Version")
+        if ($Configuration -eq 'Release') {
+            $ldflags += @('-s', '-w', '-H=windowsgui')
+        }
+        $args += @('-ldflags', ($ldflags -join ' '), '-o', $OutPath, './cmd/pureutils-usn')
         Invoke-Go $args
     }
 
@@ -186,6 +196,7 @@ try {
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/purevideo', '-run', '^(TestEnglishPureVideoLayout|TestChinesePureVideoLayout|TestPlayer|TestPureVideoPluginContractAndSettingsUI)')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/purezip', '-run', '^(TestEnglishPureZipLayout|TestChinesePureZipLayout|TestZipView|TestCompressAndExtractDialogsHeadless|TestZipJobViewsAndSettingsTabPersistence)')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/puremonitor', '-run', '^(TestEnglishPureMonitorLayout|TestChinesePureMonitorLayout|TestPureMonitorPluginContractAndSettingsUI)')
+            Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/purefind', '-run', '^(TestEnglishPureFindLayout|TestChinesePureFindLayout|TestPureFindWindowAndSettingsUI)$')
 
             $enPngs = @(Get-ChildItem -LiteralPath $enDir -Filter '*.png' -File)
             $zhPngs = @(Get-ChildItem -LiteralPath $zhDir -Filter '*.png' -File)
@@ -355,6 +366,9 @@ try {
         'build' {
             Build-Binary (Join-Path $root 'PureUtils.exe') ([bool]$CoreOnly) $Exclude
             $tags = Get-BuildTags ([bool]$CoreOnly) $Exclude
+            if (-not ($Exclude -contains 'purefind')) {
+                Build-USNService (Join-Path $root 'PureUtilsUSN.exe')
+            }
             if ($tags.Count -gt 0) {
                 Write-Host ("已生成裁剪版 PureUtils.exe（tags: {0}）" -f ($tags -join ',')) -ForegroundColor Green
             } else {
@@ -397,6 +411,7 @@ try {
             New-Item -ItemType Directory -Force -Path (Join-Path $outCore 'resources') | Out-Null
 
             Build-Binary (Join-Path $out 'PureUtils.exe') $false
+            Build-USNService (Join-Path $out 'PureUtilsUSN.exe')
             Copy-Item -Force (Join-Path $root 'resources\icon.png') (Join-Path $out 'resources\icon.png')
             Copy-Item -Force (Join-Path $root 'resources\icon.ico') (Join-Path $out 'resources\icon.ico')
             Copy-Item -Force (Join-Path $root 'resources\image.ico') (Join-Path $out 'resources\image.ico')
@@ -407,6 +422,8 @@ try {
             Copy-Item -Force (Join-Path $root 'resources\zip.png') (Join-Path $out 'resources\zip.png')
             Copy-Item -Force (Join-Path $root 'resources\monitor.ico') (Join-Path $out 'resources\monitor.ico')
             Copy-Item -Force (Join-Path $root 'resources\monitor.png') (Join-Path $out 'resources\monitor.png')
+            Copy-Item -Force (Join-Path $root 'resources\find.ico') (Join-Path $out 'resources\find.ico')
+            Copy-Item -Force (Join-Path $root 'resources\find.png') (Join-Path $out 'resources\find.png')
             $codecsDll = Ensure-PureImageCodecs
             Copy-Item -Force $codecsDll (Join-Path $out 'pureimage_codecs.dll')
             $mpvDll = Ensure-LibMPV
@@ -417,6 +434,7 @@ try {
             }
 
             Build-Binary (Join-Path $outCore 'PureUtils.exe') $true
+            Build-USNService (Join-Path $outCore 'PureUtilsUSN.exe')
             Copy-Item -Force (Join-Path $root 'resources\icon.png') (Join-Path $outCore 'resources\icon.png')
             Copy-Item -Force (Join-Path $root 'resources\icon.ico') (Join-Path $outCore 'resources\icon.ico')
             Copy-Item -Force (Join-Path $root 'resources\video.ico') (Join-Path $outCore 'resources\video.ico')
@@ -425,11 +443,13 @@ try {
             Copy-Item -Force (Join-Path $root 'resources\zip.png') (Join-Path $outCore 'resources\zip.png')
             Copy-Item -Force (Join-Path $root 'resources\monitor.ico') (Join-Path $outCore 'resources\monitor.ico')
             Copy-Item -Force (Join-Path $root 'resources\monitor.png') (Join-Path $outCore 'resources\monitor.png')
+            Copy-Item -Force (Join-Path $root 'resources\find.ico') (Join-Path $outCore 'resources\find.ico')
+            Copy-Item -Force (Join-Path $root 'resources\find.png') (Join-Path $outCore 'resources\find.png')
             Copy-Item -Force $mpvDll (Join-Path $outCore 'libmpv-2.dll')
             if ($recDll) {
                 Copy-Item -Force $recDll (Join-Path $outCore 'purerecord_engine.dll')
             }
-            Set-Content -Encoding UTF8 (Join-Path $outCore 'modules.json') "{`n  `"capture`": true,`n  `"record`": true,`n  `"history`": true,`n  `"viewer`": false,`n  `"video`": true,`n  `"zip`": true,`n  `"monitor`": true`n}"
+            Set-Content -Encoding UTF8 (Join-Path $outCore 'modules.json') "{`n  `"capture`": true,`n  `"record`": true,`n  `"history`": true,`n  `"viewer`": false,`n  `"video`": true,`n  `"zip`": true,`n  `"monitor`": true,`n  `"find`": true`n}"
 
             Write-Host "已发布完整版到 $out，精简版到 $outCore" -ForegroundColor Green
         }
@@ -441,6 +461,7 @@ try {
             New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
             Build-Binary (Join-Path $stage 'PureUtils.exe') $false
+            Build-USNService (Join-Path $stage 'PureUtilsUSN.exe')
 
             Copy-Item -Force (Join-Path $root 'resources\icon.png') (Join-Path $resStage 'icon.png')
             Copy-Item -Force (Join-Path $root 'resources\icon.ico') (Join-Path $resStage 'icon.ico')
@@ -454,6 +475,8 @@ try {
             Copy-Item -Force (Join-Path $root 'resources\zip.png') (Join-Path $resStage 'zip.png')
             Copy-Item -Force (Join-Path $root 'resources\monitor.ico') (Join-Path $resStage 'monitor.ico')
             Copy-Item -Force (Join-Path $root 'resources\monitor.png') (Join-Path $resStage 'monitor.png')
+            Copy-Item -Force (Join-Path $root 'resources\find.ico') (Join-Path $resStage 'find.ico')
+            Copy-Item -Force (Join-Path $root 'resources\find.png') (Join-Path $resStage 'find.png')
             $codecsDll = Ensure-PureImageCodecs
             Copy-FileIfChanged $codecsDll (Join-Path $stage 'pureimage_codecs.dll')
             $mpvDll = Ensure-LibMPV
@@ -476,6 +499,7 @@ try {
         }
         'clean' {
             Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $root 'PureUtils.exe')
+            Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $root 'PureUtilsUSN.exe')
             Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $root 'ynm3000.exe')
             Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $root 'ShotClip.exe')
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\publish')
@@ -489,14 +513,14 @@ try {
             Write-Host '已清理构建产物' -ForegroundColor Green
         }
         'help' {
-            Write-Host '用法: .\build.ps1 [-Command build|test|ui|e2e|coverage|ci|run|publish|pack|clean] [-Version 1.8.2] [-CoreOnly] [-Exclude pureshot,purerecord,pureclip,pureimage,purevideo,purezip,puremonitor] [-ShotDir ...] [-CovDir ...] [-MinCoverage 50] [-AppArgs ...]'
+            Write-Host '用法: .\build.ps1 [-Command build|test|ui|e2e|coverage|ci|run|publish|pack|clean] [-Version 1.8.2] [-CoreOnly] [-Exclude pureshot,purerecord,pureclip,pureimage,purevideo,purezip,puremonitor,purefind] [-ShotDir ...] [-CovDir ...] [-MinCoverage 50] [-AppArgs ...]'
             Write-Host '  build     编译 PureUtils.exe（加 -CoreOnly 不含 PureImage 看图，或用 -Exclude 裁剪指定插件）'
             Write-Host '  test      运行 go test -count=1 ./...（支持 -CoreOnly 与 -Exclude）'
             Write-Host '  ui        运行中英文/深浅色 UI 布局、交互与 i18n 审计测试并导出截图'
             Write-Host '  e2e       运行无头跨插件 E2E 与真实编译二进制 IPC/打包解压 E2E 测试'
             Write-Host '  coverage  采集单测 + UI + 无头 E2E + 实机二进制 GOCOVERDIR 合并覆盖率并生成报告'
             Write-Host '  ci        按顺序执行全套 CI 检查（vet / 双版本 test / ui / e2e）'
-            Write-Host '  run       直接运行（可传 AppArgs，例如 --launcher、--history、--view、--video 或 --zip）'
+            Write-Host '  run       直接运行（可传 AppArgs，例如 --launcher、--history、--find、--view、--video 或 --zip）'
             Write-Host '  publish   输出完整版到 artifacts\publish 与精简版到 artifacts\publish-core'
             Write-Host '  pack      构建双版本并用 Inno Setup 打包模块化安装程序'
             Write-Host '  clean     删除构建与打包产物'

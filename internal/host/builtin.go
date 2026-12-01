@@ -24,6 +24,7 @@ func CompiledModules() core.ModuleConfig {
 		Zip:     purezipCompiled,
 		Video:   purevideoCompiled,
 		Monitor: puremonitorCompiled,
+		Find:    purefindCompiled,
 	}
 }
 
@@ -55,6 +56,9 @@ func BuiltinPlugins() []PluginFactory {
 		out = append(out, f)
 	}
 	if f, ok := builtinPureMonitor(); ok {
+		out = append(out, f)
+	}
+	if f, ok := builtinPureFind(); ok {
 		out = append(out, f)
 	}
 	return out

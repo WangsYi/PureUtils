@@ -93,6 +93,7 @@ type MatchResult struct {
 	Title     string
 	Subtitle  string
 	Score     int
+	PreScored bool
 	Badge     string
 	Shortcut  string
 	Icon      *mygoui.SVG
@@ -106,6 +107,13 @@ type Matcher interface {
 	ID() string
 	Title() string
 	Match(ctx MatchContext) []MatchResult
+}
+
+// AsyncMatcher is an optional extension of Matcher executed off the UI thread
+// with cancellation support when querying heavy indices (e.g. PureFind).
+type AsyncMatcher interface {
+	Matcher
+	MatchAsync(ctx context.Context, mc MatchContext) []MatchResult
 }
 
 // SettingsTab defines a plugin-provided page mounted in the unified Settings window.

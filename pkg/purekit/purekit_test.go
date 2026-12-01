@@ -26,6 +26,7 @@ func TestBusRegisterCallAndTypedContracts(t *testing.T) {
 
 	var openedPath string
 	var openedImg image.Image
+	var quickPreviewPath string
 	if err := bus.Register(CapImagePreview, func(_ context.Context, raw any) (any, error) {
 		req := raw.(ImagePreviewRequest)
 		switch req.Action {
@@ -38,6 +39,9 @@ func TestBusRegisterCallAndTypedContracts(t *testing.T) {
 		case "supported_exts":
 			return ImagePreviewResponse{Extensions: []string{".png", ".jpg"}}, nil
 		case "toggle_quick_preview":
+			return ImagePreviewResponse{}, nil
+		case "quick_preview_path":
+			quickPreviewPath = req.Path
 			return ImagePreviewResponse{}, nil
 		default:
 			return nil, errors.New("unknown action")
@@ -102,6 +106,31 @@ func TestBusRegisterCallAndTypedContracts(t *testing.T) {
 	}
 	if err := CallClipboardHistoryFlush(ctx, bus); err != nil {
 		t.Fatalf("CallClipboardHistoryFlush: %v", err)
+	}
+	if err := CallImageQuickPreviewPath(ctx, bus, `D:\preview.png`); err != nil || quickPreviewPath != `D:\preview.png` {
+		t.Fatalf("CallImageQuickPreviewPath failed: %q err=%v", quickPreviewPath, err)
+	}
+
+	var openedArc string
+	if err := bus.Register(CapArchiveOpen, func(_ context.Context, raw any) (any, error) {
+		req := raw.(ArchiveOpenRequest)
+		switch req.Action {
+		case "open_path":
+			openedArc = req.Path
+			return ArchiveOpenResponse{}, nil
+		case "supported_exts":
+			return ArchiveOpenResponse{Extensions: []string{".zip", ".7z"}}, nil
+		default:
+			return nil, errors.New("unknown action")
+		}
+	}); err != nil {
+		t.Fatalf("Register archive.open: %v", err)
+	}
+	if err := CallArchiveOpenPath(ctx, bus, `D:\demo.zip`); err != nil || openedArc != `D:\demo.zip` {
+		t.Fatalf("CallArchiveOpenPath = %q err=%v", openedArc, err)
+	}
+	if aExts, err := CallArchiveSupportedExts(ctx, bus); err != nil || len(aExts) != 2 {
+		t.Fatalf("CallArchiveSupportedExts = %v err=%v", aExts, err)
 	}
 	listRes, err := CallClipboardHistoryListRecent(ctx, bus, 10)
 	if err != nil || len(listRes.Entries) != 1 || listRes.Entries[0].ID != 42 {

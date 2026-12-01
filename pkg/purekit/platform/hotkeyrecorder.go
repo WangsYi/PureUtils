@@ -79,7 +79,7 @@ func StartHotkeyRecorder() (*HotkeyRecorder, error) {
 }
 
 func (r *HotkeyRecorder) Results() <-chan HotkeyResult { return r.results }
-func (r *HotkeyRecorder) Done() <-chan struct{}       { return r.done }
+func (r *HotkeyRecorder) Done() <-chan struct{}        { return r.done }
 
 func (r *HotkeyRecorder) run() {
 	runtime.LockOSThread()

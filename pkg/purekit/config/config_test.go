@@ -383,3 +383,48 @@ func TestPureRecordConfigDefaultsAndNormalize(t *testing.T) {
 		t.Fatalf("ExternalFFmpegPath = %q", rec.ExternalFFmpegPath)
 	}
 }
+
+func TestPureFindConfigAndOpenFindHotkeyRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	mgr := Load(path)
+
+	host := mgr.Host()
+	if host.Hotkeys.OpenFind != "Alt+F" {
+		t.Fatalf("default OpenFind = %q, want Alt+F", host.Hotkeys.OpenFind)
+	}
+	host.Hotkeys.OpenFind = ""
+	if err := mgr.SaveHost(host); err != nil {
+		t.Fatalf("SaveHost empty OpenFind: %v", err)
+	}
+	reloadedHost, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open reload: %v", err)
+	}
+	if reloadedHost.Host().Hotkeys.OpenFind != "" {
+		t.Fatalf("expected cleared OpenFind '' preserved, got %q", reloadedHost.Host().Hotkeys.OpenFind)
+	}
+
+	fc := LoadPureFind(mgr.Section(PluginPureFind))
+	if !fc.EnableNTFS || !fc.ShowInLauncher || fc.LauncherMaxResults != 6 || !fc.EnablePinyin {
+		t.Fatalf("default PureFindConfig unexpected: %+v", fc)
+	}
+	fc.IncludeVolumes = []string{"c:", `D:\`, "c"}
+	fc.ExcludePatterns = []string{"node_modules", ".GIT", "node_modules"}
+	fc.LauncherMaxResults = 99
+	fc.SortBy = "SIZE"
+	fc.WindowWidth = 400
+	fc.WindowHeight = 2000
+	if err := SavePureFind(mgr.Section(PluginPureFind), fc); err != nil {
+		t.Fatalf("SavePureFind: %v", err)
+	}
+	reloadedFind, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open reload find: %v", err)
+	}
+	got := LoadPureFind(reloadedFind.Section(PluginPureFind))
+	if len(got.IncludeVolumes) != 2 || got.IncludeVolumes[0] != "C" || got.IncludeVolumes[1] != "D" ||
+		got.LauncherMaxResults != 15 || got.SortBy != "size" ||
+		got.WindowWidth != 640 || got.WindowHeight != 1200 {
+		t.Fatalf("normalized PureFindConfig = %+v", got)
+	}
+}

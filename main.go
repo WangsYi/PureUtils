@@ -24,8 +24,8 @@ func main() {
 	if core.HasHelp(args) {
 		i18n.SetPreference(i18n.PrefAuto)
 		fmt.Println(i18n.S(
-			"PureUtils — PureShot 截图贴图 / PureRecord 录屏转码 / PureClip 剪贴板历史 / PureImage 看图 / PureVideo 视频 / PureZip 压缩管理 / PureMonitor 系统监控",
-			"PureUtils — PureShot Capture / PureRecord Recorder / PureClip Clipboard / PureImage Viewer / PureVideo Player / PureZip Archive / PureMonitor Monitor",
+			"PureUtils — PureShot 截图贴图 / PureRecord 录屏转码 / PureClip 剪贴板历史 / PureImage 看图 / PureVideo 视频 / PureZip 压缩管理 / PureMonitor 系统监控 / PureFind 极速搜索",
+			"PureUtils — PureShot Capture / PureRecord Recorder / PureClip Clipboard / PureImage Viewer / PureVideo Player / PureZip Archive / PureMonitor Monitor / PureFind Search",
 		))
 		fmt.Println(i18n.S(
 			"用法: PureUtils [命令 | 图片或视频路径 | 压缩文件路径 | 目录路径]",
@@ -39,6 +39,9 @@ func main() {
 		return
 	}
 	if handled, code := host.RunMonitorHelper(args); handled {
+		os.Exit(code)
+	}
+	if handled, code := host.RunFindHelper(args); handled {
 		os.Exit(code)
 	}
 	var waitPID uint32

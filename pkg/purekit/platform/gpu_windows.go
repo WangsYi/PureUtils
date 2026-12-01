@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -64,8 +65,16 @@ func ProbePrimaryGPU() GPUAdapterInfo {
 }
 
 func probePrimaryGPUUncached() GPUAdapterInfo {
+	if res := probePrimaryGPUOnceAttempt(); res.ProbeOK {
+		return res
+	}
+	time.Sleep(25 * time.Millisecond)
+	return probePrimaryGPUOnceAttempt()
+}
+
+func probePrimaryGPUOnceAttempt() GPUAdapterInfo {
 	if err := procCreateDXGIFactory1.Find(); err != nil {
-		return GPUAdapterInfo{SoftwareOrVirtual: true}
+		return GPUAdapterInfo{}
 	}
 	var factory uintptr
 	hr, _, _ := procCreateDXGIFactory1.Call(
@@ -73,21 +82,21 @@ func probePrimaryGPUUncached() GPUAdapterInfo {
 		uintptr(unsafe.Pointer(&factory)),
 	)
 	if !hresultOK(hr) || factory == 0 {
-		return GPUAdapterInfo{SoftwareOrVirtual: true}
+		return GPUAdapterInfo{}
 	}
 	defer comVtblCall(factory, dxgiRelease)
 
 	var adapter uintptr
 	hr = comVtblCall(factory, dxgiEnumAdapters1, 0, uintptr(unsafe.Pointer(&adapter)))
 	if !hresultOK(hr) || adapter == 0 {
-		return GPUAdapterInfo{SoftwareOrVirtual: true}
+		return GPUAdapterInfo{}
 	}
 	defer comVtblCall(adapter, dxgiRelease)
 
 	var desc dxgiAdapterDesc1
 	hr = comVtblCall(adapter, dxgiGetDesc1, uintptr(unsafe.Pointer(&desc)))
 	if !hresultOK(hr) {
-		return GPUAdapterInfo{SoftwareOrVirtual: true}
+		return GPUAdapterInfo{}
 	}
 
 	name := strings.TrimSpace(UTF16ToString(desc.Description[:]))
@@ -142,16 +151,21 @@ func isSoftwareOrVirtualAdapter(desc string, vendorID, flags uint32) bool {
 	return false
 }
 
+func shouldForceSoftwareRenderer(info GPUAdapterInfo, pureEnv, mygoEnv string) bool {
+	if pureEnv == "1" || mygoEnv == "1" {
+		return false
+	}
+	if pureEnv == "0" || mygoEnv == "0" {
+		return true
+	}
+	// Never force software rendering when the startup DXGI probe itself failed transiently.
+	return info.ProbeOK && info.SoftwareOrVirtual
+}
+
 // IsSoftwareOrVirtualGPU reports whether the current environment should avoid
 // heavy GPU shaders/shadows and use lightweight CPU/software rendering paths.
 func IsSoftwareOrVirtualGPU() bool {
-	if os.Getenv("PUREUTILS_GPU") == "1" || os.Getenv("MYGO_GPU") == "1" {
-		return false
-	}
-	if os.Getenv("PUREUTILS_GPU") == "0" || os.Getenv("MYGO_GPU") == "0" {
-		return true
-	}
-	return ProbePrimaryGPU().SoftwareOrVirtual
+	return shouldForceSoftwareRenderer(ProbePrimaryGPU(), os.Getenv("PUREUTILS_GPU"), os.Getenv("MYGO_GPU"))
 }
 
 // ConfigureSoftwareRendererIfNeeded probes the primary DXGI adapter at process
@@ -159,10 +173,12 @@ func IsSoftwareOrVirtualGPU() bool {
 // its fast damage-tracked CPU/GDI rasterizer instead of D3D11 WARP or virtual GPUs.
 func ConfigureSoftwareRendererIfNeeded() (info GPUAdapterInfo, forcedSoftware bool) {
 	info = ProbePrimaryGPU()
-	if os.Getenv("PUREUTILS_GPU") == "1" || os.Getenv("MYGO_GPU") == "1" {
+	pureEnv := os.Getenv("PUREUTILS_GPU")
+	mygoEnv := os.Getenv("MYGO_GPU")
+	if pureEnv == "1" || mygoEnv == "1" {
 		return info, false
 	}
-	if os.Getenv("MYGO_GPU") == "" && (os.Getenv("PUREUTILS_GPU") == "0" || info.SoftwareOrVirtual) {
+	if mygoEnv == "" && shouldForceSoftwareRenderer(info, pureEnv, mygoEnv) {
 		_ = os.Setenv("MYGO_GPU", "0")
 		return info, true
 	}

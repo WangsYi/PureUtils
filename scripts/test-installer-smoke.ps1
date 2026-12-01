@@ -77,6 +77,7 @@ Invoke-WithLogTimeout -FilePath $resolvedInstaller -ArgumentList @(
 
 foreach ($rel in @(
     'PureUtils.exe',
+    'PureUtilsUSN.exe',
     'modules.json',
     'libmpv-2.dll',
     'pureimage_codecs.dll',
@@ -91,7 +92,7 @@ foreach ($rel in @(
 
 $manifestRaw = Get-Content -LiteralPath (Join-Path $targetDir 'modules.json') -Raw -Encoding UTF8
 $manifest = $manifestRaw | ConvertFrom-Json
-foreach ($mod in @('capture', 'record', 'history', 'viewer', 'video', 'zip', 'monitor')) {
+foreach ($mod in @('capture', 'record', 'history', 'viewer', 'video', 'zip', 'monitor', 'find')) {
     if ($manifest.$mod -ne $true) {
         throw "Expected modules.json.$mod = true, got $($manifest.$mod)"
     }

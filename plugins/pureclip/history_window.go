@@ -525,9 +525,7 @@ func (h *historyView) stopTimers() {
 	}
 }
 
-func (h *historyView) clearImageCaches() {
-	h.thumbCache = map[int64]*ui.Bitmap{}
-	h.thumbLoading = map[int64]bool{}
+func (h *historyView) clearPreviewCaches() {
 	h.previewCache = map[int64]cachedPreview{}
 	h.previewLoading = map[int64]bool{}
 	h.previewID = 0
@@ -540,6 +538,12 @@ func (h *historyView) clearImageCaches() {
 		h.checkerBmp = nil
 		h.checkerW, h.checkerH = 0, 0
 	}
+}
+
+func (h *historyView) clearImageCaches() {
+	h.thumbCache = map[int64]*ui.Bitmap{}
+	h.thumbLoading = map[int64]bool{}
+	h.clearPreviewCaches()
 }
 
 func (h *historyView) putThumbCache(id int64, bmp *ui.Bitmap) {
@@ -2021,6 +2025,7 @@ func (h *historyView) closeWindow() {
 	h.stopTimers()
 	h.confirmClear = false
 	h.suppressBlur = false
+	h.clearPreviewCaches()
 	if h.plugin == nil || h.plugin.headless() {
 		if h.plugin != nil {
 			h.plugin.closeHistoryPreview()
@@ -2035,6 +2040,7 @@ func (h *historyView) closeWindow() {
 		h.win.Hide()
 	}
 	h.plugin.notifyWindowHidden()
+	h.plugin.scheduleIdleRelease()
 }
 
 func timeAgo(unix int64) string {
@@ -2119,6 +2125,7 @@ type historyPreviewState struct {
 // ShowHistory opens or reopens the compact Ditto-style clipboard popup near
 // the cursor. Users can expand it in place to the full two-column inspector.
 func (a *Plugin) ShowHistory() {
+	a.cancelIdleRelease()
 	if a.headless() {
 		return
 	}

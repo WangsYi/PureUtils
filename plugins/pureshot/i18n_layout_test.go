@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
@@ -209,12 +210,18 @@ func TestEnglishPureShotLayout(t *testing.T) {
 
 	scSess := newLayoutScrollSession(p)
 	st := ui.NewTester(scSess.view, scrollHUDWidthDIP, scrollHUDHeightDIP)
-	st.SetDark(true)
-	st.Frame()
-	checkEnglishShotView(t, st, scrollHUDWidthDIP, "pureshot_scroll_hud")
-	st.SetDark(false)
-	st.Frame()
-	checkEnglishShotView(t, st, scrollHUDWidthDIP, "")
+	for _, vibrant := range []bool{true, false} {
+		st.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			st.SetDark(dark)
+			st.Advance(500 * time.Millisecond)
+			shot := ""
+			if !vibrant && dark {
+				shot = "pureshot_scroll_hud"
+			}
+			checkEnglishShotView(t, st, scrollHUDWidthDIP, shot)
+		}
+	}
 }
 
 func newLayoutScrollSession(p *Plugin) *scrollSession {
@@ -286,10 +293,16 @@ func TestChinesePureShotLayout(t *testing.T) {
 
 	scSess := newLayoutScrollSession(p)
 	st := ui.NewTester(scSess.view, scrollHUDWidthDIP, scrollHUDHeightDIP)
-	st.SetDark(true)
-	st.Frame()
-	checkLayoutBounds(t, st, scrollHUDWidthDIP, "pureshot_scroll_hud_zh", false)
-	st.SetDark(false)
-	st.Frame()
-	checkLayoutBounds(t, st, scrollHUDWidthDIP, "", false)
+	for _, vibrant := range []bool{true, false} {
+		st.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			st.SetDark(dark)
+			st.Advance(500 * time.Millisecond)
+			shot := ""
+			if !vibrant && dark {
+				shot = "pureshot_scroll_hud_zh"
+			}
+			checkLayoutBounds(t, st, scrollHUDWidthDIP, shot, false)
+		}
+	}
 }

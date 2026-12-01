@@ -23,6 +23,9 @@ const (
 	// CapScreenRecord is registered by PureRecord to start region, window,
 	// full-screen, or game recording.
 	CapScreenRecord = "screen.record"
+	// CapArchiveOpen is registered by PureZip to open archives and advertise
+	// supported archive extensions.
+	CapArchiveOpen = "archive.open"
 )
 
 // ClipboardHistoryRequest is the typed request envelope for CapClipboardHistory.
@@ -52,7 +55,7 @@ type ClipboardHistoryResponse struct {
 
 // ImagePreviewRequest is the typed request envelope for CapImagePreview.
 type ImagePreviewRequest struct {
-	Action string      `json:"action"` // "open_path" | "open_image" | "supported_exts" | "toggle_quick_preview"
+	Action string      `json:"action"` // "open_path" | "open_image" | "supported_exts" | "toggle_quick_preview" | "quick_preview_path"
 	Path   string      `json:"path,omitempty"`
 	Title  string      `json:"title,omitempty"`
 	Image  image.Image `json:"-"`
@@ -151,6 +154,12 @@ func CallImagePreviewToggleQuickPreview(ctx context.Context, b *Bus) error {
 	return err
 }
 
+// CallImageQuickPreviewPath asks PureImage to toggle or show floating quick preview for a path on disk.
+func CallImageQuickPreviewPath(ctx context.Context, b *Bus, path string) error {
+	_, err := b.Call(ctx, CapImagePreview, ImagePreviewRequest{Action: "quick_preview_path", Path: path})
+	return err
+}
+
 // CallImagePinImage asks PureShot to pin an image on the desktop.
 func CallImagePinImage(ctx context.Context, b *Bus, img image.Image, cascade int) error {
 	_, err := b.Call(ctx, CapImagePin, ImagePinRequest{Action: "pin_image", Image: img, Cascade: cascade})
@@ -215,4 +224,34 @@ func CallScreenRecordRegion(ctx context.Context, b *Bus, rect core.RectI) error 
 func CallScreenRecordAction(ctx context.Context, b *Bus, action string) error {
 	_, err := b.Call(ctx, CapScreenRecord, ScreenRecordRequest{Action: action})
 	return err
+}
+
+// ArchiveOpenRequest is the typed request envelope for CapArchiveOpen.
+type ArchiveOpenRequest struct {
+	Action string `json:"action"` // "open_path" | "supported_exts"
+	Path   string `json:"path,omitempty"`
+}
+
+// ArchiveOpenResponse is returned by CapArchiveOpen handlers.
+type ArchiveOpenResponse struct {
+	Extensions []string `json:"extensions,omitempty"`
+}
+
+// CallArchiveOpenPath opens an archive file inside PureZip.
+func CallArchiveOpenPath(ctx context.Context, b *Bus, path string) error {
+	_, err := b.Call(ctx, CapArchiveOpen, ArchiveOpenRequest{Action: "open_path", Path: path})
+	return err
+}
+
+// CallArchiveSupportedExts queries supported archive extensions from PureZip.
+func CallArchiveSupportedExts(ctx context.Context, b *Bus) ([]string, error) {
+	raw, err := b.Call(ctx, CapArchiveOpen, ArchiveOpenRequest{Action: "supported_exts"})
+	if err != nil {
+		return nil, err
+	}
+	res, ok := raw.(ArchiveOpenResponse)
+	if !ok {
+		return nil, fmt.Errorf("purekit: unexpected %s response type %T", CapArchiveOpen, raw)
+	}
+	return res.Extensions, nil
 }

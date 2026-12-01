@@ -53,6 +53,7 @@ type HotkeyConfig struct {
 	OpenMonitor     string            `json:"openMonitor,omitempty"`
 	ToggleGameHUD   string            `json:"toggleGameHud,omitempty"`
 	OpenZip         string            `json:"openZip,omitempty"`
+	OpenFind        string            `json:"openFind"`
 	Launcher        string            `json:"launcher,omitempty"`
 	TakeoverWinKeys bool              `json:"takeoverWinKeys"`
 	Plugins         map[string]string `json:"plugins,omitempty"`
@@ -112,6 +113,7 @@ func DefaultHostConfig() HostConfig {
 			PinClipboard:    "F3",
 			ShowHistory:     "Ctrl+Shift+V",
 			TogglePins:      "Ctrl+Alt+X",
+			OpenFind:        "Alt+F",
 			Launcher:        "Alt+Space",
 			TakeoverWinKeys: true,
 		},
@@ -1193,6 +1195,148 @@ func LoadPureMonitor(sec Section) PureMonitorConfig {
 }
 
 func SavePureMonitor(sec Section, cfg PureMonitorConfig) error {
+	cfg.Normalize()
+	return sec.Save(cfg)
+}
+
+// PureFindConfig stores settings for PureFind instant global file & app search.
+type PureFindConfig struct {
+	EnableNTFS         bool     `json:"enableNtfs"`
+	IncludeVolumes     []string `json:"includeVolumes,omitempty"`
+	ExtraFolders       []string `json:"extraFolders,omitempty"`
+	ExcludePatterns    []string `json:"excludePatterns"`
+	ShowInLauncher     bool     `json:"showInLauncher"`
+	LauncherMaxResults int      `json:"launcherMaxResults"`
+	EnablePinyin       bool     `json:"enablePinyin"`
+	ShowHidden         bool     `json:"showHidden"`
+	SortBy             string   `json:"sortBy,omitempty"`
+	SortDesc           bool     `json:"sortDesc"`
+	WindowWidth        int      `json:"windowWidth,omitempty"`
+	WindowHeight       int      `json:"windowHeight,omitempty"`
+}
+
+// DefaultPureFindConfig returns recommended defaults for PureFind.
+func DefaultPureFindConfig() PureFindConfig {
+	return PureFindConfig{
+		EnableNTFS: true,
+		ExcludePatterns: []string{
+			"$recycle.bin",
+			"system volume information",
+			"winsxs",
+			"node_modules",
+			".git",
+		},
+		ShowInLauncher:     true,
+		LauncherMaxResults: 6,
+		EnablePinyin:       true,
+		ShowHidden:         false,
+		SortBy:             "relevance",
+		SortDesc:           false,
+		WindowWidth:        860,
+		WindowHeight:       560,
+	}
+}
+
+// Clone returns a deep copy of PureFindConfig.
+func (c PureFindConfig) Clone() PureFindConfig {
+	out := c
+	out.IncludeVolumes = append([]string(nil), c.IncludeVolumes...)
+	out.ExtraFolders = append([]string(nil), c.ExtraFolders...)
+	if c.ExcludePatterns != nil {
+		out.ExcludePatterns = append([]string(nil), c.ExcludePatterns...)
+	}
+	return out
+}
+
+// Equal reports whether c and other have equal fields.
+func (c PureFindConfig) Equal(other PureFindConfig) bool {
+	return c.EnableNTFS == other.EnableNTFS &&
+		slices.Equal(c.IncludeVolumes, other.IncludeVolumes) &&
+		slices.Equal(c.ExtraFolders, other.ExtraFolders) &&
+		slices.Equal(c.ExcludePatterns, other.ExcludePatterns) &&
+		c.ShowInLauncher == other.ShowInLauncher &&
+		c.LauncherMaxResults == other.LauncherMaxResults &&
+		c.EnablePinyin == other.EnablePinyin &&
+		c.ShowHidden == other.ShowHidden &&
+		c.SortBy == other.SortBy &&
+		c.SortDesc == other.SortDesc &&
+		c.WindowWidth == other.WindowWidth &&
+		c.WindowHeight == other.WindowHeight
+}
+
+// Normalize clamps PureFindConfig fields into supported ranges.
+func (c *PureFindConfig) Normalize() {
+	d := DefaultPureFindConfig()
+
+	var vols []string
+	seenVol := make(map[string]bool)
+	for _, raw := range c.IncludeVolumes {
+		s := strings.ToUpper(strings.TrimSpace(raw))
+		s = strings.TrimSuffix(s, `\`)
+		s = strings.TrimSuffix(s, `:`)
+		if len(s) != 1 || s[0] < 'A' || s[0] > 'Z' {
+			continue
+		}
+		if !seenVol[s] {
+			seenVol[s] = true
+			vols = append(vols, s)
+		}
+	}
+	slices.Sort(vols)
+	c.IncludeVolumes = vols
+	c.ExtraFolders = normalizeStringList(c.ExtraFolders, nil, false)
+	if c.ExcludePatterns == nil {
+		c.ExcludePatterns = d.ExcludePatterns
+	} else {
+		cleaned := normalizeStringList(c.ExcludePatterns, nil, true)
+		if cleaned == nil {
+			cleaned = []string{}
+		}
+		c.ExcludePatterns = cleaned
+	}
+
+	if c.LauncherMaxResults <= 0 {
+		c.LauncherMaxResults = d.LauncherMaxResults
+	}
+	if c.LauncherMaxResults > 15 {
+		c.LauncherMaxResults = 15
+	}
+	switch strings.ToLower(strings.TrimSpace(c.SortBy)) {
+	case "relevance", "name", "path", "size", "mtime":
+		c.SortBy = strings.ToLower(strings.TrimSpace(c.SortBy))
+	default:
+		c.SortBy = d.SortBy
+	}
+	if c.WindowWidth <= 0 {
+		c.WindowWidth = d.WindowWidth
+	}
+	if c.WindowWidth < 640 {
+		c.WindowWidth = 640
+	}
+	if c.WindowWidth > 1920 {
+		c.WindowWidth = 1920
+	}
+	if c.WindowHeight <= 0 {
+		c.WindowHeight = d.WindowHeight
+	}
+	if c.WindowHeight < 420 {
+		c.WindowHeight = 420
+	}
+	if c.WindowHeight > 1200 {
+		c.WindowHeight = 1200
+	}
+}
+
+func LoadPureFind(sec Section) PureFindConfig {
+	cfg := DefaultPureFindConfig()
+	if sec != nil {
+		_ = sec.Load(&cfg)
+	}
+	cfg.Normalize()
+	return cfg
+}
+
+func SavePureFind(sec Section, cfg PureFindConfig) error {
 	cfg.Normalize()
 	return sec.Save(cfg)
 }

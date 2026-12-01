@@ -72,4 +72,5 @@ func TestEnsureICOFromPNG(t *testing.T) {
 
 func TestTrimWorkingSet(t *testing.T) {
 	TrimWorkingSet()
+	TrimProcessWorkingSet()
 }

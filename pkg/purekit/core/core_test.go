@@ -47,6 +47,10 @@ func TestParseArgsAndVerbs(t *testing.T) {
 	if !lReq.HasCommand || lReq.Command != CmdOpenLauncher || CmdOpenLauncher.TakesPaths() {
 		t.Fatalf("unexpected launcher ParseArgs: %+v", lReq)
 	}
+	fReq := ParseArgs([]string{"--find=PureUtils"})
+	if !fReq.HasCommand || fReq.Command != CmdOpenFind || !CmdOpenFind.TakesPaths() || fReq.ViewPath != "PureUtils" {
+		t.Fatalf("unexpected --find ParseArgs: %+v", fReq)
+	}
 }
 
 func TestHotkeyAndGeomAndColor(t *testing.T) {
@@ -107,7 +111,7 @@ func TestFilenameLoggerPerfAndClipboard(t *testing.T) {
 func TestModuleConfig(t *testing.T) {
 	dir := t.TempDir()
 	def := DefaultModules(true)
-	if !def.Enabled(ModuleViewer) || !def.Any() {
+	if !def.Enabled(ModuleViewer) || !def.Enabled(ModuleFind) || !def.Any() {
 		t.Fatalf("DefaultModules(true) = %+v", def)
 	}
 	path := ModulesManifestPath(dir)

@@ -32,7 +32,7 @@ const (
 
 type pinWindow struct {
 	plugin *Plugin
-	win *mygo.Window
+	win    *mygo.Window
 
 	img    image.Image
 	bitmap *ui.Bitmap

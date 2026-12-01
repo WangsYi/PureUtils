@@ -43,12 +43,12 @@ const (
 
 	gmemFixedZero = 0x0040 // GMEM_FIXED | GMEM_ZEROINIT (GPTR)
 
-	hresultOKVal          = uintptr(0x00000000)
-	hresultFalseVal       = uintptr(0x00000001)
-	hresultNoInterface    = uintptr(0x80004002)
-	hresultPointer        = uintptr(0x80004003)
-	hresultUnexpected     = uintptr(0x8000FFFF)
-	hresultNoAggregation  = uintptr(0x80040110)
+	hresultOKVal         = uintptr(0x00000000)
+	hresultFalseVal      = uintptr(0x00000001)
+	hresultNoInterface   = uintptr(0x80004002)
+	hresultPointer       = uintptr(0x80004003)
+	hresultUnexpected    = uintptr(0x8000FFFF)
+	hresultNoAggregation = uintptr(0x80040110)
 
 	dropEffectNone uint32 = 0
 	dropEffectCopy uint32 = 1

@@ -65,3 +65,19 @@ func TestConfigureSoftwareRendererOverrides(t *testing.T) {
 		t.Fatalf("expected PUREUTILS_GPU=1 to allow GPU renderer, forced=%v soft=%v", forced, IsSoftwareOrVirtualGPU())
 	}
 }
+
+func TestShouldForceSoftwareRendererFailedProbeDoesNotForceSoftware(t *testing.T) {
+	failed := GPUAdapterInfo{ProbeOK: false, SoftwareOrVirtual: true}
+	if shouldForceSoftwareRenderer(failed, "", "") {
+		t.Fatal("failed DXGI probe (ProbeOK=false) must not force software rendering by default")
+	}
+	if !shouldForceSoftwareRenderer(failed, "0", "") || !shouldForceSoftwareRenderer(failed, "", "0") {
+		t.Fatal("explicit PUREUTILS_GPU=0 or MYGO_GPU=0 must still force software rendering")
+	}
+	if shouldForceSoftwareRenderer(GPUAdapterInfo{ProbeOK: true, SoftwareOrVirtual: true}, "1", "") {
+		t.Fatal("explicit PUREUTILS_GPU=1 must override virtual GPU software fallback")
+	}
+	if !shouldForceSoftwareRenderer(GPUAdapterInfo{ProbeOK: true, SoftwareOrVirtual: true}, "", "") {
+		t.Fatal("verified virtual/software GPU (ProbeOK=true, SoftwareOrVirtual=true) must force software rendering")
+	}
+}

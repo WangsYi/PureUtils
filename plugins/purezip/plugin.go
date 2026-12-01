@@ -108,7 +108,10 @@ func (p *Plugin) Info() purekit.PluginInfo {
 		Description: i18n.S("压缩包浏览、智能解压、多线程压缩与资源管理器右键集成", "Archive browser, smart extraction, multi-threaded compression, and Explorer integration"),
 		Version:     core.AppVersion,
 		ModuleID:    core.ModuleZip,
-		IconPNG:     zipIconPNG,
+		Capabilities: []purekit.CapabilityDescriptor{
+			{Name: purekit.CapArchiveOpen, Description: i18n.S("在 PureZip 中打开压缩文件并返回支持格式列表", "Open archive files in PureZip and query supported extensions")},
+		},
+		IconPNG: zipIconPNG,
 	}
 }
 
@@ -121,12 +124,24 @@ func (p *Plugin) Init(host purekit.Host) error {
 	p.host = host
 	p.cfg = cfg
 	p.mu.Unlock()
+	if host.Bus() != nil {
+		if err := host.Bus().Register(purekit.CapArchiveOpen, p.handleArchiveOpen); err != nil {
+			return fmt.Errorf("purezip: register %s: %w", purekit.CapArchiveOpen, err)
+		}
+	}
 	return nil
 }
 
 func (p *Plugin) Start() error { return nil }
 
 func (p *Plugin) Stop() error {
+	p.mu.RLock()
+	host := p.host
+	p.mu.RUnlock()
+	if host != nil && host.Bus() != nil {
+		host.Bus().Unregister(purekit.CapArchiveOpen)
+	}
+
 	p.batch.mu.Lock()
 	if p.batch.timer != nil {
 		p.batch.timer.Stop()
@@ -161,6 +176,26 @@ func (p *Plugin) Stop() error {
 		}
 	}
 	return nil
+}
+
+func (p *Plugin) handleArchiveOpen(_ context.Context, raw any) (any, error) {
+	req, ok := raw.(purekit.ArchiveOpenRequest)
+	if !ok {
+		return nil, fmt.Errorf("purezip: unexpected request type %T", raw)
+	}
+	switch req.Action {
+	case "open_path":
+		p.OpenZipManager(req.Path)
+		return purekit.ArchiveOpenResponse{}, nil
+	case "supported_exts":
+		out := make([]string, len(archive.ReadableExtensions))
+		for i, ext := range archive.ReadableExtensions {
+			out[i] = "." + strings.TrimPrefix(strings.ToLower(ext), ".")
+		}
+		return purekit.ArchiveOpenResponse{Extensions: out}, nil
+	default:
+		return nil, fmt.Errorf("purezip: unknown %s action %q", purekit.CapArchiveOpen, req.Action)
+	}
 }
 
 func (p *Plugin) headless() bool {

@@ -81,13 +81,16 @@ type App struct {
 	launcherWin         *mygo.Window
 	launcherView        *launcherView
 	launcherCtxProvider func() purekit.MatchContext
+	launcherIdleMu      sync.Mutex
+	launcherIdleTimer   *time.Timer
 
 	updater    *Updater
 	updateMu   sync.Mutex
 	updateStop chan struct{}
 
-	trimMu    sync.Mutex
-	trimTimer *time.Timer
+	trimMu        sync.Mutex
+	trimTimer     *time.Timer
+	deepTrimTimer *time.Timer
 
 	dropTarget   *platform.ShellDropTargetServer
 	comIdleMu    sync.Mutex
@@ -350,6 +353,9 @@ func applyDisabledModules(installed core.ModuleConfig, hc config.HostConfig) cor
 	if hc.IsModuleDisabled(core.ModuleMonitor) {
 		out.Monitor = false
 	}
+	if hc.IsModuleDisabled(core.ModuleFind) {
+		out.Find = false
+	}
 	return out
 }
 
@@ -481,6 +487,8 @@ func (a *App) applyPluginModules(hc config.HostConfig) (bool, error) {
 				actualMods.Video = false
 			case core.ModuleMonitor:
 				actualMods.Monitor = false
+			case core.ModuleFind:
+				actualMods.Find = false
 			}
 			continue
 		}
@@ -670,11 +678,20 @@ func (a *App) scheduleIdleMemoryTrim() {
 	if a.trimTimer != nil {
 		a.trimTimer.Stop()
 	}
+	if a.deepTrimTimer != nil {
+		a.deepTrimTimer.Stop()
+	}
 	a.trimTimer = time.AfterFunc(30*time.Second, func() {
 		if a.shuttingDown.Load() || a.HasOpenWindows() {
 			return
 		}
 		platform.TrimWorkingSet()
+	})
+	a.deepTrimTimer = time.AfterFunc(180*time.Second, func() {
+		if a.shuttingDown.Load() || a.HasOpenWindows() {
+			return
+		}
+		platform.TrimProcessWorkingSet()
 	})
 	a.trimMu.Unlock()
 }
@@ -735,7 +752,7 @@ func (a *App) HasOpenWindows() bool {
 // Start boots active plugins, hotkeys, tray, and initial command-line launch action.
 func (a *App) Start(args []string) {
 	if a.log != nil {
-		a.log.Infof("PureUtils 启动，数据目录 %s，模块 shot=%v record=%v clip=%v image=%v video=%v zip=%v monitor=%v",
+		a.log.Infof("PureUtils 启动，数据目录 %s，模块 shot=%v record=%v clip=%v image=%v video=%v zip=%v monitor=%v find=%v",
 			a.paths.Home,
 			a.ModuleEnabled(core.ModuleCapture),
 			a.ModuleEnabled(core.ModuleRecord),
@@ -744,6 +761,7 @@ func (a *App) Start(args []string) {
 			a.ModuleEnabled(core.ModuleVideo),
 			a.ModuleEnabled(core.ModuleZip),
 			a.ModuleEnabled(core.ModuleMonitor),
+			a.ModuleEnabled(core.ModuleFind),
 		)
 	}
 
@@ -788,6 +806,8 @@ func (a *App) Start(args []string) {
 			a.ExecuteCommand(core.CmdOpenZip)
 		case a.ModuleEnabled(core.ModuleMonitor):
 			a.ExecuteCommand(core.CmdOpenMonitor)
+		case a.ModuleEnabled(core.ModuleFind):
+			a.ExecuteCommand(core.CmdOpenFind)
 		case len(a.snapshotPlugins()) == 0:
 			a.ExecuteCommand(core.CmdShowSettings)
 		}
@@ -902,6 +922,8 @@ func (a *App) HandleArgs(args []string) {
 		a.ExecuteCommand(core.CmdOpenZip)
 	case a.ModuleEnabled(core.ModuleMonitor):
 		a.ExecuteCommand(core.CmdOpenMonitor)
+	case a.ModuleEnabled(core.ModuleFind):
+		a.ExecuteCommand(core.CmdOpenFind)
 	default:
 		a.ExecuteCommand(core.CmdShowSettings)
 	}
@@ -1054,7 +1076,7 @@ func (a *App) RestartAsAdmin() error {
 func (a *App) applyStartupSetting(interactive bool) error {
 	hc := a.HostConfig()
 	args := ""
-	if !a.ModuleEnabled(core.ModuleCapture) && !a.ModuleEnabled(core.ModuleRecord) && !a.ModuleEnabled(core.ModuleHistory) &&
+	if !a.ModuleEnabled(core.ModuleCapture) && !a.ModuleEnabled(core.ModuleRecord) && !a.ModuleEnabled(core.ModuleHistory) && !a.ModuleEnabled(core.ModuleFind) &&
 		(a.ModuleEnabled(core.ModuleViewer) || a.ModuleEnabled(core.ModuleVideo) || a.ModuleEnabled(core.ModuleZip) || a.ModuleEnabled(core.ModuleMonitor)) {
 		args = "--background"
 	}
@@ -1217,7 +1239,12 @@ func (a *App) Shutdown() {
 		a.trimTimer.Stop()
 		a.trimTimer = nil
 	}
+	if a.deepTrimTimer != nil {
+		a.deepTrimTimer.Stop()
+		a.deepTrimTimer = nil
+	}
 	a.trimMu.Unlock()
+	a.cancelLauncherIdleRelease()
 	a.stopCOMIdleTimer()
 	if a.dropTarget != nil {
 		a.dropTarget.Close()

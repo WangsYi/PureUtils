@@ -206,6 +206,9 @@ func (a *App) showTrayMenu() {
 		if a.trayMenuWin == win {
 			a.trayMenuWin = nil
 		}
+		if !a.shuttingDown.Load() && !a.HasOpenWindows() {
+			a.scheduleIdleMemoryTrim()
+		}
 	})
 
 	hwnd := platform.HWND(win.NativeHandle())

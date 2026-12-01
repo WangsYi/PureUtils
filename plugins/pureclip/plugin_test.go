@@ -825,3 +825,43 @@ func TestEmptyStateReflectsCustomShowHistoryShortcut(t *testing.T) {
 		}
 	}
 }
+
+func TestCloseWindowClearsPreviewCaches(t *testing.T) {
+	h := newTestHost(t, nil)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	if err := h.clip.WriteImage(encodeTestPNG(t, 24, 18, color.RGBA{G: 200, A: 255}), "PureShot"); err != nil {
+		t.Fatal(err)
+	}
+
+	hv := newHistoryView(p)
+	tt := ui.NewTester(hv.view, historyWidth, historyHeight)
+	tt.Frame()
+	if len(hv.items) == 0 {
+		t.Fatal("expected seeded image item")
+	}
+	imgID := hv.items[0].ID
+	hv.loadPreview(&hv.items[0])
+	if _, ok := hv.previewCache[imgID]; !ok {
+		t.Fatal("expected previewCache to hold entry before closeWindow")
+	}
+	if _, ok := hv.thumbCache[imgID]; !ok {
+		t.Fatal("expected thumbCache to hold entry before closeWindow")
+	}
+
+	hv.closeWindow()
+	if len(hv.previewCache) != 0 || hv.previewBitmap != nil || hv.previewID != 0 {
+		t.Fatalf("expected closeWindow to clear previewCache and previewBitmap, got cache=%d bmp=%v id=%d",
+			len(hv.previewCache), hv.previewBitmap, hv.previewID)
+	}
+	if _, ok := hv.thumbCache[imgID]; !ok {
+		t.Fatal("expected thumbCache to remain warm immediately on closeWindow until idle release")
+	}
+}

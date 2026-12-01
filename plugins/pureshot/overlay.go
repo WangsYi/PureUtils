@@ -415,18 +415,18 @@ func (s *captureSession) guidePill(c *ui.Context, pal pureui.Palette) {
 			pillRow.Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.42))
 		}
 		pillRow.Children(func() {
-				ui.Box(c).Size(20, 20).Radius(10).Gradient(pal.Accent, pal.AccentEnd, 135).Center().Children(func() {
-					ui.Icon(c, icon).Size(11, 11).TextColor(pal.AccentText)
-				})
-				ui.Text(c, guideText).
-					FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudText)
-				ui.Box(c).Width(1).Height(12).Background(pal.HudDivider)
-				pureui.HudKeycap(c, "C", pal)
-				ui.Text(c, i18n.S("复制色值", "Copy Color")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudMuted)
-				ui.Box(c).Width(1).Height(12).Background(pal.HudDivider)
-				pureui.HudKeycap(c, "Esc", pal)
-				ui.Text(c, i18n.S("退出", "Exit")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudMuted)
+			ui.Box(c).Size(20, 20).Radius(10).Gradient(pal.Accent, pal.AccentEnd, 135).Center().Children(func() {
+				ui.Icon(c, icon).Size(11, 11).TextColor(pal.AccentText)
 			})
+			ui.Text(c, guideText).
+				FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudText)
+			ui.Box(c).Width(1).Height(12).Background(pal.HudDivider)
+			pureui.HudKeycap(c, "C", pal)
+			ui.Text(c, i18n.S("复制色值", "Copy Color")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudMuted)
+			ui.Box(c).Width(1).Height(12).Background(pal.HudDivider)
+			pureui.HudKeycap(c, "Esc", pal)
+			ui.Text(c, i18n.S("退出", "Exit")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudMuted)
+		})
 	})
 }
 
@@ -1522,6 +1522,9 @@ func (s *captureSession) startScrollFromSelection() {
 	}
 	plug := s.plugin
 	s.finishing = true
+	if s.win != nil {
+		s.win.Hide()
+	}
 	s.closeWindow()
 	if plug != nil {
 		plug.StartScrollCaptureForRect(sel)
@@ -2107,14 +2110,18 @@ func (s *captureSession) Close() {
 func (a *Plugin) CaptureWholeScreen() {
 	mon, err := platform.MonitorAtCursor()
 	if err != nil {
-		if a.log() != nil { a.log().Errorf("整屏截图：找不到显示器: %v", err) }
+		if a.log() != nil {
+			a.log().Errorf("整屏截图：找不到显示器: %v", err)
+		}
 		return
 	}
 	settings := a.Config()
 	go func() {
 		frame, err := platform.CaptureMonitor(mon, settings.Capture.IncludeCursor)
 		if err != nil {
-			if a.log() != nil { a.log().Errorf("整屏截图：冻结屏幕失败: %v", err) }
+			if a.log() != nil {
+				a.log().Errorf("整屏截图：冻结屏幕失败: %v", err)
+			}
 			mygo.RunOnMain(func() { a.notify(i18n.S("截图失败", "Capture Failed"), err.Error()) })
 			return
 		}

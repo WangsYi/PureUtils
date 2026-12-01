@@ -161,8 +161,12 @@ type Viewer struct {
 	space      *spaceHookManager
 	previewWin *mygo.Window
 
-	closed       atomic.Bool
-	shuttingDown atomic.Bool
+	closed        atomic.Bool
+	shuttingDown  atomic.Bool
+	idleReleasing atomic.Bool
+
+	idleReleaseMu    sync.Mutex
+	idleReleaseTimer *time.Timer
 }
 
 // New creates a FreeImage Viewer module instance.
@@ -190,6 +194,8 @@ func (v *Viewer) Open(path string) {
 	if v.closed.Load() {
 		return
 	}
+	v.cancelIdleRelease()
+	v.idleReleasing.Store(false)
 	if v.space != nil {
 		v.space.Hide()
 	}
@@ -214,6 +220,8 @@ func (v *Viewer) OpenImage(title string, img image.Image) {
 	if v.closed.Load() || img == nil {
 		return
 	}
+	v.cancelIdleRelease()
+	v.idleReleasing.Store(false)
 	v.cancelPendingShow()
 	v.scanSeq.Add(1)
 	v.pendingDirScan = nil
@@ -378,6 +386,8 @@ func (v *Viewer) ensureWindow() {
 	if v.cb.Headless || v.closed.Load() {
 		return
 	}
+	v.cancelIdleRelease()
+	v.idleReleasing.Store(false)
 	if v.win != nil && !v.win.IsDestroyed() {
 		wasHidden := !v.winVisible
 		if v.path != "" {
@@ -436,12 +446,14 @@ func (v *Viewer) ensureWindow() {
 	})
 	win.OnFocus(func() { v.showHUD() })
 	win.OnClose(func(e *mygo.CloseEvent) {
-		if !v.shuttingDown.Load() && v.cb.KeepWindowOnClose != nil && v.cb.KeepWindowOnClose() {
+		if !v.shuttingDown.Load() && !v.idleReleasing.Load() && v.cb.KeepWindowOnClose != nil && v.cb.KeepWindowOnClose() {
 			e.PreventDefault()
 			v.hideWindow()
 		}
 	})
 	win.OnClosed(func() {
+		v.cancelIdleRelease()
+		v.idleReleasing.Store(false)
 		v.wheel.Uninstall()
 		v.stopAnimation()
 		v.stopSlideshow()
@@ -522,9 +534,43 @@ func (v *Viewer) hideWindow() {
 		v.win.Hide()
 	}
 	v.cancelCloakedReveal()
+	v.scheduleIdleRelease()
+	ScheduleCodecsIdleUnload(60 * time.Second)
 	if v.cb.OnAllClosed != nil {
 		v.cb.OnAllClosed()
 	}
+}
+
+func (v *Viewer) cancelIdleRelease() {
+	v.idleReleaseMu.Lock()
+	if v.idleReleaseTimer != nil {
+		v.idleReleaseTimer.Stop()
+		v.idleReleaseTimer = nil
+	}
+	v.idleReleaseMu.Unlock()
+}
+
+func (v *Viewer) scheduleIdleRelease() {
+	if v.cb.Headless || v.closed.Load() {
+		return
+	}
+	v.idleReleaseMu.Lock()
+	if v.idleReleaseTimer != nil {
+		v.idleReleaseTimer.Stop()
+	}
+	v.idleReleaseTimer = time.AfterFunc(120*time.Second, func() {
+		if v.cb.Headless || v.closed.Load() {
+			return
+		}
+		mygo.RunOnMain(func() {
+			if v.cb.Headless || v.closed.Load() || v.win == nil || v.win.IsDestroyed() || v.winVisible {
+				return
+			}
+			v.idleReleasing.Store(true)
+			v.win.Close()
+		})
+	})
+	v.idleReleaseMu.Unlock()
 }
 
 // SetSpacePreview installs or uninstalls Explorer Space-bar quick preview hooks.
@@ -584,6 +630,24 @@ func (v *Viewer) ToggleQuickPreview() {
 	})
 	v.previewWin = win
 	win.ShowInactive()
+}
+
+// QuickPreviewPath toggles or shows the floating space-style preview window for path.
+func (v *Viewer) QuickPreviewPath(path string) {
+	path = strings.TrimSpace(path)
+	if v == nil || v.closed.Load() {
+		return
+	}
+	if path == "" || v.space == nil {
+		v.ToggleQuickPreview()
+		return
+	}
+	if v.space.active.Load() && v.space.curPath != "" &&
+		strings.EqualFold(filepath.Clean(v.space.curPath), filepath.Clean(path)) {
+		v.space.Hide()
+		return
+	}
+	v.space.Show(path)
 }
 
 func (v *Viewer) previewView(c *ui.Context) {
@@ -663,6 +727,8 @@ func (v *Viewer) Shutdown() {
 	}
 	v.shuttingDown.Store(true)
 	v.winVisible = false
+	v.cancelIdleRelease()
+	v.idleReleasing.Store(false)
 	v.cancelPendingShow()
 	v.cancelCloakedReveal()
 	v.scanSeq.Add(1)
@@ -686,6 +752,7 @@ func (v *Viewer) Shutdown() {
 		v.win.Close()
 		v.win = nil
 	}
+	UnloadCodecs()
 }
 
 func (v *Viewer) releaseChecker() {

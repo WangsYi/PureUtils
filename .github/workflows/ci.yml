@@ -87,7 +87,7 @@ jobs:
         run: |
           .\build.ps1 build -Version "1.8.2-ci"
           .\build.ps1 build -CoreOnly -Version "1.8.2-ci"
-          foreach ($plugin in @('pureshot', 'purerecord', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor')) {
+          foreach ($plugin in @('pureshot', 'purerecord', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor', 'purefind')) {
             Write-Host "Building without $plugin..."
             .\build.ps1 build -Exclude $plugin -Version "1.8.2-ci"
           }

@@ -114,6 +114,7 @@ func (p *Plugin) Stop() error {
 			p.session.cancel()
 		}
 	}
+	engine.UnloadEngine()
 	return nil
 }
 

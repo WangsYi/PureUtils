@@ -37,8 +37,8 @@ func newSettingsTabView(p purekitSettingsTarget, host purekit.Host) *settingsTab
 	v := &settingsTabView{
 		plugin:          p,
 		host:            host,
-		codecsAvailable: CodecsAvailable(),
-		turboAvailable:  TurboAvailable(),
+		codecsAvailable: CodecsLoadedFast() || HasCodecsDLLFile(),
+		turboAvailable:  HasTurboDLLFile(),
 	}
 	if host != nil && !host.Headless() {
 		v.assocRegistered = FileAssocRegistered()

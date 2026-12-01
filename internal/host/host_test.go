@@ -363,21 +363,21 @@ func TestSettingsWindowUnifiedTabsAndPersistence(t *testing.T) {
 }
 
 type spyPlugin struct {
-	id         string
-	mod        core.ModuleID
-	matcher    purekit.Matcher
-	commands   []core.Command
-	onExecute  func(cmd core.Command, paths []string)
+	id        string
+	mod       core.ModuleID
+	matcher   purekit.Matcher
+	commands  []core.Command
+	onExecute func(cmd core.Command, paths []string)
 }
 
 func (s *spyPlugin) ID() string { return s.id }
 func (s *spyPlugin) Info() purekit.PluginInfo {
 	return purekit.PluginInfo{ID: s.id, Name: s.id, ModuleID: s.mod}
 }
-func (s *spyPlugin) Init(purekit.Host) error      { return nil }
-func (s *spyPlugin) Start() error                 { return nil }
-func (s *spyPlugin) Stop() error                  { return nil }
-func (s *spyPlugin) Features() []purekit.Feature  { return nil }
+func (s *spyPlugin) Init(purekit.Host) error     { return nil }
+func (s *spyPlugin) Start() error                { return nil }
+func (s *spyPlugin) Stop() error                 { return nil }
+func (s *spyPlugin) Features() []purekit.Feature { return nil }
 func (s *spyPlugin) SettingsTab() *purekit.SettingsTab {
 	return nil
 }
@@ -1207,6 +1207,7 @@ func TestDynamicShortcutHintsAcrossTrayLauncherAndSettings(t *testing.T) {
 	hc.Hotkeys.Launcher = "Alt+Q"
 	hc.Hotkeys.ShowHistory = "Alt+V"
 	hc.Hotkeys.OpenMonitor = "Ctrl+Alt+M"
+	hc.Hotkeys.OpenFind = "Ctrl+Alt+F"
 	hc.Hotkeys.CaptureRegion = "F2"
 	if err := a.SaveHostConfig(hc); err != nil {
 		t.Fatalf("SaveHostConfig: %v", err)
@@ -1231,6 +1232,9 @@ func TestDynamicShortcutHintsAcrossTrayLauncherAndSettings(t *testing.T) {
 	if compiled.Monitor {
 		checkTrayAccel("硬件与系统监控", "Ctrl+Alt+M")
 	}
+	if compiled.Find {
+		checkTrayAccel("PureFind 极速搜索", "Ctrl+Alt+F")
+	}
 	if compiled.Capture {
 		checkTrayAccel("区域截图", "F2")
 	}
@@ -1252,6 +1256,9 @@ func TestDynamicShortcutHintsAcrossTrayLauncherAndSettings(t *testing.T) {
 	}
 	if compiled.Monitor {
 		checkLauncherShortcut("puremonitor.open", "Ctrl+Alt+M")
+	}
+	if compiled.Find {
+		checkLauncherShortcut("purefind.open", "Ctrl+Alt+F")
 	}
 	if compiled.Capture {
 		checkLauncherShortcut("pureshot.region", "F2")
@@ -1342,5 +1349,84 @@ func TestDynamicShortcutHintsAcrossTrayLauncherAndSettings(t *testing.T) {
 	}
 	if compiled.Monitor && !mt.HasText("Ctrl+Alt+M") {
 		t.Fatalf("expected Ctrl+Alt+M rendered in trayMenuView, texts=%v", mt.Texts())
+	}
+	if compiled.Find && !mt.HasText("Ctrl+Alt+F") {
+		t.Fatalf("expected Ctrl+Alt+F rendered in trayMenuView, texts=%v", mt.Texts())
+	}
+}
+
+type stubAsyncMatcher struct {
+	hits []purekit.MatchResult
+}
+
+func (m *stubAsyncMatcher) ID() string    { return "stub.async" }
+func (m *stubAsyncMatcher) Title() string { return "Stub Async" }
+func (m *stubAsyncMatcher) Match(purekit.MatchContext) []purekit.MatchResult {
+	return nil
+}
+func (m *stubAsyncMatcher) MatchAsync(_ context.Context, ctx purekit.MatchContext) []purekit.MatchResult {
+	if strings.TrimSpace(ctx.Query) == "" {
+		return nil
+	}
+	return m.hits
+}
+
+func TestLauncherAsyncMatcherAndPreScored(t *testing.T) {
+	ran := false
+	plug := &spyPlugin{
+		id:  "stubasync",
+		mod: core.ModuleFind,
+		matcher: &stubAsyncMatcher{
+			hits: []purekit.MatchResult{
+				{
+					FeatureID: "stubasync.pinyin_hit",
+					PluginID:  "stubasync",
+					Title:     "截图合集.png",
+					Subtitle:  `D:\Media`,
+					Score:     1650,
+					PreScored: true,
+					Badge:     "File",
+					Execute: func(context.Context) error {
+						ran = true
+						return nil
+					},
+				},
+			},
+		},
+	}
+	paths := testHostPaths(t)
+	logger, err := core.OpenLogger(paths.Logs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { logger.Close() })
+	a, err := NewApp(Options{
+		Paths:    paths,
+		Config:   config.Load(paths.Settings),
+		Logger:   logger,
+		Headless: true,
+		Plugins:  []purekit.Plugin{plug},
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	t.Cleanup(func() { a.Shutdown() })
+	a.Start([]string{"--background"})
+
+	// Query "jthj" does not substring-match "截图合集.png", so PreScored: true must keep it at Score 1650.
+	items := a.QueryLauncher(purekit.MatchContext{Query: "jthj"})
+	if len(items) == 0 || items[0].ID != "stubasync.pinyin_hit" || items[0].Score != 1650 {
+		t.Fatalf("expected PreScored AsyncMatcher result first, got %+v", items)
+	}
+
+	lv := newLauncherView(a, purekit.MatchContext{})
+	lv.query = "jthj"
+	lv.refresh()
+	if len(lv.items) == 0 || lv.items[0].ID != "stubasync.pinyin_hit" {
+		t.Fatalf("expected headless launcherView refresh to include AsyncMatcher result, got %+v", lv.items)
+	}
+	lv.execute(0)
+	if !ran || !lv.closed {
+		t.Fatalf("expected item executed and launcher closed: ran=%v closed=%v", ran, lv.closed)
 	}
 }

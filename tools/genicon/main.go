@@ -68,6 +68,13 @@ var iconTargets = []iconTarget{
 			filepath.Join("docs", "assets", "monitor.png"),
 		},
 	},
+	{
+		name: "find",
+		extraPNGs: []string{
+			filepath.Join("plugins", "purefind", "find.png"),
+			filepath.Join("docs", "assets", "find.png"),
+		},
+	},
 }
 
 func main() {
@@ -110,7 +117,7 @@ func run(videoOnly, monitorOnly bool) error {
 	if err := os.WriteFile("rsrc_windows_amd64.syso", syso, 0o644); err != nil {
 		return err
 	}
-	fmt.Println("Generated resources/{icon,setup,image,video,zip,monitor}.{png,ico}, plugin & docs PNG assets, resources/btn-primary.png, rsrc_windows_amd64.syso")
+	fmt.Println("Generated resources/{icon,setup,image,video,zip,monitor,find}.{png,ico}, plugin & docs PNG assets, resources/btn-primary.png, rsrc_windows_amd64.syso")
 	return nil
 }
 

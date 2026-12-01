@@ -23,15 +23,15 @@ type settingsTabView struct {
 	saved config.PureShotConfig
 	draft config.PureShotConfig
 
-	captureActionIdx  int
-	opacity           float64
-	borderThickness   float64
-	borderColor       string
-	borderUIColor     ui.Color
-	scrollMaxHeight   float64
-	scrollNotches     float64
-	scrollDelayMs     float64
-	status            string
+	captureActionIdx int
+	opacity          float64
+	borderThickness  float64
+	borderColor      string
+	borderUIColor    ui.Color
+	scrollMaxHeight  float64
+	scrollNotches    float64
+	scrollDelayMs    float64
+	status           string
 }
 
 func newSettingsTabView(p *Plugin, host purekit.Host) *settingsTabView {

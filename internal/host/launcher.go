@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -67,13 +68,48 @@ func (a *App) closeLauncher() {
 		if !a.headless {
 			a.launcherWin.Hide()
 			a.NotifyWindowClosed()
+			a.scheduleLauncherIdleRelease()
 		}
 	}
+}
+
+func (a *App) cancelLauncherIdleRelease() {
+	a.launcherIdleMu.Lock()
+	if a.launcherIdleTimer != nil {
+		a.launcherIdleTimer.Stop()
+		a.launcherIdleTimer = nil
+	}
+	a.launcherIdleMu.Unlock()
+}
+
+func (a *App) scheduleLauncherIdleRelease() {
+	if a.headless || a.shuttingDown.Load() {
+		return
+	}
+	a.launcherIdleMu.Lock()
+	if a.launcherIdleTimer != nil {
+		a.launcherIdleTimer.Stop()
+	}
+	a.launcherIdleTimer = time.AfterFunc(120*time.Second, func() {
+		if a.headless || a.shuttingDown.Load() {
+			return
+		}
+		mygo.RunOnMain(func() {
+			if a.shuttingDown.Load() || a.launcherWin == nil || a.launcherWin.IsDestroyed() || a.launcherWin.IsVisible() || a.launcherView != nil {
+				return
+			}
+			w := a.launcherWin
+			a.launcherWin = nil
+			w.Close()
+		})
+	})
+	a.launcherIdleMu.Unlock()
 }
 
 // ShowLauncher captures current context (Explorer selection + clipboard + active app)
 // and opens the frameless floating launcher panel.
 func (a *App) ShowLauncher() {
+	a.cancelLauncherIdleRelease()
 	if !a.HostConfig().Launcher.Enabled {
 		if a.log != nil {
 			a.log.Infof("快捷启动器已在设置中禁用")
@@ -219,9 +255,69 @@ func (a *App) captureLauncherContext() purekit.MatchContext {
 	return ctx
 }
 
-// QueryLauncher queries all active plugins' Matchers and Features (plus host built-ins)
-// and returns deduplicated, ranked results capped by HostConfig.Launcher.MaxResults.
+// QueryLauncher queries all active plugins' Matchers (including AsyncMatchers)
+// and Features (plus host built-ins) and returns deduplicated, ranked results
+// capped by HostConfig.Launcher.MaxResults.
 func (a *App) QueryLauncher(ctx purekit.MatchContext) []LauncherItem {
+	return a.queryLauncherMerged(ctx, true, nil)
+}
+
+func appendLauncherMatchResults(candidates []rankedLauncherItem, seq int, q string, pathQuery bool, results []purekit.MatchResult) ([]rankedLauncherItem, int) {
+	for _, res := range results {
+		if res.Execute == nil {
+			continue
+		}
+		score := res.Score
+		if q != "" && !res.PreScored {
+			baseSub := ""
+			if res.Subtitle != "" {
+				baseSub = filepath.Base(res.Subtitle)
+			}
+			txtScore := scoreFeatureQuery(q, []string{res.Title}, baseSub, res.Badge, res.PluginID, res.FeatureID)
+			if res.PluginID != "pureclip" && !pathQuery && txtScore == 0 {
+				continue
+			}
+			if txtScore > 0 {
+				score += txtScore / 5
+			}
+		}
+		icon := res.Icon
+		if icon == nil {
+			icon = pureui.IconSearch
+		}
+		candidates = append(candidates, rankedLauncherItem{
+			order: seq,
+			item: LauncherItem{
+				ID:       res.FeatureID,
+				PluginID: res.PluginID,
+				Title:    res.Title,
+				Subtitle: res.Subtitle,
+				Badge:    res.Badge,
+				Shortcut: res.Shortcut,
+				Icon:     icon,
+				Score:    score,
+				IsMatch:  true,
+				Run:      res.Execute,
+			},
+		})
+		seq++
+	}
+	return candidates, seq
+}
+
+func (a *App) collectAsyncMatchers() []purekit.AsyncMatcher {
+	var out []purekit.AsyncMatcher
+	for _, p := range a.snapshotPlugins() {
+		for _, m := range p.Matchers() {
+			if am, ok := m.(purekit.AsyncMatcher); ok {
+				out = append(out, am)
+			}
+		}
+	}
+	return out
+}
+
+func (a *App) queryLauncherMerged(ctx purekit.MatchContext, includeAsync bool, extraAsync []purekit.MatchResult) []LauncherItem {
 	maxResults := a.HostConfig().Launcher.MaxResults
 	if maxResults <= 0 {
 		maxResults = 12
@@ -237,49 +333,20 @@ func (a *App) QueryLauncher(ctx purekit.MatchContext) []LauncherItem {
 
 	plugins := a.snapshotPlugins()
 
-	// 1. Query plugin Matchers.
+	// 1. Query plugin Matchers (deferring AsyncMatcher when rendering GUI interactively).
 	for _, p := range plugins {
 		for _, m := range p.Matchers() {
-			for _, res := range m.Match(ctx) {
-				if res.Execute == nil {
-					continue
+			if am, isAsync := m.(purekit.AsyncMatcher); isAsync {
+				if includeAsync {
+					candidates, seq = appendLauncherMatchResults(candidates, seq, q, pathQuery, am.MatchAsync(context.Background(), ctx))
 				}
-				score := res.Score
-				if q != "" {
-					baseSub := ""
-					if res.Subtitle != "" {
-						baseSub = filepath.Base(res.Subtitle)
-					}
-					txtScore := scoreFeatureQuery(q, []string{res.Title}, baseSub, res.Badge, res.PluginID, res.FeatureID)
-					if res.PluginID != "pureclip" && !pathQuery && txtScore == 0 {
-						continue
-					}
-					if txtScore > 0 {
-						score += txtScore / 5
-					}
-				}
-				icon := res.Icon
-				if icon == nil {
-					icon = pureui.IconSearch
-				}
-				candidates = append(candidates, rankedLauncherItem{
-					order: seq,
-					item: LauncherItem{
-						ID:       res.FeatureID,
-						PluginID: res.PluginID,
-						Title:    res.Title,
-						Subtitle: res.Subtitle,
-						Badge:    res.Badge,
-						Shortcut: res.Shortcut,
-						Icon:     icon,
-						Score:    score,
-						IsMatch:  true,
-						Run:      res.Execute,
-					},
-				})
-				seq++
+				continue
 			}
+			candidates, seq = appendLauncherMatchResults(candidates, seq, q, pathQuery, m.Match(ctx))
 		}
+	}
+	if len(extraAsync) > 0 {
+		candidates, seq = appendLauncherMatchResults(candidates, seq, q, pathQuery, extraAsync)
 	}
 
 	// 2. Collect plugin Features.
@@ -536,6 +603,10 @@ type launcherView struct {
 	search    ui.Handle
 	list      ui.ListState
 	needFocus bool
+
+	asyncGen    atomic.Uint64
+	asyncTimer  *time.Timer
+	asyncCancel context.CancelFunc
 }
 
 type launcherSelPill struct{}
@@ -550,14 +621,100 @@ func newLauncherView(a *App, ctx purekit.MatchContext) *launcherView {
 	return l
 }
 
+func (l *launcherView) cancelAsync() {
+	l.asyncGen.Add(1)
+	if l.asyncTimer != nil {
+		l.asyncTimer.Stop()
+		l.asyncTimer = nil
+	}
+	if l.asyncCancel != nil {
+		l.asyncCancel()
+		l.asyncCancel = nil
+	}
+}
+
 func (l *launcherView) refresh() {
 	l.ctx.Query = l.query
-	l.items = l.app.QueryLauncher(l.ctx)
+	if l.app == nil || l.app.headless {
+		if l.app != nil {
+			l.items = l.app.queryLauncherMerged(l.ctx, true, nil)
+		} else {
+			l.items = nil
+		}
+		if len(l.items) == 0 {
+			l.selected = -1
+		} else {
+			l.selected = 0
+		}
+		return
+	}
+
+	l.items = l.app.queryLauncherMerged(l.ctx, false, nil)
 	if len(l.items) == 0 {
 		l.selected = -1
 	} else {
 		l.selected = 0
 	}
+
+	l.cancelAsync()
+	if strings.TrimSpace(l.query) == "" {
+		return
+	}
+	asyncMatchers := l.app.collectAsyncMatchers()
+	if len(asyncMatchers) == 0 {
+		return
+	}
+	gen := l.asyncGen.Load()
+	l.asyncTimer = time.AfterFunc(35*time.Millisecond, func() {
+		if l.closed || l.asyncGen.Load() != gen {
+			return
+		}
+		mygo.RunOnMain(func() {
+			l.startAsyncQuery(gen)
+		})
+	})
+}
+
+func (l *launcherView) startAsyncQuery(gen uint64) {
+	if l.closed || l.asyncGen.Load() != gen || l.app == nil {
+		return
+	}
+	asyncMatchers := l.app.collectAsyncMatchers()
+	if len(asyncMatchers) == 0 {
+		return
+	}
+	if l.asyncCancel != nil {
+		l.asyncCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	l.asyncCancel = cancel
+	mc := l.ctx
+
+	go func() {
+		defer cancel()
+		var results []purekit.MatchResult
+		for _, am := range asyncMatchers {
+			if ctx.Err() != nil {
+				break
+			}
+			results = append(results, am.MatchAsync(ctx, mc)...)
+		}
+		if ctx.Err() != nil || l.closed || l.asyncGen.Load() != gen {
+			return
+		}
+		mygo.RunOnMain(func() {
+			if l.closed || l.asyncGen.Load() != gen || l.app == nil {
+				return
+			}
+			l.items = l.app.queryLauncherMerged(l.ctx, false, results)
+			if len(l.items) == 0 {
+				l.selected = -1
+			} else if l.selected < 0 || l.selected >= len(l.items) {
+				l.selected = 0
+			}
+			l.invalidate()
+		})
+	}()
 }
 
 func (l *launcherView) clearContext() {
@@ -625,6 +782,7 @@ func (l *launcherView) closeWindow() {
 		return
 	}
 	l.closed = true
+	l.cancelAsync()
 	if l.app != nil && l.app.launcherView == l {
 		l.app.launcherView = nil
 	}
@@ -644,6 +802,7 @@ func (l *launcherView) closeWindow() {
 		win.Hide()
 	}
 	l.app.NotifyWindowClosed()
+	l.app.scheduleLauncherIdleRelease()
 }
 
 func (l *launcherView) invalidate() {
@@ -690,7 +849,7 @@ func (l *launcherView) view(c *ui.Context) {
 		ui.Row(c).Height(54).Padding(10, 14).Gap(10).AlignItems(ui.Center).
 			Background(pal.BgElevated).DragWindow().Children(func() {
 			field := ui.SearchField(c, &l.query).
-				Placeholder(i18n.S("搜索插件功能、剪贴板历史，或直接回车执行…", "Search actions, clipboard history, or press Enter…")).
+				Placeholder(i18n.S("搜索插件功能、剪贴板或全盘文件（f 关键词）…", "Search actions, clipboard, or files (f query)…")).
 				Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).
 				Grow(1).MinWidth(120).Bind(&l.search)
 			if l.needFocus {

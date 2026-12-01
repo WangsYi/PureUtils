@@ -58,6 +58,23 @@ func TurboAvailable() bool {
 	return LoadTurboJPEG() == nil
 }
 
+// HasTurboDLLFile checks whether pureimage_codecs.dll or turbojpeg.dll exists on disk
+// without invoking LoadLibrary.
+func HasTurboDLLFile() bool {
+	if CodecsLoadedFast() || HasCodecsDLLFile() {
+		return true
+	}
+	for _, p := range turboCandidates() {
+		if p == "turbojpeg.dll" {
+			continue
+		}
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func turboCandidates() []string {
 	exe, err := os.Executable()
 	if err != nil {

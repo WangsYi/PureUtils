@@ -137,12 +137,12 @@ func (p *launcherSpyPlugin) Title() string { return "Spy" }
 func (p *launcherSpyPlugin) Info() purekit.PluginInfo {
 	return purekit.PluginInfo{ID: "spy", Name: "SpyPlugin", ModuleID: core.ModuleCapture}
 }
-func (p *launcherSpyPlugin) Init(purekit.Host) error             { return nil }
-func (p *launcherSpyPlugin) Start() error                        { return nil }
-func (p *launcherSpyPlugin) Stop() error                         { return nil }
-func (p *launcherSpyPlugin) SettingsTab() *purekit.SettingsTab   { return nil }
-func (p *launcherSpyPlugin) Hotkeys() []purekit.HotkeySpec       { return nil }
-func (p *launcherSpyPlugin) TrayItems() []purekit.TrayItemSpec   { return nil }
+func (p *launcherSpyPlugin) Init(purekit.Host) error           { return nil }
+func (p *launcherSpyPlugin) Start() error                      { return nil }
+func (p *launcherSpyPlugin) Stop() error                       { return nil }
+func (p *launcherSpyPlugin) SettingsTab() *purekit.SettingsTab { return nil }
+func (p *launcherSpyPlugin) Hotkeys() []purekit.HotkeySpec     { return nil }
+func (p *launcherSpyPlugin) TrayItems() []purekit.TrayItemSpec { return nil }
 func (p *launcherSpyPlugin) CLICommands() []purekit.CLICommandSpec {
 	return nil
 }

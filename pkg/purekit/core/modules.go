@@ -18,6 +18,7 @@ const (
 	ModuleZip     ModuleID = "zip"
 	ModuleVideo   ModuleID = "video"
 	ModuleMonitor ModuleID = "monitor"
+	ModuleFind    ModuleID = "find"
 )
 
 // ModuleConfig describes which optional modules are enabled for the
@@ -31,6 +32,7 @@ type ModuleConfig struct {
 	Zip     bool `json:"zip"`
 	Video   bool `json:"video"`
 	Monitor bool `json:"monitor"`
+	Find    bool `json:"find"`
 }
 
 // DefaultModules returns the default enabled modules for the current build.
@@ -43,6 +45,7 @@ func DefaultModules(viewerCompiled bool) ModuleConfig {
 		Zip:     true,
 		Video:   true,
 		Monitor: true,
+		Find:    true,
 	}
 }
 
@@ -63,6 +66,8 @@ func (m ModuleConfig) Enabled(id ModuleID) bool {
 		return m.Video
 	case ModuleMonitor:
 		return m.Monitor
+	case ModuleFind:
+		return m.Find
 	default:
 		return false
 	}
@@ -70,7 +75,7 @@ func (m ModuleConfig) Enabled(id ModuleID) bool {
 
 // Any reports whether at least one module is enabled.
 func (m ModuleConfig) Any() bool {
-	return m.Capture || m.Record || m.History || m.Viewer || m.Zip || m.Video || m.Monitor
+	return m.Capture || m.Record || m.History || m.Viewer || m.Zip || m.Video || m.Monitor || m.Find
 }
 
 // Normalize enforces compile-time constraints and falls back to defaults if a

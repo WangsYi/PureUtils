@@ -150,4 +150,30 @@ func TestNativeCodecsRealDecodeAndDownloadFallback(t *testing.T) {
 	if err := mgr.Download(context.Background(), "github", srv.URL+"/custom/pureimage-codecs-x64.7z"); err == nil {
 		t.Fatal("expected error when mirror returns HTTP 502")
 	}
+
+	// Verify clean FreeLibrary unload and reload round-trip.
+	_ = HasCodecsDLLFile()
+	_ = HasTurboDLLFile()
+	if !UnloadCodecs() {
+		t.Fatal("expected UnloadCodecs() to unload pureimage_codecs.dll when idle")
+	}
+	if CodecsLoadedFast() {
+		t.Fatal("expected CodecsLoadedFast() == false right after UnloadCodecs")
+	}
+	imgReload, _, _, _, err := DecodeCodecImage(PicFmtJPEG, smallJPG, 1600)
+	if err != nil || imgReload.Bounds().Dx() != 120 {
+		t.Fatalf("DecodeCodecImage after UnloadCodecs failed: img=%v err=%v", imgReload, err)
+	}
+	if !UnloadCodecs() {
+		t.Fatal("expected second UnloadCodecs() after reload round-trip to succeed")
+	}
+}
+
+func TestCodecsDiskPresenceChecksDoNotLoadDLL(t *testing.T) {
+	_ = UnloadCodecs()
+	_ = HasCodecsDLLFile()
+	_ = HasTurboDLLFile()
+	if CodecsLoadedFast() {
+		t.Fatal("HasCodecsDLLFile/HasTurboDLLFile must not load pureimage_codecs.dll")
+	}
 }

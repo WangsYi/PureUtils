@@ -42,21 +42,24 @@ type scrollSession struct {
 	rect     core.RectI
 	scale    float64
 	cfg      config.ScrollConfig
+	stitchMu sync.Mutex
 	stitcher *scroll.Stitcher
 
-	win         *mygo.Window
-	thumbBitmap *ui.Bitmap
+	win          *mygo.Window
+	thumbMu      sync.Mutex
+	thumbBitmap  *ui.Bitmap
+	pendingThumb *image.RGBA
 
-	mu          sync.Mutex
-	state       scrollState
-	totalW      int
-	totalH      int
-	frameCount  int
-	statusNote  string
-	finished    bool
-	closed      bool
-	stopCh      chan struct{}
-	stopOnce    sync.Once
+	mu           sync.Mutex
+	state        scrollState
+	totalW       int
+	totalH       int
+	frameCount   int
+	statusNote   string
+	finished     bool
+	closed       bool
+	stopCh       chan struct{}
+	stopOnce     sync.Once
 	uiSyncQueued atomic.Bool
 }
 
@@ -132,6 +135,8 @@ func (a *Plugin) StartScrollCaptureForRect(rect core.RectI) {
 		X:                 initX,
 		Y:                 initY,
 		Hidden:            true,
+		Transparent:       true,
+		Vibrancy:          mygo.VibrancyMica,
 		Frameless:         true,
 		Panel:             true,
 		AlwaysOnTop:       true,
@@ -141,7 +146,7 @@ func (a *Plugin) StartScrollCaptureForRect(rect core.RectI) {
 		DisableMaximize:   true,
 		DisableFullScreen: true,
 		CornerRadius:      12,
-		BackgroundColor:   "#0E1118",
+		BackgroundColor:   "#00000000",
 		Content:           ui.View(s.view),
 	})
 	s.win = win
@@ -165,9 +170,11 @@ func (a *Plugin) StartScrollCaptureForRect(rect core.RectI) {
 	if a.host != nil {
 		a.host.SetGlobalHookSuppressed("pureshot:scroll", true)
 	}
-	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), hudPhysBounds, true)
-	_ = platform.SetWindowExcludeFromCapture(platform.HWND(win.NativeHandle()), true)
+	hwnd := platform.HWND(win.NativeHandle())
+	platform.SetWindowBoundsPhysical(hwnd, hudPhysBounds, true)
+	_ = platform.SetWindowExcludeFromCapture(hwnd, true)
 	win.ShowInactive()
+	_ = platform.SetWindowExcludeFromCapture(hwnd, true)
 	win.SetAlwaysOnTop(true)
 
 	go s.captureLoop()
@@ -216,14 +223,96 @@ func (s *scrollSession) signalStop() {
 	})
 }
 
+func (s *scrollSession) setStatusNote(note string) {
+	s.mu.Lock()
+	changed := !s.closed && !s.finished && s.statusNote != note
+	if changed {
+		s.statusNote = note
+	}
+	s.mu.Unlock()
+	if changed && s.win != nil && (s.plugin == nil || !s.plugin.headless()) {
+		mygo.RunOnMain(func() {
+			if !s.closed && s.win != nil {
+				s.win.Invalidate()
+			}
+		})
+	}
+}
+
+func (s *scrollSession) isCursorOverHUD() bool {
+	if s.win == nil || (s.plugin != nil && s.plugin.headless()) {
+		return false
+	}
+	pos, err := platform.CursorPosition()
+	if err != nil {
+		return false
+	}
+	hudRect, ok := platform.WindowBounds(platform.HWND(s.win.NativeHandle()))
+	if !ok || hudRect.Empty() {
+		return false
+	}
+	const margin = 10
+	px, py := int(math.Round(pos.X)), int(math.Round(pos.Y))
+	return px >= hudRect.X-margin && px <= hudRect.X+hudRect.W+margin &&
+		py >= hudRect.Y-margin && py <= hudRect.Y+hudRect.H+margin
+}
+
+func (s *scrollSession) initialWheelDelta() int {
+	notches := s.cfg.StepNotches
+	if notches < 1 {
+		notches = 4
+	}
+	switch {
+	case s.rect.H < 420:
+		notches = min(notches, 2)
+	case s.rect.H < 750:
+		notches = min(notches, 3)
+	}
+	return notches * platform.WHEEL_DELTA
+}
+
+func (s *scrollSession) sendWheelStep(cx, cy, wheelDelta int, lastCursor *core.Point, hasLastCursor *bool) bool {
+	pos, err := platform.CursorPosition()
+	if err != nil {
+		_ = platform.SendMouseWheelAt(cx, cy, int32(wheelDelta))
+		return true
+	}
+
+	// If user is actively moving the pointer, pause this tick instead of fighting them.
+	if *hasLastCursor {
+		dx := pos.X - lastCursor.X
+		dy := pos.Y - lastCursor.Y
+		if math.Hypot(dx, dy) > 8 {
+			*lastCursor = pos
+			return false
+		}
+	}
+	*lastCursor = pos
+	*hasLastCursor = true
+
+	px, py := int(math.Round(pos.X)), int(math.Round(pos.Y))
+	if px >= s.rect.X+2 && px < s.rect.X+s.rect.W-2 && py >= s.rect.Y+2 && py < s.rect.Y+s.rect.H-2 {
+		_ = platform.SendMouseWheel(int32(wheelDelta))
+		return true
+	}
+
+	_ = platform.SendMouseWheelAt(cx, cy, int32(wheelDelta))
+	*lastCursor = core.Point{X: float64(cx), Y: float64(cy)}
+	return true
+}
+
 func (s *scrollSession) captureLoop() {
-	// Wait briefly for region overlay window teardown before grabbing the initial frame.
-	if !s.sleepOrStop(140 * time.Millisecond) {
+	// Wait for region overlay window teardown before focusing and grabbing Frame 1.
+	if !s.sleepOrStop(200 * time.Millisecond) {
 		return
 	}
 
 	cx := s.rect.X + s.rect.W/2
 	cy := s.rect.Y + s.rect.H/2
+	platform.FocusWindowAt(cx, cy)
+	if !s.sleepOrStop(90 * time.Millisecond) {
+		return
+	}
 
 	first, err := platform.CaptureRect(s.rect, false)
 	if err != nil {
@@ -236,10 +325,24 @@ func (s *scrollSession) captureLoop() {
 		return
 	}
 	s.ingestFrame(first)
-	platform.FocusWindowAt(cx, cy)
+	lastScreen := first
 
-	// Poll Esc quickly while stepping either auto-scroll or manual capture.
-	const escPoll = 55 * time.Millisecond
+	curDelta := s.initialWheelDelta()
+	delayMs := s.cfg.StepDelayMs
+	if delayMs < 120 {
+		delayMs = 340
+	}
+	baseWait := time.Duration(delayMs) * time.Millisecond
+
+	var (
+		lastCursor      core.Point
+		hasLastCursor   bool
+		overshootRetry  int
+		noMatchRun      int
+		pausedHovering  bool
+		manualCandidate *image.RGBA
+	)
+
 	for {
 		s.mu.Lock()
 		st := s.state
@@ -249,39 +352,162 @@ func (s *scrollSession) captureLoop() {
 			return
 		}
 
-		wait := 160 * time.Millisecond
-		if st == scrollStateAuto {
-			delayMs := s.cfg.StepDelayMs
-			if delayMs < 120 {
-				delayMs = 340
-			}
-			notches := s.cfg.StepNotches
-			if notches < 1 {
-				notches = 4
-			}
-			_ = platform.SendMouseWheelAt(cx, cy, -int32(notches*platform.WHEEL_DELTA))
-			wait = time.Duration(delayMs) * time.Millisecond
+		if platform.IsKeyDown(platform.VK_ESCAPE) {
+			mygo.RunOnMain(s.cancel)
+			return
 		}
 
-		elapsed := time.Duration(0)
-		for elapsed < wait {
+		if st != scrollStateAuto {
+			if !s.sleepOrStop(110 * time.Millisecond) {
+				return
+			}
 			if platform.IsKeyDown(platform.VK_ESCAPE) {
 				mygo.RunOnMain(s.cancel)
 				return
 			}
-			step := minDuration(escPoll, wait-elapsed)
-			if !s.sleepOrStop(step) {
-				return
+			probe, capErr := platform.CaptureRect(s.rect, false)
+			if capErr != nil {
+				continue
 			}
-			elapsed += step
-		}
-
-		frame, capErr := platform.CaptureRect(s.rect, false)
-		if capErr != nil {
+			if lastScreen != nil && scroll.FramesNearlyEqual(lastScreen, probe) {
+				manualCandidate = nil
+				continue
+			}
+			if manualCandidate == nil || !scroll.FramesNearlyEqual(manualCandidate, probe) {
+				manualCandidate = probe
+				continue
+			}
+			manualCandidate = nil
+			lastScreen = probe
+			s.ingestFrame(probe)
 			continue
 		}
-		s.ingestFrame(frame)
+
+		if s.isCursorOverHUD() {
+			pausedHovering = true
+			s.setStatusNote(i18n.S("鼠标位于控制栏，已暂停自动滚动", "Paused while hovering controls"))
+			if !s.sleepOrStop(120 * time.Millisecond) {
+				return
+			}
+			continue
+		}
+		if pausedHovering {
+			pausedHovering = false
+			s.setStatusNote("")
+		}
+
+		if !s.sendWheelStep(cx, cy, -curDelta, &lastCursor, &hasLastCursor) {
+			if !s.sleepOrStop(140 * time.Millisecond) {
+				return
+			}
+			continue
+		}
+
+		frame, ok := s.captureSettledFrame(lastScreen, baseWait)
+		if !ok {
+			return
+		}
+		lastScreen = frame
+		res := s.ingestFrameWithResult(frame)
+
+		switch res.Status {
+		case scroll.StepAppended:
+			overshootRetry = 0
+			noMatchRun = 0
+		case scroll.StepNoMatch:
+			noMatchRun++
+			if overshootRetry < 2 && curDelta > 60 {
+				overshootRetry++
+				curDelta = max(60, curDelta/2)
+				s.sendWheelStep(cx, cy, +curDelta, &lastCursor, &hasLastCursor)
+				backFrame, backOk := s.captureSettledFrame(lastScreen, baseWait)
+				if !backOk {
+					return
+				}
+				lastScreen = backFrame
+				backRes := s.ingestFrameWithResult(backFrame)
+				if backRes.Status == scroll.StepAppended {
+					overshootRetry = 0
+					noMatchRun = 0
+					continue
+				}
+			}
+			if noMatchRun >= 3 {
+				s.mu.Lock()
+				if !s.closed && !s.finished {
+					s.state = scrollStateManual
+					s.statusNote = i18n.S("自动对齐失败，已切为手动滚动模式", "Alignment failed; switched to manual scroll")
+				}
+				s.mu.Unlock()
+				if s.win != nil {
+					mygo.RunOnMain(func() {
+						if !s.closed && s.win != nil {
+							s.win.Invalidate()
+						}
+					})
+				}
+			}
+		default:
+			noMatchRun = 0
+		}
 	}
+}
+
+func (s *scrollSession) captureSettledFrame(prevRef *image.RGBA, baseWait time.Duration) (*image.RGBA, bool) {
+	initialWait := minDuration(baseWait, 160*time.Millisecond)
+	if !s.sleepWithEsc(initialWait) {
+		return nil, false
+	}
+
+	maxTotal := maxDuration(baseWait+260*time.Millisecond, 700*time.Millisecond)
+	elapsed := initialWait
+	var prevProbe *image.RGBA
+
+	for {
+		frame, err := platform.CaptureRect(s.rect, false)
+		if err == nil && frame != nil {
+			if prevProbe != nil && scroll.FramesNearlyEqual(prevProbe, frame) {
+				if prevRef == nil || !scroll.FramesNearlyEqual(prevRef, frame) || elapsed >= maxDuration(baseWait, 280*time.Millisecond) {
+					return frame, true
+				}
+			}
+			prevProbe = frame
+		}
+
+		if elapsed >= maxTotal {
+			if prevProbe != nil {
+				return prevProbe, true
+			}
+			frame, err := platform.CaptureRect(s.rect, false)
+			if err == nil && frame != nil {
+				return frame, true
+			}
+			return prevRef, prevRef != nil
+		}
+
+		step := minDuration(75*time.Millisecond, maxTotal-elapsed)
+		if !s.sleepWithEsc(step) {
+			return nil, false
+		}
+		elapsed += step
+	}
+}
+
+func (s *scrollSession) sleepWithEsc(d time.Duration) bool {
+	const escPoll = 50 * time.Millisecond
+	rem := d
+	for rem > 0 {
+		if platform.IsKeyDown(platform.VK_ESCAPE) {
+			mygo.RunOnMain(s.cancel)
+			return false
+		}
+		step := minDuration(escPoll, rem)
+		if !s.sleepOrStop(step) {
+			return false
+		}
+		rem -= step
+	}
+	return true
 }
 
 func (s *scrollSession) sleepOrStop(d time.Duration) bool {
@@ -305,52 +531,82 @@ func minDuration(a, b time.Duration) time.Duration {
 	return b
 }
 
+func maxDuration(a, b time.Duration) time.Duration {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 func (s *scrollSession) ingestFrame(frame *image.RGBA) {
+	_ = s.ingestFrameWithResult(frame)
+}
+
+func (s *scrollSession) ingestFrameWithResult(frame *image.RGBA) scroll.StepResult {
+	s.stitchMu.Lock()
 	res := s.stitcher.AddFrame(frame)
 	thumb := s.stitcher.PreviewThumbnail(scrollPreviewW, scrollPreviewH)
+	totalW := s.stitcher.Width()
+	frameCnt := s.stitcher.FrameCount()
+	unchangedCnt := s.stitcher.UnchangedCount()
+	s.stitchMu.Unlock()
+
 	canvas := makePreviewCanvas(thumb)
+	headless := s.plugin == nil || s.plugin.headless()
 
 	s.mu.Lock()
 	if s.closed || s.finished {
 		s.mu.Unlock()
-		return
+		return res
 	}
-	s.totalW = s.stitcher.Width()
+	s.totalW = totalW
 	s.totalH = res.TotalHeight
-	s.frameCount = s.stitcher.FrameCount()
+	s.frameCount = frameCnt
+	s.pendingThumb = canvas
 
 	switch res.Status {
 	case scroll.StepAppended:
 		s.statusNote = ""
 	case scroll.StepUnchanged:
-		if s.state == scrollStateAuto && s.stitcher.UnchangedCount() >= 3 {
+		if s.state == scrollStateAuto && unchangedCnt >= 3 {
 			s.state = scrollStateBottom
-			s.statusNote = i18n.S("已自动停在页面底部，可直接完成或手动微调", "Stopped at bottom; finish or scroll manually")
+			s.statusNote = i18n.S("已停在页面底部，可完成或手动滚动", "At page bottom; finish or scroll manually")
 		}
 	case scroll.StepMaxHeight:
 		s.state = scrollStateMaxHeight
 		s.statusNote = i18n.S("已达到最大拼接高度限制", "Reached maximum scroll height")
 	case scroll.StepNoMatch:
-		s.statusNote = i18n.S("滑动过快未对齐，可放慢或手动回滚一点", "Scrolled too fast; slow down slightly")
+		s.statusNote = i18n.S("滑动较快未对齐，正在微调回滚", "Scroll jump too large; adjusting")
 	}
 	s.mu.Unlock()
 
-	if s.win != nil && (s.plugin == nil || !s.plugin.headless()) && !s.uiSyncQueued.Swap(true) {
-		mygo.RunOnMain(func() {
-			s.uiSyncQueued.Store(false)
-			if s.closed {
-				return
-			}
-			if s.thumbBitmap != nil && canvas != nil {
-				s.thumbBitmap.Update(canvas)
-			}
-			if s.win != nil {
-				s.win.Invalidate()
-			}
-		})
+	if s.win != nil && !headless {
+		if !s.uiSyncQueued.Swap(true) {
+			mygo.RunOnMain(func() {
+				s.uiSyncQueued.Store(false)
+				if s.closed {
+					return
+				}
+				s.mu.Lock()
+				nextThumb := s.pendingThumb
+				s.pendingThumb = nil
+				s.mu.Unlock()
+				if nextThumb != nil && s.thumbBitmap != nil {
+					s.thumbMu.Lock()
+					s.thumbBitmap.Update(nextThumb)
+					s.thumbMu.Unlock()
+				}
+				if s.win != nil {
+					s.win.Invalidate()
+				}
+			})
+		}
 	} else if s.thumbBitmap != nil && canvas != nil {
+		s.thumbMu.Lock()
 		s.thumbBitmap.Update(canvas)
+		s.thumbMu.Unlock()
 	}
+	return res
 }
 
 func makePreviewCanvas(thumb *image.RGBA) *image.RGBA {
@@ -383,7 +639,7 @@ func (s *scrollSession) togglePause() {
 	s.mu.Lock()
 	if s.state == scrollStateAuto {
 		s.state = scrollStateManual
-		s.statusNote = i18n.S("已暂停自动滚轮，可手动滚动区域继续拼接", "Auto-scroll paused; scroll manually to keep stitching")
+		s.statusNote = i18n.S("已暂停自动滚轮，可手动滚动继续", "Auto-scroll paused; scroll manually")
 	} else if s.state != scrollStateMaxHeight {
 		s.state = scrollStateAuto
 		s.statusNote = ""
@@ -409,9 +665,19 @@ func (s *scrollSession) finish(target string) {
 	s.mu.Unlock()
 
 	s.signalStop()
+	s.stitchMu.Lock()
 	img := s.stitcher.Result()
+	frameCnt := s.stitcher.FrameCount()
+	fixTop, fixBot := s.stitcher.FixedBands()
+	actX0, actX1 := s.stitcher.ActiveSpan()
+	s.stitchMu.Unlock()
+
 	plug := s.plugin
 	headless := plug == nil || plug.headless()
+	if plug != nil && plug.log() != nil && img != nil {
+		plug.log().Infof("长截图完成: %dx%d frames=%d fixedTop=%d fixedBottom=%d activeX=%d..%d target=%s",
+			img.Bounds().Dx(), img.Bounds().Dy(), frameCnt, fixTop, fixBot, actX0, actX1, target)
+	}
 	s.closeWindow()
 
 	if img == nil || plug == nil || plug.capture == nil {
@@ -481,47 +747,55 @@ func (s *scrollSession) view(c *ui.Context) {
 		return
 	}
 
-	pal := applyDarkOverlayTheme(c)
+	pal := pureui.ApplyTheme(c)
 	badgeText, dotCol := scrollStateMeta(st, pal)
 
+	rootBg := pal.BgElevated
+	if pal.Vibrant {
+		rootBg = ui.Transparent
+	}
 	root := ui.Column(c).Fill().Padding(12).Gap(8).
-		Background(ui.RGBA(14, 17, 24, 0.96)).
-		Border(1, pal.HudBorder).
-		Radius(12)
+		Background(rootBg).
+		Border(1, pal.BorderStrong).
+		InsetShadow(0, 1, 0, 0, pal.Specular).
+		Radius(12).
+		Clip()
 
 	root.Children(func() {
 		// Header bar: dot + title + state pill (draggable region)
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).DragWindow().Children(func() {
 			ui.Box(c).Size(7, 7).Radius(3.5).Background(dotCol).Shrink(0)
-			ui.Text(c, i18n.S("滚动长截图", "Scrolling")).FontSize(12).FontWeight(600).SingleLine().TextColor(pal.HudText)
+			ui.Text(c, i18n.S("滚动长截图", "Scrolling")).FontSize(12).FontWeight(600).SingleLine().TextColor(pal.Text)
 			ui.Spacer(c)
-			ui.Row(c).Padding(2, 7).Radius(999).Background(pal.HudWell).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row(c).Padding(2, 7).Radius(999).Background(pal.ControlBg).Border(1, pal.Border).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, badgeText).FontSize(10).FontWeight(600).SingleLine().TextColor(dotCol)
 			})
 		})
 
 		// Dimensions & frame telemetry
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("%d × %d px", w, h)).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudText)
+			ui.Text(c, fmt.Sprintf("%d × %d px", w, h)).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Text)
 			ui.Spacer(c)
-			ui.Text(c, i18n.F("%d 帧", "%d frames", n)).FontSize(10.5).SingleLine().TextColor(pal.HudMuted)
+			ui.Text(c, i18n.F("%d 帧", "%d frames", n)).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
 		})
 
 		// Live preview canvas
 		ui.Box(c).FillWidth().Height(scrollPreviewH).Radius(8).Clip().
-			Background(ui.RGB(18, 22, 32)).
-			Border(1, ui.RGBA(255, 255, 255, 0.12)).
+			Background(pal.BgInset).
+			Border(1, pal.Border).
 			Draw(func(p *ui.Painter, r ui.Rect) {
 				if s.thumbBitmap != nil {
+					s.thumbMu.Lock()
 					p.Image(s.thumbBitmap, r, ui.Contain)
+					s.thumbMu.Unlock()
 				}
 			})
 
 		if note != "" {
-			ui.Text(c, note).FontSize(10).SingleLine().TextColor(pal.Warning)
+			ui.Text(c, note).FontSize(10).SingleLine().Shrink(1).MinWidth(0).TextColor(pal.Warning)
 		} else {
 			ui.Text(c, i18n.S("Esc 取消 · 可随时手动滚轮微调", "Esc cancel · Scroll manually anytime")).
-				FontSize(10).SingleLine().TextColor(pal.HudMuted)
+				FontSize(10).SingleLine().Shrink(1).MinWidth(0).TextColor(pal.TextMuted)
 		}
 
 		// Row 1: Pause/Resume + Copy + Save + Pin
@@ -565,33 +839,36 @@ func scrollStateMeta(st scrollState, pal pureui.Palette) (string, ui.Color) {
 	case scrollStateAuto:
 		return i18n.S("自动滚动", "Auto"), pal.Success
 	case scrollStateManual:
-		return i18n.S("手动滚动", "Manual"), pal.AccentHover
+		return i18n.S("手动滚动", "Manual"), pal.Accent
 	case scrollStateBottom:
 		return i18n.S("已触底", "Bottom"), pal.Success
 	case scrollStateMaxHeight:
 		return i18n.S("已达上限", "Max"), pal.Warning
 	default:
-		return i18n.S("准备中", "Ready"), pal.HudMuted
+		return i18n.S("准备中", "Ready"), pal.TextMuted
 	}
 }
 
 func scrollPillBtn(c *ui.Context, icon *ui.SVG, label string, pal pureui.Palette, danger, disabled bool, fn func()) ui.Element {
-	b := ui.ButtonBase(c).Height(26).Padding(0, 7).Radius(7).Gap(4).Center().Label(label)
-	bg := pal.HudWell
-	fg := pal.HudText
+	b := ui.ButtonBase(c).Height(26).Padding(0, 7).Radius(7).Gap(4).Center().Label(label).
+		Border(1, pal.Border).Transition(pureui.HoverTransition)
+	bg := pal.ControlBg
+	fg := pal.Text
 	switch {
 	case disabled:
-		fg = pal.HudMuted
+		fg = pal.TextMuted
 	case danger && b.Pressed():
-		bg = pal.Danger.Alpha(0.32)
-		fg = ui.RGB(254, 180, 180)
+		bg = pal.Danger.Alpha(0.28)
+		fg = pal.Danger
+		b.Border(1, pal.Danger.Alpha(0.5))
 	case danger && b.Hovered():
-		bg = pal.Danger.Alpha(0.22)
-		fg = ui.RGB(254, 165, 165)
+		bg = pal.DangerSoft
+		fg = pal.Danger
+		b.Border(1, pal.Danger.Alpha(0.4))
 	case b.Pressed():
-		bg = ui.RGBA(255, 255, 255, 0.20)
+		bg = pal.CardActive
 	case b.Hovered():
-		bg = ui.RGBA(255, 255, 255, 0.14)
+		bg = pal.CardHover
 	}
 	b.Background(bg)
 	b.Children(func() {

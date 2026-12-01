@@ -560,7 +560,7 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 					ui.Text(c, i18n.F("默认 %s", "Default: %s", spec.DefaultGesture)).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
 				}
 			})
-			ui.TextInput(c, &entry.draft).Width(148).Label(i18n.S("快捷键：", "Shortcut: ") + spec.Label).Border(0, ui.Transparent).FocusRing(false)
+			ui.TextInput(c, &entry.draft).Width(148).Label(i18n.S("快捷键：", "Shortcut: ")+spec.Label).Border(0, ui.Transparent).FocusRing(false)
 
 			recBtn := ui.ButtonBase(c).Padding(5, 11).Radius(7).Gap(5).AlignItems(ui.Center).Shrink(0).
 				Label(i18n.S("录制", "Record ") + spec.Label).Tooltip(i18n.S("按下组合键录制热键", "Press key combination to record")).
@@ -715,6 +715,7 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 			{"purevideo", "PureVideo", core.ModuleVideo, "PureVideo", i18n.S("内置 libmpv 硬件解码，支持 21 种常见视频格式与外挂字幕", "Built-in libmpv hardware decoding for 21 formats & external subtitles"), h.app.compiled.Video, &h.modDraft.Video},
 			{"purezip", "PureZip", core.ModuleZip, "PureZip", i18n.S("浏览/智能解压/多线程压缩/加密/右键菜单与文件关联", "Browse, smart extract, multi-threaded compress, encrypt & shell integration"), h.app.compiled.Zip, &h.modDraft.Zip},
 			{"puremonitor", "PureMonitor", core.ModuleMonitor, "PureMonitor", i18n.S("任务栏/悬浮窗系统状态监控、硬件配置详情与游戏帧率 HUD", "Taskbar/floating system monitor, hardware specs & game FPS HUD"), h.app.compiled.Monitor, &h.modDraft.Monitor},
+			{"purefind", "PureFind", core.ModuleFind, "PureFind", i18n.S("全盘文件与应用极速搜索（自研 NTFS USN 引擎与拼音检索）", "Instant global file & app search with native NTFS USN engine & Pinyin"), h.app.compiled.Find, &h.modDraft.Find},
 		}
 		installed := h.app.InstalledModules()
 		seen := map[string]bool{}
@@ -1183,7 +1184,7 @@ func (h *settingsView) save(c *ui.Context) {
 	nextHost.Update.DownloadSource = h.hostDraft.Update.DownloadSource
 	if !h.app.custom {
 		installed := h.app.InstalledModules()
-		for _, mod := range []core.ModuleID{core.ModuleCapture, core.ModuleRecord, core.ModuleHistory, core.ModuleViewer, core.ModuleVideo, core.ModuleZip, core.ModuleMonitor} {
+		for _, mod := range []core.ModuleID{core.ModuleCapture, core.ModuleRecord, core.ModuleHistory, core.ModuleViewer, core.ModuleVideo, core.ModuleZip, core.ModuleMonitor, core.ModuleFind} {
 			if installed.Enabled(mod) {
 				nextHost.SetModuleDisabled(mod, !h.modDraft.Enabled(mod))
 			}

@@ -33,6 +33,7 @@ const (
 	CmdOpenMonitor           Command = "open-monitor"
 	CmdToggleMonitorOverlay  Command = "toggle-monitor"
 	CmdToggleGameHUD         Command = "toggle-game-hud"
+	CmdOpenFind              Command = "open-find"
 	CmdOpenZip               Command = "open-zip"
 	CmdExtractSmart          Command = "extract-smart"
 	CmdExtractHere           Command = "extract-here"
@@ -75,6 +76,7 @@ var Verbs = []Verb{
 	{"--toggle-monitor", CmdToggleMonitorOverlay, "Show or hide system monitor overlays"},
 	{"--toggle-game-hud", CmdToggleGameHUD, "Show or hide in-game FPS HUD"},
 	{"--toggle-space-preview", CmdToggleSpacePreview, "Toggle Explorer spacebar preview"},
+	{"--find", CmdOpenFind, "Open PureFind instant global search"},
 	{"--zip", CmdOpenZip, "Open PureZip archive manager (optional archive path)"},
 	{"--extract-smart", CmdExtractSmart, "Smart extract: auto-detect root folder"},
 	{"--extract-here", CmdExtractHere, "Extract to current archive directory"},
@@ -130,6 +132,8 @@ func (v Verb) LocalizedDescription() string {
 		return i18n.S("显示/隐藏游戏帧率 HUD", "Show or hide in-game FPS HUD")
 	case CmdToggleSpacePreview:
 		return i18n.S("开启/关闭资源管理器空格预览", "Toggle Explorer spacebar preview")
+	case CmdOpenFind:
+		return i18n.S("打开 PureFind 极速全局搜索（可后接初始关键词）", "Open PureFind instant global search (optional initial query)")
 	case CmdOpenZip:
 		return i18n.S("打开 PureZip 压缩管理器（可后接压缩文件路径）", "Open PureZip archive manager (optional archive path)")
 	case CmdExtractSmart:
@@ -227,6 +231,12 @@ func ParseArgs(args []string) LaunchRequest {
 			req.Paths = append(req.Paths, strings.TrimSpace(arg[len("--video="):]))
 			continue
 		}
+		if len(arg) > len("--find=") && strings.EqualFold(arg[:len("--find=")], "--find=") {
+			req.Command = CmdOpenFind
+			req.HasCommand = true
+			req.Paths = append(req.Paths, strings.TrimSpace(arg[len("--find="):]))
+			continue
+		}
 		matched := false
 		for _, v := range Verbs {
 			if strings.EqualFold(arg, v.Arg) {
@@ -259,7 +269,7 @@ func ParseArgs(args []string) LaunchRequest {
 // TakesPaths reports whether cmd consumes the request's positional paths.
 func (c Command) TakesPaths() bool {
 	switch c {
-	case CmdOpenViewer, CmdOpenVideo, CmdOpenZip, CmdExtractSmart, CmdExtractHere, CmdExtractTo,
+	case CmdOpenViewer, CmdOpenVideo, CmdOpenFind, CmdOpenZip, CmdExtractSmart, CmdExtractHere, CmdExtractTo,
 		CmdExtractDialog, CmdCompress, CmdCompressZip, CmdCompress7z, CmdTestArchive:
 		return true
 	}

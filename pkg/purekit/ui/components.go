@@ -36,7 +36,7 @@ func WindowTitleBar(c *ui.Context, pal Palette, icon *ui.SVG, gradStart, gradEnd
 	if bar.Right <= 0 {
 		padRight = 14
 	}
-	return ui.Row(c).Height(h).FillWidth().Padding(0, padRight, 0, padLeft).Gap(8).AlignItems(ui.Center).DragWindow().Children(func() {
+	return ui.Row(c).Height(h).FillWidth().Shrink(0).Padding(0, padRight, 0, padLeft).Gap(8).AlignItems(ui.Center).DragWindow().Children(func() {
 		if icon != nil {
 			ui.Box(c).Size(20, 20).Radius(6).Gradient(gradStart, gradEnd, 135).
 				InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).Center().Shrink(0).Children(func() {

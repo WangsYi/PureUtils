@@ -19,6 +19,7 @@ const (
 	PluginPureZip     = "purezip"
 	PluginPureVideo   = "purevideo"
 	PluginPureMonitor = "puremonitor"
+	PluginPureFind    = "purefind"
 
 	CurrentSchemaVersion = 2
 )

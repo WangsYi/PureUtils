@@ -289,3 +289,14 @@ func TrimWorkingSet() {
 	runtime.GC()
 	debug.FreeOSMemory()
 }
+
+// TrimProcessWorkingSet performs a full GC + heap return and asks Windows to
+// trim cold resident working-set pages after extended idle periods.
+func TrimProcessWorkingSet() {
+	runtime.GC()
+	debug.FreeOSMemory()
+	h, _, _ := procGetCurrentProcess.Call()
+	if h != 0 {
+		procSetProcessWorkingSetSize.Call(h, ^uintptr(0), ^uintptr(0))
+	}
+}

@@ -88,8 +88,8 @@ func TestCaptureDIBSectionAndDDB(t *testing.T) {
 	srcPixels := unsafe.Slice((*byte)(unsafe.Pointer(bitsPtr)), w*h*4)
 	for i := 0; i < w*h; i++ {
 		srcPixels[i*4+0] = byte(i & 0xFF) // B
-		srcPixels[i*4+1] = 0x55            // G
-		srcPixels[i*4+2] = 0xAA            // R
+		srcPixels[i*4+1] = 0x55           // G
+		srcPixels[i*4+2] = 0xAA           // R
 		srcPixels[i*4+3] = 0x00
 	}
 	_, _, _ = procGdiFlush.Call()

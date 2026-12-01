@@ -43,9 +43,10 @@ const (
 
 	FlagLosslessRaw uint32 = 1 << 0
 
-	defaultEngineTag   = "purerecord-engine"
-	defaultEngineAsset = "purerecord-engine-x64.7z"
-	defaultEngineAPI   = "https://api.github.com/repos/WangsYi/PureUtils/releases/tags/purerecord-engine"
+	defaultEngineTag      = "purerecord-engine"
+	defaultEngineAsset    = "purerecord-engine-x64.7z"
+	defaultEngineAPI      = "https://api.github.com/repos/WangsYi/PureUtils/releases/tags/purerecord-engine"
+	engineIdleUnloadDelay = 60 * time.Second
 )
 
 // C ABI mirrors matching tools/build-purerecord-engine/purerecord_engine.h (Win64 alignment).
@@ -116,25 +117,32 @@ type preGIFOpts struct {
 	MaxColors int32
 }
 
+type engineProcs struct {
+	apiVersion     uintptr
+	capabilities   uintptr
+	lastError      uintptr
+	sessionCreate  uintptr
+	sessionStart   uintptr
+	sessionPause   uintptr
+	sessionStop    uintptr
+	sessionStats   uintptr
+	sessionDestroy uintptr
+	probeMedia     uintptr
+	transcodeMP4   uintptr
+	transcodeGIF   uintptr
+}
+
 var (
 	engineMu         sync.Mutex
 	engineLoaded     bool
 	engineCaps       uint32
 	engineCapsLoaded bool
 	enginePluginDir  string
-
-	preAPIVersion     *syscall.LazyProc
-	preCapabilities   *syscall.LazyProc
-	preLastError      *syscall.LazyProc
-	preSessionCreate  *syscall.LazyProc
-	preSessionStart   *syscall.LazyProc
-	preSessionPause   *syscall.LazyProc
-	preSessionStop    *syscall.LazyProc
-	preSessionStats   *syscall.LazyProc
-	preSessionDestroy *syscall.LazyProc
-	preProbeMedia     *syscall.LazyProc
-	preTranscodeMP4   *syscall.LazyProc
-	preTranscodeGIF   *syscall.LazyProc
+	engineHandle     windows.Handle
+	engineP          engineProcs
+	engineRefs       int
+	engineIdleTimer  *time.Timer
+	engineTimerGen   uint64
 )
 
 // SetEnginePluginDir records PureRecord's plugin data directory as a runtime DLL search location.
@@ -144,26 +152,71 @@ func SetEnginePluginDir(dir string) {
 	engineMu.Unlock()
 }
 
-// ResetEngineLoader clears cached LazyDLL bindings so a freshly downloaded DLL can be loaded.
-func ResetEngineLoader() {
-	engineMu.Lock()
+func stopEngineIdleTimerLocked() {
+	engineTimerGen++
+	if engineIdleTimer != nil {
+		engineIdleTimer.Stop()
+		engineIdleTimer = nil
+	}
+}
+
+func scheduleEngineIdleTimerLocked(delay time.Duration) {
+	if delay <= 0 {
+		delay = engineIdleUnloadDelay
+	}
+	engineTimerGen++
+	gen := engineTimerGen
+	if engineIdleTimer != nil {
+		engineIdleTimer.Stop()
+	}
+	engineIdleTimer = time.AfterFunc(delay, func() {
+		engineMu.Lock()
+		defer engineMu.Unlock()
+		if gen != engineTimerGen || !engineLoaded || engineRefs > 0 {
+			return
+		}
+		engineIdleTimer = nil
+		unloadEngineLocked()
+	})
+}
+
+func unloadEngineLocked() bool {
+	if !engineLoaded || engineRefs > 0 {
+		return false
+	}
+	h := engineHandle
+	engineHandle = 0
+	engineP = engineProcs{}
 	engineLoaded = false
 	engineCaps = 0
 	engineCapsLoaded = false
-	preAPIVersion = nil
-	preCapabilities = nil
-	preLastError = nil
-	preSessionCreate = nil
-	preSessionStart = nil
-	preSessionPause = nil
-	preSessionStop = nil
-	preSessionStats = nil
-	preSessionDestroy = nil
-	preProbeMedia = nil
-	preTranscodeMP4 = nil
-	preTranscodeGIF = nil
+	if h != 0 {
+		_ = windows.FreeLibrary(h)
+	}
+	return true
+}
+
+// ResetEngineLoader unloads idle DLL bindings so a freshly downloaded DLL can be loaded.
+func ResetEngineLoader() {
+	engineMu.Lock()
+	stopEngineIdleTimerLocked()
+	if engineRefs == 0 {
+		unloadEngineLocked()
+	} else {
+		engineCaps = 0
+		engineCapsLoaded = false
+	}
 	engineMu.Unlock()
 	ResetBackendProbeCache()
+}
+
+// UnloadEngine frees purerecord_engine.dll via FreeLibrary when no active recording
+// or transcoding session holds references.
+func UnloadEngine() bool {
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	stopEngineIdleTimerLocked()
+	return unloadEngineLocked()
 }
 
 // EngineLoadedFast reports whether purerecord_engine.dll has already been loaded in-process
@@ -257,10 +310,7 @@ func ProbeEngine(dllPath string) (apiVer, caps uint32, err error) {
 	return uint32(verRet), uint32(capsRet), nil
 }
 
-// LoadEngine locates and binds purerecord_engine.dll lazily without cgo.
-func LoadEngine() error {
-	engineMu.Lock()
-	defer engineMu.Unlock()
+func loadEngineLocked() error {
 	if engineLoaded {
 		return nil
 	}
@@ -272,57 +322,56 @@ func LoadEngine() error {
 				continue
 			}
 		}
-		dll := syscall.NewLazyDLL(cand)
-		pVer := dll.NewProc("pre_api_version")
-		if err := pVer.Find(); err != nil {
+		h, err := windows.LoadLibrary(cand)
+		if err != nil {
 			lastErr = err
 			continue
 		}
-		procs := []*syscall.LazyProc{
-			pVer,
-			dll.NewProc("pre_capabilities"),
-			dll.NewProc("pre_last_error"),
-			dll.NewProc("pre_session_create"),
-			dll.NewProc("pre_session_start"),
-			dll.NewProc("pre_session_pause"),
-			dll.NewProc("pre_session_stop"),
-			dll.NewProc("pre_session_stats"),
-			dll.NewProc("pre_session_destroy"),
-			dll.NewProc("pre_probe_media"),
-			dll.NewProc("pre_transcode_mp4"),
-			dll.NewProc("pre_transcode_gif"),
+		var p engineProcs
+		specs := []struct {
+			name string
+			dst  *uintptr
+		}{
+			{"pre_api_version", &p.apiVersion},
+			{"pre_capabilities", &p.capabilities},
+			{"pre_last_error", &p.lastError},
+			{"pre_session_create", &p.sessionCreate},
+			{"pre_session_start", &p.sessionStart},
+			{"pre_session_pause", &p.sessionPause},
+			{"pre_session_stop", &p.sessionStop},
+			{"pre_session_stats", &p.sessionStats},
+			{"pre_session_destroy", &p.sessionDestroy},
+			{"pre_probe_media", &p.probeMedia},
+			{"pre_transcode_mp4", &p.transcodeMP4},
+			{"pre_transcode_gif", &p.transcodeGIF},
 		}
 		var missing error
-		for _, p := range procs {
-			if err := p.Find(); err != nil {
-				missing = err
+		for _, sp := range specs {
+			addr, gerr := windows.GetProcAddress(h, sp.name)
+			if gerr != nil || addr == 0 {
+				if gerr == nil {
+					gerr = fmt.Errorf("purerecord_engine missing export %s", sp.name)
+				}
+				missing = gerr
 				break
 			}
+			*sp.dst = addr
 		}
 		if missing != nil {
+			_ = windows.FreeLibrary(h)
 			lastErr = missing
 			continue
 		}
-		verRet, _, _ := pVer.Call()
+		verRet, _, _ := syscall.SyscallN(p.apiVersion)
 		if uint32(verRet) != EngineAPIVersion {
+			_ = windows.FreeLibrary(h)
 			lastErr = fmt.Errorf("purerecord_engine API mismatch: 0x%08X", uint32(verRet))
 			continue
 		}
 
-		capsRet, _, _ := procs[1].Call()
-
-		preAPIVersion = procs[0]
-		preCapabilities = procs[1]
-		preLastError = procs[2]
-		preSessionCreate = procs[3]
-		preSessionStart = procs[4]
-		preSessionPause = procs[5]
-		preSessionStop = procs[6]
-		preSessionStats = procs[7]
-		preSessionDestroy = procs[8]
-		preProbeMedia = procs[9]
-		preTranscodeMP4 = procs[10]
-		preTranscodeGIF = procs[11]
+		capsRet, _, _ := syscall.SyscallN(p.capabilities)
+		engineHandle = h
+		engineP = p
 		engineCaps = uint32(capsRet)
 		engineCapsLoaded = true
 		engineLoaded = true
@@ -332,6 +381,42 @@ func LoadEngine() error {
 		lastErr = errors.New("purerecord_engine.dll not found")
 	}
 	return lastErr
+}
+
+// LoadEngine locates and binds purerecord_engine.dll lazily without cgo.
+func LoadEngine() error {
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	if err := loadEngineLocked(); err != nil {
+		return err
+	}
+	stopEngineIdleTimerLocked()
+	if engineRefs == 0 {
+		scheduleEngineIdleTimerLocked(engineIdleUnloadDelay)
+	}
+	return nil
+}
+
+func acquireEngine() (engineProcs, error) {
+	engineMu.Lock()
+	defer engineMu.Unlock()
+	if err := loadEngineLocked(); err != nil {
+		return engineProcs{}, err
+	}
+	stopEngineIdleTimerLocked()
+	engineRefs++
+	return engineP, nil
+}
+
+func releaseEngine() {
+	engineMu.Lock()
+	if engineRefs > 0 {
+		engineRefs--
+	}
+	if engineRefs == 0 && engineLoaded {
+		scheduleEngineIdleTimerLocked(engineIdleUnloadDelay)
+	}
+	engineMu.Unlock()
 }
 
 // EngineAvailable reports whether native purerecord_engine.dll is loaded and ready.
@@ -349,9 +434,11 @@ func EngineCapabilities() uint32 {
 	}
 	engineMu.Unlock()
 
-	if err := LoadEngine(); err != nil {
+	p, err := acquireEngine()
+	if err != nil {
 		return 0
 	}
+	defer releaseEngine()
 
 	engineMu.Lock()
 	if engineLoaded && engineCapsLoaded {
@@ -359,12 +446,12 @@ func EngineCapabilities() uint32 {
 		engineMu.Unlock()
 		return caps
 	}
-	proc := preCapabilities
 	engineMu.Unlock()
-	if proc == nil {
+
+	if p.capabilities == 0 {
 		return 0
 	}
-	v, _, _ := proc.Call()
+	v, _, _ := syscall.SyscallN(p.capabilities)
 	caps := uint32(v)
 	engineMu.Lock()
 	if engineLoaded {
@@ -375,9 +462,9 @@ func EngineCapabilities() uint32 {
 	return caps
 }
 
-func engineError(fallbackCode int32) error {
-	if preLastError != nil {
-		ptr, _, _ := preLastError.Call()
+func engineError(p engineProcs, fallbackCode int32) error {
+	if p.lastError != 0 {
+		ptr, _, _ := syscall.SyscallN(p.lastError)
 		if ptr != 0 {
 			msg := strings.TrimSpace(windows.BytePtrToString((*byte)(unsafe.Pointer(ptr))))
 			if msg != "" {
@@ -398,22 +485,26 @@ func cstr(buf []byte) string {
 }
 
 func nativeProbeMedia(path string) (MediaInfo, error) {
-	if err := LoadEngine(); err != nil {
+	p, err := acquireEngine()
+	if err != nil {
 		return MediaInfo{}, err
 	}
+	defer releaseEngine()
+
 	pBytes, err := windows.BytePtrFromString(path)
 	if err != nil {
 		return MediaInfo{}, err
 	}
 	var raw preMediaInfo
 	raw.Size = uint32(unsafe.Sizeof(raw))
-	rc, _, _ := preProbeMedia.Call(
+	rc, _, _ := syscall.SyscallN(
+		p.probeMedia,
 		uintptr(unsafe.Pointer(pBytes)),
 		uintptr(unsafe.Pointer(&raw)),
 	)
 	runtime.KeepAlive(pBytes)
 	if int32(rc) != 0 {
-		return MediaInfo{}, engineError(int32(rc))
+		return MediaInfo{}, engineError(p, int32(rc))
 	}
 	return MediaInfo{
 		Width:       int(raw.Width),
@@ -430,9 +521,12 @@ func nativeProbeMedia(path string) (MediaInfo, error) {
 }
 
 func nativeTranscodeMP4(inPath, outPath string, plan MP4TranscodePlan, preferHW bool) error {
-	if err := LoadEngine(); err != nil {
+	p, err := acquireEngine()
+	if err != nil {
 		return err
 	}
+	defer releaseEngine()
+
 	inBytes, err := windows.BytePtrFromString(inPath)
 	if err != nil {
 		return err
@@ -455,7 +549,8 @@ func nativeTranscodeMP4(inPath, outPath string, plan MP4TranscodePlan, preferHW 
 		CRF:               int32(plan.CRF),
 		PreferHardwareEnc: hw,
 	}
-	rc, _, _ := preTranscodeMP4.Call(
+	rc, _, _ := syscall.SyscallN(
+		p.transcodeMP4,
 		uintptr(unsafe.Pointer(inBytes)),
 		uintptr(unsafe.Pointer(outBytes)),
 		uintptr(unsafe.Pointer(&opts)),
@@ -463,15 +558,18 @@ func nativeTranscodeMP4(inPath, outPath string, plan MP4TranscodePlan, preferHW 
 	runtime.KeepAlive(inBytes)
 	runtime.KeepAlive(outBytes)
 	if int32(rc) != 0 {
-		return engineError(int32(rc))
+		return engineError(p, int32(rc))
 	}
 	return nil
 }
 
 func nativeTranscodeGIF(inPath, outPath string, plan GIFTranscodePlan) error {
-	if err := LoadEngine(); err != nil {
+	p, err := acquireEngine()
+	if err != nil {
 		return err
 	}
+	defer releaseEngine()
+
 	inBytes, err := windows.BytePtrFromString(inPath)
 	if err != nil {
 		return err
@@ -486,7 +584,8 @@ func nativeTranscodeGIF(inPath, outPath string, plan GIFTranscodePlan) error {
 		FPS:       int32(plan.FPS),
 		MaxColors: int32(plan.MaxColors),
 	}
-	rc, _, _ := preTranscodeGIF.Call(
+	rc, _, _ := syscall.SyscallN(
+		p.transcodeGIF,
 		uintptr(unsafe.Pointer(inBytes)),
 		uintptr(unsafe.Pointer(outBytes)),
 		uintptr(unsafe.Pointer(&opts)),
@@ -494,7 +593,7 @@ func nativeTranscodeGIF(inPath, outPath string, plan GIFTranscodePlan) error {
 	runtime.KeepAlive(inBytes)
 	runtime.KeepAlive(outBytes)
 	if int32(rc) != 0 {
-		return engineError(int32(rc))
+		return engineError(p, int32(rc))
 	}
 	return nil
 }

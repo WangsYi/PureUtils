@@ -472,3 +472,47 @@ func TestEnginePeekFastAndWarmupAsyncCaching(t *testing.T) {
 		}
 	}
 }
+
+func TestEngineUnloadAndReloadRoundTrip(t *testing.T) {
+	ResetEngineLoader()
+	defer ResetEngineLoader()
+
+	if !HasEngineDLLFile() && !EngineAvailable() {
+		t.Skip("purerecord_engine.dll not found; skipping unload/reload round-trip test")
+	}
+
+	if err := LoadEngine(); err != nil {
+		t.Fatalf("LoadEngine: %v", err)
+	}
+	if loaded, _ := EngineLoadedFast(); !loaded {
+		t.Fatal("expected EngineLoadedFast() == true after LoadEngine")
+	}
+	if !UnloadEngine() {
+		t.Fatal("expected UnloadEngine() == true when idle")
+	}
+	if loaded, _ := EngineLoadedFast(); loaded {
+		t.Fatal("expected EngineLoadedFast() == false right after UnloadEngine")
+	}
+
+	if _, err := acquireEngine(); err != nil {
+		t.Fatalf("acquireEngine: %v", err)
+	}
+	if UnloadEngine() {
+		releaseEngine()
+		t.Fatal("expected UnloadEngine() == false while active reference is held")
+	}
+	releaseEngine()
+	if !UnloadEngine() {
+		t.Fatal("expected UnloadEngine() == true after releasing reference")
+	}
+
+	if err := LoadEngine(); err != nil {
+		t.Fatalf("reload LoadEngine: %v", err)
+	}
+	if caps := EngineCapabilities(); caps == 0 {
+		t.Fatal("expected non-zero EngineCapabilities after reload")
+	}
+	if !UnloadEngine() {
+		t.Fatal("expected final UnloadEngine() == true")
+	}
+}

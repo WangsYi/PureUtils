@@ -113,22 +113,22 @@ func newTestHost(t *testing.T) *mockHost {
 	}
 }
 
-func (h *mockHost) Config(id string) config.Section            { return h.cfgMgr.Section(id) }
-func (h *mockHost) HostConfig() config.HostConfig              { return h.hostCfg.Clone() }
+func (h *mockHost) Config(id string) config.Section          { return h.cfgMgr.Section(id) }
+func (h *mockHost) HostConfig() config.HostConfig            { return h.hostCfg.Clone() }
 func (h *mockHost) SaveHostConfig(c config.HostConfig) error { h.hostCfg = c.Clone(); return nil }
-func (h *mockHost) Storage(id string) storage.PluginStorage    { return h.storeMgr.Plugin(id) }
-func (h *mockHost) Clipboard() clipboard.Service               { return h.clip }
-func (h *mockHost) Bus() *purekit.Bus                          { return h.bus }
-func (h *mockHost) Log() *core.Logger                          { return nil }
-func (h *mockHost) Notify(title, body string)                  { h.notices = append(h.notices, title+": "+body) }
-func (h *mockHost) Headless() bool                             { return true }
-func (h *mockHost) Paths() core.Paths                          { return h.paths }
-func (h *mockHost) ModuleEnabled(id core.ModuleID) bool        { return true }
-func (h *mockHost) ReloadHotkeys()                             {}
-func (h *mockHost) RebuildTray()                               { h.rebuilds++ }
-func (h *mockHost) OpenSettings(string)                        {}
-func (h *mockHost) ExecuteCommand(core.Command, ...string)     {}
-func (h *mockHost) HotkeyError(core.Command) string            { return "" }
+func (h *mockHost) Storage(id string) storage.PluginStorage  { return h.storeMgr.Plugin(id) }
+func (h *mockHost) Clipboard() clipboard.Service             { return h.clip }
+func (h *mockHost) Bus() *purekit.Bus                        { return h.bus }
+func (h *mockHost) Log() *core.Logger                        { return nil }
+func (h *mockHost) Notify(title, body string)                { h.notices = append(h.notices, title+": "+body) }
+func (h *mockHost) Headless() bool                           { return true }
+func (h *mockHost) Paths() core.Paths                        { return h.paths }
+func (h *mockHost) ModuleEnabled(id core.ModuleID) bool      { return true }
+func (h *mockHost) ReloadHotkeys()                           {}
+func (h *mockHost) RebuildTray()                             { h.rebuilds++ }
+func (h *mockHost) OpenSettings(string)                      {}
+func (h *mockHost) ExecuteCommand(core.Command, ...string)   {}
+func (h *mockHost) HotkeyError(core.Command) string          { return "" }
 func (h *mockHost) SetGlobalHookSuppressed(src string, on bool) {
 	if on {
 		h.suppressed[src] = true
@@ -560,6 +560,64 @@ func TestHeadlessScrollingCapturePipeline(t *testing.T) {
 	}
 	if dec.Bounds().Dx() != 320 || dec.Bounds().Dy() != 680 {
 		t.Fatalf("decoded stitched PNG bounds = %v, want 320x680", dec.Bounds())
+	}
+}
+
+func TestScrollSessionConcurrentIngestAndFinishNoRace(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	rect := core.RectI{X: 0, Y: 0, W: 280, H: 360}
+	p.StartScrollCaptureForRect(rect)
+	sess := p.scrollSess
+	if sess == nil {
+		t.Fatal("expected headless scrollSess")
+	}
+
+	makeSlice := func(offset int) *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, 280, 360))
+		for y := 0; y < 360; y++ {
+			row := offset + y
+			band := row / 20
+			for x := 0; x < 280; x++ {
+				r, g, b := uint8(244), uint8(246), uint8(250)
+				if x >= 24 && x < 80+((band*37)%160) && row%20 >= 4 && row%20 <= 14 {
+					r, g, b = uint8(30+(band*41)%150), uint8(70+(band*29)%150), uint8(140+(band*53)%90)
+				}
+				img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		return img
+	}
+
+	sess.ingestFrame(makeSlice(0))
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 1; i <= 12; i++ {
+			sess.ingestFrame(makeSlice(i * 40))
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	time.Sleep(4 * time.Millisecond)
+	sess.finish("copy")
+	wg.Wait()
+
+	cur, err := h.clip.Read()
+	if err != nil || cur == nil || len(cur.ImagePNG) == 0 {
+		t.Fatalf("expected valid PNG in clipboard after concurrent finish, err=%v", err)
+	}
+	dec, err := png.Decode(bytes.NewReader(cur.ImagePNG))
+	if err != nil {
+		t.Fatalf("decode concurrent scroll PNG: %v", err)
+	}
+	if dec.Bounds().Dx() != rect.W || dec.Bounds().Dy() < rect.H {
+		t.Fatalf("unexpected concurrent scroll PNG dimensions: %v", dec.Bounds())
 	}
 }
 

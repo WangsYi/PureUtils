@@ -44,10 +44,29 @@ const (
 
 	PicFlagAutoRotated uint32 = 1 << 0
 
-	defaultCodecsTag   = "pureimage-codecs"
-	defaultCodecsAsset = "pureimage-codecs-x64.7z"
-	defaultCodecsAPI   = "https://api.github.com/repos/WangsYi/PureUtils/releases/tags/pureimage-codecs"
+	defaultCodecsTag      = "pureimage-codecs"
+	defaultCodecsAsset    = "pureimage-codecs-x64.7z"
+	defaultCodecsAPI      = "https://api.github.com/repos/WangsYi/PureUtils/releases/tags/pureimage-codecs"
+	codecsIdleUnloadDelay = 90 * time.Second
 )
+
+type codecsProcs struct {
+	apiVersion       uintptr
+	capabilities     uintptr
+	decodeImage      uintptr
+	decodeAnimation  uintptr
+	resultFrameCount uintptr
+	resultOrigWidth  uintptr
+	resultOrigHeight uintptr
+	resultFlags      uintptr
+	resultFrameWidth uintptr
+	resultFrameHt    uintptr
+	resultFrameDelay uintptr
+	resultFrameRGBA  uintptr
+	resultExif       uintptr
+	resultError      uintptr
+	resultFree       uintptr
+}
 
 var (
 	codecsMu        sync.Mutex
@@ -55,22 +74,11 @@ var (
 	codecsTried     bool
 	codecsErr       error
 	codecsPluginDir string
-
-	picAPIVersion       *syscall.LazyProc
-	picCapabilities     *syscall.LazyProc
-	picDecodeImage      *syscall.LazyProc
-	picDecodeAnimation  *syscall.LazyProc
-	picResultFrameCount *syscall.LazyProc
-	picResultOrigWidth  *syscall.LazyProc
-	picResultOrigHeight *syscall.LazyProc
-	picResultFlags      *syscall.LazyProc
-	picResultFrameWidth *syscall.LazyProc
-	picResultFrameHt    *syscall.LazyProc
-	picResultFrameDelay *syscall.LazyProc
-	picResultFrameRGBA  *syscall.LazyProc
-	picResultExif       *syscall.LazyProc
-	picResultError      *syscall.LazyProc
-	picResultFree       *syscall.LazyProc
+	codecsHandle    windows.Handle
+	codecsP         codecsProcs
+	codecsRefs      int
+	codecsIdleTimer *time.Timer
+	codecsTimerGen  uint64
 )
 
 // SetCodecsPluginDir records the plugin directory as an additional DLL search path.
@@ -124,6 +132,32 @@ func FindCodecsDLL(pluginDir string) (string, bool) {
 	return "", false
 }
 
+// CodecsLoadedFast reports whether pureimage_codecs.dll is currently loaded in-process
+// without touching disk or calling LoadLibrary.
+func CodecsLoadedFast() bool {
+	codecsMu.Lock()
+	loaded := codecsLoaded
+	codecsMu.Unlock()
+	return loaded
+}
+
+// HasCodecsDLLFile checks whether pureimage_codecs.dll exists on disk in known directories
+// without invoking LoadLibrary or PATH lookups.
+func HasCodecsDLLFile() bool {
+	codecsMu.Lock()
+	pluginDir := codecsPluginDir
+	codecsMu.Unlock()
+	for _, cand := range CodecsCandidates(pluginDir) {
+		if cand == "pureimage_codecs.dll" {
+			continue
+		}
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ProbeCodecs temporarily loads dllPath and verifies its API version and capability bitmask.
 func ProbeCodecs(dllPath string) (apiVer, caps uint32, err error) {
 	h, err := windows.LoadLibrary(dllPath)
@@ -148,10 +182,51 @@ func ProbeCodecs(dllPath string) (apiVer, caps uint32, err error) {
 	return uint32(verRet), uint32(capsRet), nil
 }
 
-// LoadCodecs locates and binds pureimage_codecs.dll lazily without cgo.
-func LoadCodecs() error {
-	codecsMu.Lock()
-	defer codecsMu.Unlock()
+func stopCodecsIdleTimerLocked() {
+	codecsTimerGen++
+	if codecsIdleTimer != nil {
+		codecsIdleTimer.Stop()
+		codecsIdleTimer = nil
+	}
+}
+
+func scheduleCodecsIdleTimerLocked(delay time.Duration) {
+	if delay <= 0 {
+		delay = codecsIdleUnloadDelay
+	}
+	codecsTimerGen++
+	gen := codecsTimerGen
+	if codecsIdleTimer != nil {
+		codecsIdleTimer.Stop()
+	}
+	codecsIdleTimer = time.AfterFunc(delay, func() {
+		codecsMu.Lock()
+		defer codecsMu.Unlock()
+		if gen != codecsTimerGen || !codecsLoaded || codecsRefs > 0 {
+			return
+		}
+		codecsIdleTimer = nil
+		unloadCodecsLocked()
+	})
+}
+
+func unloadCodecsLocked() bool {
+	if !codecsLoaded || codecsRefs > 0 {
+		return false
+	}
+	h := codecsHandle
+	codecsHandle = 0
+	codecsP = codecsProcs{}
+	codecsLoaded = false
+	codecsTried = false
+	codecsErr = nil
+	if h != 0 {
+		_ = windows.FreeLibrary(h)
+	}
+	return true
+}
+
+func loadCodecsLocked() error {
 	if codecsLoaded {
 		return nil
 	}
@@ -162,62 +237,64 @@ func LoadCodecs() error {
 
 	var lastErr error
 	for _, cand := range CodecsCandidates(codecsPluginDir) {
-		dll := syscall.NewLazyDLL(cand)
-		pVer := dll.NewProc("pic_api_version")
-		if err := pVer.Find(); err != nil {
+		if cand != "pureimage_codecs.dll" {
+			if info, err := os.Stat(cand); err != nil || info.IsDir() || info.Size() == 0 {
+				continue
+			}
+		}
+		h, err := windows.LoadLibrary(cand)
+		if err != nil {
 			lastErr = err
 			continue
 		}
-		procs := []*syscall.LazyProc{
-			pVer,
-			dll.NewProc("pic_capabilities"),
-			dll.NewProc("pic_decode_image"),
-			dll.NewProc("pic_decode_animation"),
-			dll.NewProc("pic_result_frame_count"),
-			dll.NewProc("pic_result_orig_width"),
-			dll.NewProc("pic_result_orig_height"),
-			dll.NewProc("pic_result_flags"),
-			dll.NewProc("pic_result_frame_width"),
-			dll.NewProc("pic_result_frame_height"),
-			dll.NewProc("pic_result_frame_delay_ms"),
-			dll.NewProc("pic_result_frame_rgba"),
-			dll.NewProc("pic_result_exif"),
-			dll.NewProc("pic_result_error"),
-			dll.NewProc("pic_result_free"),
+		var p codecsProcs
+		specs := []struct {
+			name string
+			dst  *uintptr
+		}{
+			{"pic_api_version", &p.apiVersion},
+			{"pic_capabilities", &p.capabilities},
+			{"pic_decode_image", &p.decodeImage},
+			{"pic_decode_animation", &p.decodeAnimation},
+			{"pic_result_frame_count", &p.resultFrameCount},
+			{"pic_result_orig_width", &p.resultOrigWidth},
+			{"pic_result_orig_height", &p.resultOrigHeight},
+			{"pic_result_flags", &p.resultFlags},
+			{"pic_result_frame_width", &p.resultFrameWidth},
+			{"pic_result_frame_height", &p.resultFrameHt},
+			{"pic_result_frame_delay_ms", &p.resultFrameDelay},
+			{"pic_result_frame_rgba", &p.resultFrameRGBA},
+			{"pic_result_exif", &p.resultExif},
+			{"pic_result_error", &p.resultError},
+			{"pic_result_free", &p.resultFree},
 		}
 		var missing error
-		for _, p := range procs {
-			if err := p.Find(); err != nil {
-				missing = err
+		for _, sp := range specs {
+			addr, gerr := windows.GetProcAddress(h, sp.name)
+			if gerr != nil || addr == 0 {
+				if gerr == nil {
+					gerr = fmt.Errorf("pureimage_codecs missing export %s", sp.name)
+				}
+				missing = gerr
 				break
 			}
+			*sp.dst = addr
 		}
 		if missing != nil {
+			_ = windows.FreeLibrary(h)
 			lastErr = missing
 			continue
 		}
-		verRet, _, _ := pVer.Call()
+		verRet, _, _ := syscall.SyscallN(p.apiVersion)
 		if uint32(verRet) != CodecsAPIVersion {
+			_ = windows.FreeLibrary(h)
 			lastErr = fmt.Errorf("pureimage_codecs API mismatch: 0x%08X", uint32(verRet))
 			continue
 		}
-
-		picAPIVersion = procs[0]
-		picCapabilities = procs[1]
-		picDecodeImage = procs[2]
-		picDecodeAnimation = procs[3]
-		picResultFrameCount = procs[4]
-		picResultOrigWidth = procs[5]
-		picResultOrigHeight = procs[6]
-		picResultFlags = procs[7]
-		picResultFrameWidth = procs[8]
-		picResultFrameHt = procs[9]
-		picResultFrameDelay = procs[10]
-		picResultFrameRGBA = procs[11]
-		picResultExif = procs[12]
-		picResultError = procs[13]
-		picResultFree = procs[14]
+		codecsHandle = h
+		codecsP = p
 		codecsLoaded = true
+		codecsErr = nil
 		return nil
 	}
 	if lastErr == nil {
@@ -227,6 +304,59 @@ func LoadCodecs() error {
 	return lastErr
 }
 
+// LoadCodecs locates and binds pureimage_codecs.dll lazily without cgo.
+func LoadCodecs() error {
+	codecsMu.Lock()
+	defer codecsMu.Unlock()
+	if err := loadCodecsLocked(); err != nil {
+		return err
+	}
+	stopCodecsIdleTimerLocked()
+	if codecsRefs == 0 {
+		scheduleCodecsIdleTimerLocked(codecsIdleUnloadDelay)
+	}
+	return nil
+}
+
+func acquireCodecs() (codecsProcs, error) {
+	codecsMu.Lock()
+	defer codecsMu.Unlock()
+	if err := loadCodecsLocked(); err != nil {
+		return codecsProcs{}, err
+	}
+	stopCodecsIdleTimerLocked()
+	codecsRefs++
+	return codecsP, nil
+}
+
+func releaseCodecs() {
+	codecsMu.Lock()
+	if codecsRefs > 0 {
+		codecsRefs--
+	}
+	if codecsRefs == 0 && codecsLoaded {
+		scheduleCodecsIdleTimerLocked(codecsIdleUnloadDelay)
+	}
+	codecsMu.Unlock()
+}
+
+// ScheduleCodecsIdleUnload schedules unloading pureimage_codecs.dll after delay if idle.
+func ScheduleCodecsIdleUnload(delay time.Duration) {
+	codecsMu.Lock()
+	if codecsLoaded && codecsRefs == 0 {
+		scheduleCodecsIdleTimerLocked(delay)
+	}
+	codecsMu.Unlock()
+}
+
+// UnloadCodecs frees pureimage_codecs.dll via FreeLibrary when no decode calls are in flight.
+func UnloadCodecs() bool {
+	codecsMu.Lock()
+	defer codecsMu.Unlock()
+	stopCodecsIdleTimerLocked()
+	return unloadCodecsLocked()
+}
+
 // CodecsAvailable reports whether native pureimage_codecs.dll is loaded and ready.
 func CodecsAvailable() bool {
 	return LoadCodecs() == nil
@@ -234,16 +364,18 @@ func CodecsAvailable() bool {
 
 // CodecsCapabilities returns the codec capability bitmask exported by pureimage_codecs.dll.
 func CodecsCapabilities() uint32 {
-	if err := LoadCodecs(); err != nil {
+	p, err := acquireCodecs()
+	if err != nil {
 		return 0
 	}
-	v, _, _ := picCapabilities.Call()
+	defer releaseCodecs()
+	v, _, _ := syscall.SyscallN(p.capabilities)
 	return uint32(v)
 }
 
-func codecErrorFromResult(res uintptr, fallbackCode int32) error {
-	if res != 0 {
-		ptr, _, _ := picResultError.Call(res)
+func codecErrorFromResult(p codecsProcs, res uintptr, fallbackCode int32) error {
+	if res != 0 && p.resultError != 0 {
+		ptr, _, _ := syscall.SyscallN(p.resultError, res)
 		if ptr != 0 {
 			msg := strings.TrimSpace(windows.BytePtrToString((*byte)(unsafe.Pointer(ptr))))
 			if msg != "" {
@@ -254,30 +386,30 @@ func codecErrorFromResult(res uintptr, fallbackCode int32) error {
 	return fmt.Errorf("pureimage_codecs error %d", fallbackCode)
 }
 
-func codecExifFromResult(res uintptr) ExifData {
+func codecExifFromResult(p codecsProcs, res uintptr) ExifData {
 	ex := ExifData{Orientation: 1}
 	var exifLen uintptr
-	exifPtr, _, _ := picResultExif.Call(res, uintptr(unsafe.Pointer(&exifLen)))
+	exifPtr, _, _ := syscall.SyscallN(p.resultExif, res, uintptr(unsafe.Pointer(&exifLen)))
 	if exifPtr != 0 && exifLen > 0 && exifLen <= 16*1024*1024 {
 		raw := unsafe.Slice((*byte)(unsafe.Pointer(exifPtr)), int(exifLen))
 		ex = ParseExifRaw(raw)
 	}
-	flagsRet, _, _ := picResultFlags.Call(res)
+	flagsRet, _, _ := syscall.SyscallN(p.resultFlags, res)
 	if uint32(flagsRet)&PicFlagAutoRotated != 0 {
 		ex.Orientation = 1
 	}
 	return ex
 }
 
-func codecFrameImage(res uintptr, idx int, opaque bool) (image.Image, int32, error) {
-	fwRet, _, _ := picResultFrameWidth.Call(res, uintptr(idx))
-	fhRet, _, _ := picResultFrameHt.Call(res, uintptr(idx))
+func codecFrameImage(p codecsProcs, res uintptr, idx int, opaque bool) (image.Image, int32, error) {
+	fwRet, _, _ := syscall.SyscallN(p.resultFrameWidth, res, uintptr(idx))
+	fhRet, _, _ := syscall.SyscallN(p.resultFrameHt, res, uintptr(idx))
 	fw, fh := int(int32(fwRet)), int(int32(fhRet))
-	delayRet, _, _ := picResultFrameDelay.Call(res, uintptr(idx))
+	delayRet, _, _ := syscall.SyscallN(p.resultFrameDelay, res, uintptr(idx))
 	delayMs := int32(delayRet)
 
 	var rgbaLen uintptr
-	rgbaPtr, _, _ := picResultFrameRGBA.Call(res, uintptr(idx), uintptr(unsafe.Pointer(&rgbaLen)))
+	rgbaPtr, _, _ := syscall.SyscallN(p.resultFrameRGBA, res, uintptr(idx), uintptr(unsafe.Pointer(&rgbaLen)))
 	wantLen := fw * fh * 4
 	if fw <= 0 || fh <= 0 || rgbaPtr == 0 || int(rgbaLen) < wantLen {
 		return nil, delayMs, fmt.Errorf("invalid codec frame %d (%dx%d len=%d)", idx, fw, fh, rgbaLen)
@@ -299,12 +431,15 @@ func DecodeCodecImage(format uint32, data []byte, maxDim int) (image.Image, Exif
 	if len(data) == 0 {
 		return nil, ExifData{Orientation: 1}, 0, 0, errors.New("empty image buffer")
 	}
-	if err := LoadCodecs(); err != nil {
+	p, err := acquireCodecs()
+	if err != nil {
 		return nil, ExifData{Orientation: 1}, 0, 0, err
 	}
+	defer releaseCodecs()
 
 	var res uintptr
-	rc, _, _ := picDecodeImage.Call(
+	rc, _, _ := syscall.SyscallN(
+		p.decodeImage,
 		uintptr(format),
 		uintptr(unsafe.Pointer(&data[0])),
 		uintptr(len(data)),
@@ -313,23 +448,23 @@ func DecodeCodecImage(format uint32, data []byte, maxDim int) (image.Image, Exif
 	)
 	runtime.KeepAlive(data)
 	if res != 0 {
-		defer picResultFree.Call(res)
+		defer syscall.SyscallN(p.resultFree, res)
 	}
 	if int32(rc) != 0 || res == 0 {
-		return nil, ExifData{Orientation: 1}, 0, 0, codecErrorFromResult(res, int32(rc))
+		return nil, ExifData{Orientation: 1}, 0, 0, codecErrorFromResult(p, res, int32(rc))
 	}
 
-	fcRet, _, _ := picResultFrameCount.Call(res)
+	fcRet, _, _ := syscall.SyscallN(p.resultFrameCount, res)
 	if int32(fcRet) < 1 {
 		return nil, ExifData{Orientation: 1}, 0, 0, errors.New("codec returned zero frames")
 	}
-	ex := codecExifFromResult(res)
-	img, _, err := codecFrameImage(res, 0, format == PicFmtJPEG)
+	ex := codecExifFromResult(p, res)
+	img, _, err := codecFrameImage(p, res, 0, format == PicFmtJPEG)
 	if err != nil {
 		return nil, ex, 0, 0, err
 	}
-	owRet, _, _ := picResultOrigWidth.Call(res)
-	ohRet, _, _ := picResultOrigHeight.Call(res)
+	owRet, _, _ := syscall.SyscallN(p.resultOrigWidth, res)
+	ohRet, _, _ := syscall.SyscallN(p.resultOrigHeight, res)
 	origW, origH := int(int32(owRet)), int(int32(ohRet))
 	if origW <= 0 || origH <= 0 {
 		b := img.Bounds()
@@ -343,12 +478,15 @@ func DecodeCodecAnimation(format uint32, data []byte) ([]image.Image, []time.Dur
 	if len(data) == 0 {
 		return nil, nil, ExifData{Orientation: 1}, errors.New("empty animation buffer")
 	}
-	if err := LoadCodecs(); err != nil {
+	p, err := acquireCodecs()
+	if err != nil {
 		return nil, nil, ExifData{Orientation: 1}, err
 	}
+	defer releaseCodecs()
 
 	var res uintptr
-	rc, _, _ := picDecodeAnimation.Call(
+	rc, _, _ := syscall.SyscallN(
+		p.decodeAnimation,
 		uintptr(format),
 		uintptr(unsafe.Pointer(&data[0])),
 		uintptr(len(data)),
@@ -356,23 +494,23 @@ func DecodeCodecAnimation(format uint32, data []byte) ([]image.Image, []time.Dur
 	)
 	runtime.KeepAlive(data)
 	if res != 0 {
-		defer picResultFree.Call(res)
+		defer syscall.SyscallN(p.resultFree, res)
 	}
 	if int32(rc) != 0 || res == 0 {
-		return nil, nil, ExifData{Orientation: 1}, codecErrorFromResult(res, int32(rc))
+		return nil, nil, ExifData{Orientation: 1}, codecErrorFromResult(p, res, int32(rc))
 	}
 
-	fcRet, _, _ := picResultFrameCount.Call(res)
+	fcRet, _, _ := syscall.SyscallN(p.resultFrameCount, res)
 	fc := int(int32(fcRet))
 	if fc < 1 {
 		return nil, nil, ExifData{Orientation: 1}, errors.New("codec animation returned zero frames")
 	}
-	ex := codecExifFromResult(res)
+	ex := codecExifFromResult(p, res)
 
 	frames := make([]image.Image, 0, fc)
 	delays := make([]time.Duration, 0, fc)
 	for i := 0; i < fc; i++ {
-		img, delayMs, err := codecFrameImage(res, i, false)
+		img, delayMs, err := codecFrameImage(p, res, i, false)
 		if err != nil {
 			return nil, nil, ex, err
 		}

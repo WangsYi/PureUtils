@@ -772,3 +772,23 @@ func TestZipOutlineTreeNavigationAndLargeFolderClickSpeed(t *testing.T) {
 		t.Fatalf("selectedStats() = (%d, %d), want (1, 2048)", cnt, total)
 	}
 }
+
+func TestCapArchiveOpenBusContract(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	if !h.Bus().Has(purekit.CapArchiveOpen) {
+		t.Fatalf("expected %s registered on bus", purekit.CapArchiveOpen)
+	}
+	exts, err := purekit.CallArchiveSupportedExts(context.Background(), h.Bus())
+	if err != nil || len(exts) == 0 {
+		t.Fatalf("CallArchiveSupportedExts = (%v, %v)", exts, err)
+	}
+	if err := purekit.CallArchiveOpenPath(context.Background(), h.Bus(), `D:\demo\bundle.zip`); err != nil {
+		t.Fatalf("CallArchiveOpenPath: %v", err)
+	}
+}

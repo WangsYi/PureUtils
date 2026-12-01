@@ -271,4 +271,18 @@ func TestQuickPreviewFeatureShortcutReflectsSpacePreview(t *testing.T) {
 	if got := findQuickPreview().Shortcut; got != "Ctrl+Shift+Space" {
 		t.Fatalf("expected Ctrl+Shift+Space when SpacePreview=true, got %q", got)
 	}
+
+	previewPath := filepath.Join(t.TempDir(), "sample.png")
+	if err := purekit.CallImageQuickPreviewPath(context.Background(), h.bus, previewPath); err != nil {
+		t.Fatalf("CallImageQuickPreviewPath show: %v", err)
+	}
+	if !p.Viewer().space.active.Load() || p.Viewer().space.curPath != previewPath {
+		t.Fatalf("expected space preview active for %q, got active=%v path=%q", previewPath, p.Viewer().space.active.Load(), p.Viewer().space.curPath)
+	}
+	if err := purekit.CallImageQuickPreviewPath(context.Background(), h.bus, previewPath); err != nil {
+		t.Fatalf("CallImageQuickPreviewPath toggle hide: %v", err)
+	}
+	if p.Viewer().space.active.Load() {
+		t.Fatal("expected second CallImageQuickPreviewPath on same path to toggle off")
+	}
 }
