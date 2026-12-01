@@ -428,11 +428,11 @@ func (v *settingsTabView) renderDisplayCard(c *ui.Context, pal pureui.Palette) {
 		})
 
 		ui.Divider(c)
-		pureui.SettingRowTip(c, i18n.S("启用可收起悬浮监控窗", "Show Collapsible Floating Monitor"), i18n.S("拖至屏幕左/右/上边缘自动贴边，收起后仅保留极简双竖线栏，鼠标悬停展开详情", "Dock to left/right/top edges; collapses to a minimal two-line bar and expands on hover"), pal, func() {
+		pureui.SettingRowTip(c, i18n.S("启用可收起悬浮监控窗", "Show Collapsible Floating Monitor"), i18n.S("拖至屏幕左/右/上边缘自动贴边，收起后保留极简双液位条实时映射指标，鼠标悬停展开详情", "Dock to left/right/top edges; collapses to a minimal dual-level bar tracking live metrics and expands on hover"), pal, func() {
 			ui.Switch(c, &v.draft.ShowFloating).Label(i18n.S("开关：启用悬浮监控窗", "Toggle: Floating monitor"))
 		})
 		ui.Divider(c)
-		pureui.SettingRowTip(c, i18n.S("靠边自动贴边收起", "Auto-Dock & Edge Collapse"), i18n.S("贴近屏幕边缘且鼠标移开后自动收起为双竖线栏，鼠标放上即可查看详情", "Auto-collapses into a slim two-line bar when docked; hover anytime to view details"), pal, func() {
+		pureui.SettingRowTip(c, i18n.S("靠边自动贴边收起", "Auto-Dock & Edge Collapse"), i18n.S("贴近屏幕边缘且鼠标移开后自动收起为实时双液位条，鼠标放上即可查看详情", "Auto-collapses into a live dual-level bar when docked; hover anytime to view details"), pal, func() {
 			ui.Switch(c, &v.draft.FloatAutoDock).Label(i18n.S("开关：自动贴边收起", "Toggle: Auto-dock collapse"))
 		})
 		ui.Divider(c)
@@ -478,6 +478,16 @@ func (v *settingsTabView) renderMetricsAndThresholdsCard(c *ui.Context, pal pure
 		pureui.SettingBlock(c, i18n.S("悬浮窗显示指标", "Floating Window Metrics"), "", pal, func() {
 			v.renderMetricTogglePills(c, pal, &v.draft.FloatMetrics, "all", 0)
 		})
+		ui.Divider(c)
+		pureui.SettingBlockTip(
+			c,
+			i18n.S("收起竖线栏液位指标（最多 2 项）", "Collapsed Bar Level Metrics (Max 2)"),
+			i18n.S("悬浮窗收起后，左/右（贴顶时上/下）两条动态液位条对应的实时指标；若未单独修改且悬浮窗仅选了网速，会自动切换为下行/上行网速", "Up to 2 live metrics mapped to the left/right (or top/bottom) dynamic level bars when collapsed; auto-adapts to Net Down/Up when floating metrics only track network"),
+			pal,
+			func() {
+				v.renderMetricTogglePills(c, pal, &v.draft.FloatCollapsedMetrics, "all", 2)
+			},
+		)
 		ui.Divider(c)
 		v.nicLabel = v.adapterLabelFromConfig(v.draft.SelectedNetAdapter)
 		pureui.SettingRow(c, i18n.S("监控网卡", "Network Adapter"), "", pal, func() {

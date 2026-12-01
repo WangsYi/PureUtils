@@ -526,7 +526,7 @@ func (h *settingsView) general(c *ui.Context, pal pureui.Palette) {
 		})
 	})
 
-	pureui.SettingCardTip(c, i18n.S("快捷启动器", "Quick Launcher"), i18n.S("按下全局热键（默认 Alt+Space）快速搜索插件能力并自动识别当前剪贴板或资源管理器选中项", "Search all plugin actions, clipboard history, and Explorer selections (default Alt+Space)"), pal, func() {
+	pureui.SettingCardTip(c, i18n.S("快捷启动器", "Quick Launcher"), quickLauncherCardTip(h.app.HostConfig().Launcher.Shortcut), pal, func() {
 		pureui.SettingRow(c, i18n.S("启用快捷启动器", "Enable Quick Launcher"), "", pal, func() {
 			ui.Switch(c, &h.hostDraft.Launcher.Enabled).Label(i18n.S("开关：启用快捷启动器", "Toggle: Enable Quick Launcher"))
 		})
@@ -537,6 +537,13 @@ func (h *settingsView) general(c *ui.Context, pal pureui.Palette) {
 			}
 		})
 	})
+}
+
+func quickLauncherCardTip(shortcut string) string {
+	if sc := strings.TrimSpace(shortcut); sc != "" {
+		return i18n.F("按下全局热键（%s）快速搜索插件能力并自动识别当前剪贴板或资源管理器选中项", "Press %s to search plugin actions, clipboard history, and Explorer selections", sc)
+	}
+	return i18n.S("在上方设置全局热键后可快速搜索插件能力并自动识别当前剪贴板或资源管理器选中项", "Set a global shortcut above to search plugin actions, clipboard history, and Explorer selections")
 }
 
 func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {

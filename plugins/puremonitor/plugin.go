@@ -834,14 +834,19 @@ func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 
 func (p *Plugin) TrayItems() []purekit.TrayItemSpec {
 	cfg := p.Config()
+	var openShortcut string
+	if p.host != nil {
+		openShortcut = p.host.HostConfig().Hotkeys.OpenMonitor
+	}
 	return []purekit.TrayItemSpec{
 		{
-			ID:      "puremonitor.open",
-			Section: purekit.TraySectionPrimary,
-			Kind:    purekit.TrayItemAction,
-			Label:   i18n.S("硬件与系统监控", "System & Hardware Monitor"),
-			Command: core.CmdOpenMonitor,
-			OnClick: p.OpenDashboard,
+			ID:          "puremonitor.open",
+			Section:     purekit.TraySectionPrimary,
+			Kind:        purekit.TrayItemAction,
+			Label:       i18n.S("硬件与系统监控", "System & Hardware Monitor"),
+			Accelerator: openShortcut,
+			Command:     core.CmdOpenMonitor,
+			OnClick:     p.OpenDashboard,
 		},
 		{
 			ID:      "puremonitor.taskbar",

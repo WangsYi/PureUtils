@@ -494,6 +494,30 @@ func (m historyMatcher) Match(ctx purekit.MatchContext) []purekit.MatchResult {
 	return results
 }
 
+func (p *Plugin) showHistoryShortcut() string {
+	if p == nil {
+		return "Ctrl+Shift+V"
+	}
+	p.mu.RLock()
+	host := p.host
+	p.mu.RUnlock()
+	if host == nil {
+		return "Ctrl+Shift+V"
+	}
+	return strings.TrimSpace(host.HostConfig().Hotkeys.ShowHistory)
+}
+
+func (p *Plugin) invalidateHistoryWindow() {
+	if p == nil || p.headless() {
+		return
+	}
+	mygo.RunOnMain(func() {
+		if p.win != nil && !p.win.IsDestroyed() {
+			p.win.Invalidate()
+		}
+	})
+}
+
 func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 	return []purekit.HotkeySpec{
 		{
@@ -513,7 +537,11 @@ func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 				}
 				hc := p.host.HostConfig()
 				hc.Hotkeys.ShowHistory = g
-				return p.host.SaveHostConfig(hc)
+				if err := p.host.SaveHostConfig(hc); err != nil {
+					return err
+				}
+				p.invalidateHistoryWindow()
+				return nil
 			},
 			Callback: p.ShowHistory,
 		},

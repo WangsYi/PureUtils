@@ -615,6 +615,196 @@ func collapsedBarAlertLevel(
 	return best
 }
 
+func isDefaultCollapsedMetrics(metrics []string) bool {
+	return len(metrics) == 2 && metrics[0] == string(collector.MetricCPU) && metrics[1] == string(collector.MetricRAM)
+}
+
+func collapsedBarMetrics(cfg config.PureMonitorConfig) []collector.MetricID {
+	pick := func(src []string) []collector.MetricID {
+		out := make([]collector.MetricID, 0, 2)
+		for _, raw := range src {
+			id := collector.MetricID(raw)
+			if id == "" {
+				continue
+			}
+			out = append(out, id)
+			if len(out) >= 2 {
+				break
+			}
+		}
+		return out
+	}
+
+	if len(cfg.FloatCollapsedMetrics) > 0 {
+		if isDefaultCollapsedMetrics(cfg.FloatCollapsedMetrics) && len(cfg.FloatMetrics) > 0 {
+			hasCPUOrRAM := false
+			for _, raw := range cfg.FloatMetrics {
+				if raw == string(collector.MetricCPU) || raw == string(collector.MetricRAM) {
+					hasCPUOrRAM = true
+					break
+				}
+			}
+			// If the user customized floating metrics away from CPU/RAM (e.g. network-only),
+			// automatically reflect those metrics on the collapsed bar without extra setup.
+			if !hasCPUOrRAM {
+				if out := pick(cfg.FloatMetrics); len(out) > 0 {
+					return out
+				}
+			}
+		}
+		if out := pick(cfg.FloatCollapsedMetrics); len(out) > 0 {
+			return out
+		}
+	}
+	if len(cfg.FloatMetrics) > 0 {
+		if out := pick(cfg.FloatMetrics); len(out) > 0 {
+			return out
+		}
+	}
+	return []collector.MetricID{collector.MetricCPU, collector.MetricRAM}
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func logSpeedRatio(bps, maxBps float64) float64 {
+	if bps <= 0 || maxBps <= 0 {
+		return 0
+	}
+	num := math.Log10(1.0 + bps/1024.0)
+	den := math.Log10(1.0 + maxBps/1024.0)
+	if den <= 0 {
+		return 0
+	}
+	return clamp01(num / den)
+}
+
+func collapsedBarMetricState(
+	id collector.MetricID,
+	snap collector.SystemSnapshot,
+	fOpts collector.FormatOptions,
+	thres collector.MetricAlertThresholds,
+	th OverlayTheme,
+) (ratio float64, fillCol color.NRGBA, lvl collector.MetricStatusLevel) {
+	_, _, lvl = collector.FormatMetricValue(id, snap, fOpts, thres)
+	fillCol = categoryAccentColor(id, lvl, th)
+	switch id {
+	case collector.MetricNetDown:
+		return logSpeedRatio(snap.NetDownBps, 100*1024*1024), th.NetDown, lvl
+	case collector.MetricNetUp:
+		return logSpeedRatio(snap.NetUpBps, 100*1024*1024), th.NetUp, lvl
+	case collector.MetricDiskRead:
+		return logSpeedRatio(snap.DiskReadBps, 500*1024*1024), th.Accent, lvl
+	case collector.MetricDiskWrite:
+		return logSpeedRatio(snap.DiskWriteBps, 500*1024*1024), th.TempAccent, lvl
+	case collector.MetricCPU:
+		return clamp01(snap.CPUPercent / 100.0), fillCol, lvl
+	case collector.MetricRAM, collector.MetricRAMGB:
+		return clamp01(snap.RAMPct / 100.0), fillCol, lvl
+	case collector.MetricGPU:
+		if g, ok := snap.PrimaryGPU(); ok {
+			ratio = clamp01(g.Load3D / 100.0)
+		}
+		return ratio, fillCol, lvl
+	case collector.MetricVRAM:
+		if g, ok := snap.PrimaryGPU(); ok && g.VRAMTotalMB > 0 {
+			ratio = clamp01(g.VRAMUsedMB / g.VRAMTotalMB)
+		}
+		return ratio, fillCol, lvl
+	case collector.MetricGPUFan:
+		if g, ok := snap.PrimaryGPU(); ok {
+			ratio = clamp01(g.FanPct / 100.0)
+		}
+		return ratio, th.Accent, lvl
+	case collector.MetricCPUTemp:
+		if snap.CPUTempC > 0 {
+			ratio = clamp01((snap.CPUTempC - 25.0) / 75.0)
+		}
+		return ratio, fillCol, lvl
+	case collector.MetricGPUTemp:
+		if g, ok := snap.PrimaryGPU(); ok && g.TempC > 0 {
+			ratio = clamp01((g.TempC - 25.0) / 75.0)
+		}
+		return ratio, fillCol, lvl
+	case collector.MetricDiskTemp:
+		if t := snap.MaxDiskTempC(); t > 0 {
+			ratio = clamp01((t - 25.0) / 75.0)
+		}
+		return ratio, fillCol, lvl
+	case collector.MetricBattery:
+		if snap.Battery.Present {
+			ratio = clamp01(float64(snap.Battery.Percent) / 100.0)
+		}
+		if lvl == collector.StatusNormal {
+			return ratio, th.Success, lvl
+		}
+		return ratio, levelColor(lvl, id, th), lvl
+	case collector.MetricCPUFreq:
+		if snap.CPUFreqMHz > 0 {
+			ratio = clamp01(snap.CPUFreqMHz / 6000.0)
+		}
+		return ratio, th.Accent, lvl
+	case collector.MetricCPUPower:
+		if snap.CPUPowerW > 0 {
+			ratio = clamp01(snap.CPUPowerW / 200.0)
+		}
+		return ratio, th.TempAccent, lvl
+	case collector.MetricGPUPower:
+		if g, ok := snap.PrimaryGPU(); ok && g.PowerW > 0 {
+			ratio = clamp01(g.PowerW / 350.0)
+		}
+		return ratio, th.TempAccent, lvl
+	case collector.MetricFPS, collector.MetricFPSAvg, collector.MetricFPS1Low, collector.MetricFPS01Low:
+		var fpsVal float64
+		if snap.FPSActive {
+			switch id {
+			case collector.MetricFPS:
+				fpsVal = snap.FPS
+			case collector.MetricFPSAvg:
+				fpsVal = snap.FPSAvg
+			case collector.MetricFPS1Low:
+				fpsVal = snap.FPS1Low
+			case collector.MetricFPS01Low:
+				fpsVal = snap.FPS01Low
+			}
+		}
+		if fpsVal > 0 {
+			return clamp01(fpsVal / 144.0), levelColor(lvl, id, th), lvl
+		}
+		return 0, th.Success, lvl
+	case collector.MetricFrametime:
+		if snap.FPSActive && snap.FrameTimeMs > 0 {
+			return clamp01(snap.FrameTimeMs / 33.3), levelColor(lvl, id, th), lvl
+		}
+		return 0, th.Accent, lvl
+	default:
+		return 0, fillCol, lvl
+	}
+}
+
+func collapsedBarTrackColor(fillCol color.NRGBA, dark bool) color.NRGBA {
+	baseR, baseG, baseB := 71.0, 85.0, 105.0
+	a := uint8(76)
+	if dark {
+		baseR, baseG, baseB = 226.0, 232.0, 240.0
+		a = 86
+	}
+	const tint = 0.32
+	return color.NRGBA{
+		R: uint8(math.Round(baseR*(1-tint) + float64(fillCol.R)*tint)),
+		G: uint8(math.Round(baseG*(1-tint) + float64(fillCol.G)*tint)),
+		B: uint8(math.Round(baseB*(1-tint) + float64(fillCol.B)*tint)),
+		A: a,
+	}
+}
+
 func drawAsymmetricRoundedRect(dc *gg.Context, x, y, w, h, rTL, rTR, rBR, rBL float64) {
 	const kappa = 0.55228475
 	dc.MoveTo(x+rTL, y)
@@ -652,18 +842,17 @@ func renderCollapsedFloatingBar(
 ) *image.RGBA {
 	edge := strings.ToLower(strings.TrimSpace(dockEdge))
 	alertLvl := collapsedBarAlertLevel(snap, cfg, fOpts, thres)
+	metrics := collapsedBarMetrics(cfg)
 
-	lineCol := color.NRGBA{R: 51, G: 65, B: 85, A: 210}
 	rimCol := color.NRGBA{R: 15, G: 23, B: 42, A: 44}
 	if th.Dark {
-		lineCol = color.NRGBA{R: 226, G: 232, B: 240, A: 215}
 		rimCol = color.NRGBA{R: 255, G: 255, B: 255, A: 48}
 	}
 	switch alertLvl {
 	case collector.StatusCrit:
-		lineCol = th.Crit
+		rimCol = color.NRGBA{R: th.Crit.R, G: th.Crit.G, B: th.Crit.B, A: 160}
 	case collector.StatusWarn:
-		lineCol = th.Warn
+		rimCol = color.NRGBA{R: th.Warn.R, G: th.Warn.G, B: th.Warn.B, A: 140}
 	}
 
 	rad := 6.5 * scale
@@ -713,26 +902,66 @@ func renderCollapsedFloatingBar(
 		dc.Stroke()
 	}
 
-	lineW := math.Max(1.5, 2.0*scale)
-	lineGap := math.Max(1.8, 2.0*scale)
-	cx := float64(w) * 0.5
-	x1 := cx - lineGap/2 - lineW
-	x2 := cx + lineGap/2
-
-	var lineH, ly float64
 	if edge == "top" {
-		lineH = 7.0 * scale
-		ly = 3.0 * scale
-	} else {
-		lineH = 22.0 * scale
-		ly = (float64(h) - lineH) * 0.5
+		barThick := math.Max(2.0, 2.4*scale)
+		barGap := math.Max(1.8, 2.2*scale)
+		trackW := 22.0 * scale
+		lx := (float64(w) - trackW) * 0.5
+
+		var ys []float64
+		if len(metrics) == 1 {
+			ys = []float64{(float64(h) - barThick) * 0.5}
+		} else {
+			cy := float64(h) * 0.5
+			ys = []float64{cy - barGap/2 - barThick, cy + barGap/2}
+		}
+		for i, id := range metrics {
+			if i >= len(ys) {
+				break
+			}
+			y := ys[i]
+			ratio, fillCol, _ := collapsedBarMetricState(id, snap, fOpts, thres, th)
+			dc.SetColor(collapsedBarTrackColor(fillCol, th.Dark))
+			dc.DrawRoundedRectangle(lx, y, trackW, barThick, barThick/2)
+			dc.Fill()
+			if ratio > 0 {
+				fillW := math.Min(trackW, math.Max(barThick, trackW*ratio))
+				dc.SetColor(fillCol)
+				dc.DrawRoundedRectangle(lx, y, fillW, barThick, barThick/2)
+				dc.Fill()
+			}
+		}
+		return rgba
 	}
 
-	dc.SetColor(lineCol)
-	dc.DrawRoundedRectangle(x1, ly, lineW, lineH, lineW/2)
-	dc.Fill()
-	dc.DrawRoundedRectangle(x2, ly, lineW, lineH, lineW/2)
-	dc.Fill()
+	barW := math.Max(2.0, 2.6*scale)
+	barGap := math.Max(2.0, 2.4*scale)
+	trackH := 28.0 * scale
+	ly := (float64(h) - trackH) * 0.5
+
+	var xs []float64
+	if len(metrics) == 1 {
+		xs = []float64{(float64(w) - barW) * 0.5}
+	} else {
+		cx := float64(w) * 0.5
+		xs = []float64{cx - barGap/2 - barW, cx + barGap/2}
+	}
+	for i, id := range metrics {
+		if i >= len(xs) {
+			break
+		}
+		x := xs[i]
+		ratio, fillCol, _ := collapsedBarMetricState(id, snap, fOpts, thres, th)
+		dc.SetColor(collapsedBarTrackColor(fillCol, th.Dark))
+		dc.DrawRoundedRectangle(x, ly, barW, trackH, barW/2)
+		dc.Fill()
+		if ratio > 0 {
+			fillH := math.Min(trackH, math.Max(barW, trackH*ratio))
+			dc.SetColor(fillCol)
+			dc.DrawRoundedRectangle(x, ly+trackH-fillH, barW, fillH, barW/2)
+			dc.Fill()
+		}
+	}
 
 	return rgba
 }

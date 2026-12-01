@@ -920,11 +920,14 @@ func (h *historyView) emptyBody(c *ui.Context, pal pureui.Palette) {
 		return
 	}
 	pureui.EmptyState(c, pureui.IconClipboard, i18n.S("剪贴板历史为空", "Clipboard history is empty"), i18n.S("复制文本、代码、图片或文件后，这里会自动收录并智能去重。", "Copy text, code, images, or files and they will be captured and deduplicated here."), pal, func() {
-		tips := []struct{ k, v string }{
-			{"Ctrl+Shift+V", i18n.S("呼出面板", "Toggle Panel")},
-			{"1-9", i18n.S("快捷粘贴", "Quick Paste")},
-			{"F", i18n.S("星标保留", "Star")},
+		tips := make([]struct{ k, v string }, 0, 3)
+		if toggleKey := h.plugin.showHistoryShortcut(); toggleKey != "" {
+			tips = append(tips, struct{ k, v string }{toggleKey, i18n.S("呼出面板", "Toggle Panel")})
 		}
+		tips = append(tips,
+			struct{ k, v string }{"1-9", i18n.S("快捷粘贴", "Quick Paste")},
+			struct{ k, v string }{"F", i18n.S("星标保留", "Star")},
+		)
 		ui.Row(c).Gap(8).Wrap().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 			for _, tip := range tips {
 				ui.Row(c).Padding(5, 10).Gap(6).Radius(8).Background(pal.CardBg).AlignItems(ui.Center).Children(func() {

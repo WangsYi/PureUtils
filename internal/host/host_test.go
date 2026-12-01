@@ -20,6 +20,7 @@ import (
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
+	pureui "pureutils/pkg/purekit/ui"
 )
 
 func testHostPaths(t *testing.T) core.Paths {
@@ -1176,5 +1177,170 @@ func TestTrayMenuEntriesParityAndInteraction(t *testing.T) {
 	}
 	if a.settingsView == nil {
 		t.Fatal("expected clicking Settings tray entry to open Settings")
+	}
+}
+
+func TestDynamicShortcutHintsAcrossTrayLauncherAndSettings(t *testing.T) {
+	prevPref, prevLang := i18n.Preference(), i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	compiled := CompiledModules()
+	a := testHostWithModules(t, compiled, nil, nil)
+	a.Start([]string{"--background"})
+
+	hc := a.HostConfig()
+	hc.Launcher.MaxResults = 30
+	if err := a.SaveHostConfig(hc); err != nil {
+		t.Fatalf("SaveHostConfig initial MaxResults: %v", err)
+	}
+
+	a.ShowLauncher()
+	if a.launcherView == nil {
+		t.Fatal("expected headless launcherView created")
+	}
+
+	hc = a.HostConfig()
+	hc.Launcher.Shortcut = "Alt+Q"
+	hc.Hotkeys.Launcher = "Alt+Q"
+	hc.Hotkeys.ShowHistory = "Alt+V"
+	hc.Hotkeys.OpenMonitor = "Ctrl+Alt+M"
+	hc.Hotkeys.CaptureRegion = "F2"
+	if err := a.SaveHostConfig(hc); err != nil {
+		t.Fatalf("SaveHostConfig: %v", err)
+	}
+	a.ReloadHotkeys()
+
+	// 1. Tray entries & menu items reflect every custom shortcut.
+	trayItems := a.buildTrayMenu().Items()
+	checkTrayAccel := func(prefix, want string) {
+		it := findMenuItem(trayItems, prefix)
+		if it == nil {
+			t.Fatalf("missing tray item %q", prefix)
+		}
+		if it.Accelerator != want {
+			t.Fatalf("tray item %q accelerator = %q, want %q", prefix, it.Accelerator, want)
+		}
+	}
+	checkTrayAccel("快捷启动器", "Alt+Q")
+	if compiled.History {
+		checkTrayAccel("剪贴板历史", "Alt+V")
+	}
+	if compiled.Monitor {
+		checkTrayAccel("硬件与系统监控", "Ctrl+Alt+M")
+	}
+	if compiled.Capture {
+		checkTrayAccel("区域截图", "F2")
+	}
+
+	// 2. Open Launcher refreshed on ReloadHotkeys().
+	checkLauncherShortcut := func(id, want string) {
+		for _, it := range a.launcherView.items {
+			if it.ID == id {
+				if it.Shortcut != want {
+					t.Fatalf("launcher item %q shortcut = %q, want %q", id, it.Shortcut, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("launcher item %q not found", id)
+	}
+	if compiled.History {
+		checkLauncherShortcut("pureclip.show", "Alt+V")
+	}
+	if compiled.Monitor {
+		checkLauncherShortcut("puremonitor.open", "Ctrl+Alt+M")
+	}
+	if compiled.Capture {
+		checkLauncherShortcut("pureshot.region", "F2")
+	}
+
+	// 3. Quick Launcher Settings card tip reflects live shortcut in ZH & EN (no hardcoded Alt+Space).
+	i18n.SetPreference(i18n.PrefZH)
+	i18n.Set(i18n.LangZH)
+	zhTip := quickLauncherCardTip(a.HostConfig().Launcher.Shortcut)
+	if !strings.Contains(zhTip, "Alt+Q") || strings.Contains(zhTip, "Alt+Space") {
+		t.Fatalf("unexpected ZH launcher tip: %q", zhTip)
+	}
+
+	i18n.SetPreference(i18n.PrefEN)
+	i18n.Set(i18n.LangEN)
+	enTip := quickLauncherCardTip(a.HostConfig().Launcher.Shortcut)
+	if !strings.Contains(enTip, "Alt+Q") || strings.Contains(enTip, "Alt+Space") {
+		t.Fatalf("unexpected EN launcher tip: %q", enTip)
+	}
+	if emptyTip := quickLauncherCardTip(""); strings.Contains(emptyTip, "Alt+Space") {
+		t.Fatalf("empty shortcut tip should not reference Alt+Space: %q", emptyTip)
+	}
+
+	sv := newSettingsView(a, "general")
+	foundLauncherHK := false
+	for _, hk := range sv.hotkeys {
+		if hk.spec.ID == "host.launcher" {
+			foundLauncherHK = true
+			if hk.draft != "Alt+Q" {
+				t.Fatalf("settingsView host.launcher draft = %q, want Alt+Q", hk.draft)
+			}
+		}
+	}
+	if !foundLauncherHK {
+		t.Fatal("missing host.launcher hotkey in settingsView")
+	}
+
+	tt := ui.NewTester(sv.view, 860, 640)
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			tt.SetDark(dark)
+			tt.Advance(500 * time.Millisecond)
+			if !tt.HasText("General & Appearance") || !tt.HasText("Quick Launcher") {
+				t.Fatalf("vibrant=%v dark=%v: Settings general view did not render expected headings, texts=%v", vibrant, dark, tt.Texts())
+			}
+		}
+	}
+
+	tipT := ui.NewTester(func(c *ui.Context) {
+		pal := pureui.ApplyTheme(c)
+		bg := pal.Bg
+		if pal.Vibrant {
+			bg = ui.Transparent
+		}
+		ui.Column(c).Fill().Background(bg).Padding(16).Children(func() {
+			pureui.SettingCardTip(c, "Quick Launcher", quickLauncherCardTip(a.HostConfig().Launcher.Shortcut), pal, func() {})
+		})
+	}, 480, 240)
+	for _, vibrant := range []bool{true, false} {
+		tipT.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			tipT.SetDark(dark)
+			tipT.Advance(500 * time.Millisecond)
+			r, ok := tipT.Find("Info")
+			if !ok {
+				t.Fatalf("vibrant=%v dark=%v: expected Info button in SettingCardTip, texts=%v", vibrant, dark, tipT.Texts())
+			}
+			tipT.Move(r.X+r.W/2, r.Y+r.H/2)
+			tipT.Frame()
+			if !tipT.HasText(enTip) || tipT.HasText("Alt+Space") {
+				t.Fatalf("vibrant=%v dark=%v: expected hovered InfoTip %q without Alt+Space, info=%+v texts=%v", vibrant, dark, enTip, r, tipT.Texts())
+			}
+			tipT.Move(479, 239)
+			tipT.Frame()
+		}
+	}
+
+	// 4. TrayMenuView renders all updated accelerators cleanly.
+	menuEntries := a.buildTrayEntries()
+	mw, mh := measureTrayMenuDIPSize(menuEntries)
+	mt := ui.NewTester(newTrayMenuView(a, menuEntries, false).view, mw, mh)
+	mt.SetVibrancy(true)
+	mt.SetDark(true)
+	mt.Advance(500 * time.Millisecond)
+	if !mt.HasText("Alt+Q") {
+		t.Fatalf("expected Alt+Q rendered in trayMenuView, texts=%v", mt.Texts())
+	}
+	if compiled.Monitor && !mt.HasText("Ctrl+Alt+M") {
+		t.Fatalf("expected Ctrl+Alt+M rendered in trayMenuView, texts=%v", mt.Texts())
 	}
 }

@@ -567,6 +567,19 @@ func (a *App) ModuleEnabled(id core.ModuleID) bool {
 
 func (a *App) ReloadHotkeys() {
 	a.registerHotkeys()
+	refreshLauncher := func() {
+		if a.launcherView != nil && !a.launcherView.closed {
+			a.launcherView.refresh()
+			a.launcherView.invalidate()
+		}
+	}
+	if a.headless {
+		refreshLauncher()
+		return
+	}
+	if !a.shuttingDown.Load() {
+		mygo.RunOnMain(refreshLauncher)
+	}
 }
 
 func (a *App) OpenSettings(tabID string) {

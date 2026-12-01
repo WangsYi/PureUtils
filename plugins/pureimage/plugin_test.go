@@ -240,3 +240,35 @@ func TestPluginMatchersTrayAndSettingsTab(t *testing.T) {
 		t.Fatal("expected Dirty=true after ResetDefaults from non-default state")
 	}
 }
+
+func TestQuickPreviewFeatureShortcutReflectsSpacePreview(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	findQuickPreview := func() purekit.Feature {
+		for _, f := range p.Features() {
+			if f.ID == "pureimage.quick_preview" {
+				return f
+			}
+		}
+		t.Fatal("missing pureimage.quick_preview feature")
+		return purekit.Feature{}
+	}
+
+	if got := findQuickPreview().Shortcut; got != "" {
+		t.Fatalf("expected empty quick_preview Shortcut when SpacePreview=false, got %q", got)
+	}
+
+	cfg := p.Config()
+	cfg.SpacePreview = true
+	if err := p.ApplyConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := findQuickPreview().Shortcut; got != "Ctrl+Shift+Space" {
+		t.Fatalf("expected Ctrl+Shift+Space when SpacePreview=true, got %q", got)
+	}
+}

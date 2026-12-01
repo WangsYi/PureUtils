@@ -59,57 +59,69 @@ func (n *netSampler) sample(selectedAdapter string, now time.Time) (downBps, upB
 
 	var bestActive string
 	var bestTraffic float64
-	for i := range rows {
-		row := &rows[i]
-		if row.Type == 24 || row.OperStatus != 1 { // skip loopback and non-up
-			continue
-		}
-		if row.InterfaceAndOperStatusFlags&0x01 == 0 { // HardwareInterface flag bit 0? Actually filter virtual by desc
-			// keep checking desc; some virtual/bridge NICs carry traffic, physical adapters preferred
-		}
-		desc := strings.TrimSpace(windows.UTF16ToString(row.Description[:]))
-		alias := strings.TrimSpace(windows.UTF16ToString(row.Alias[:]))
-		if isVirtualAdapterDesc(desc) {
-			continue
-		}
-		// Skip NDIS filter / lightweight filter layers (they duplicate parent NIC bytes!)
-		// HardwareInterface bit 0 in InterfaceAndOperStatusFlags = 1 for real miniports.
-		if row.InterfaceAndOperStatusFlags&0x01 == 0 {
-			continue
-		}
-		if !autoSel && !strings.EqualFold(alias, sel) && !strings.EqualFold(desc, sel) {
-			continue
-		}
+	collectPass := func(requireHardware bool) int {
+		matched := 0
+		for i := range rows {
+			row := &rows[i]
+			if row.Type == 24 || row.OperStatus != 1 { // skip loopback and non-up
+				continue
+			}
+			// Always skip NDIS lightweight filter layers (bit 1 = FilterInterface); they duplicate parent NIC bytes.
+			if row.InterfaceAndOperStatusFlags&0x02 != 0 {
+				continue
+			}
+			desc := strings.TrimSpace(windows.UTF16ToString(row.Description[:]))
+			alias := strings.TrimSpace(windows.UTF16ToString(row.Alias[:]))
+			if isVirtualAdapterDesc(desc) {
+				continue
+			}
+			if requireHardware && row.InterfaceAndOperStatusFlags&0x01 == 0 {
+				continue
+			}
+			if !autoSel && !strings.EqualFold(alias, sel) && !strings.EqualFold(desc, sel) {
+				continue
+			}
 
-		luid := row.InterfaceLuid
-		inB := row.InOctets
-		outB := row.OutOctets
-		totalDown += inB
-		totalUp += outB
+			matched++
+			luid := row.InterfaceLuid
+			inB := row.InOctets
+			outB := row.OutOctets
+			totalDown += inB
+			totalUp += outB
 
-		if dt > 0.05 {
-			if pIn, ok := n.prevIn[luid]; ok && inB >= pIn {
-				d := float64(inB-pIn) / dt
-				downBps += d
-				if d > bestTraffic {
-					bestTraffic = d
-					bestActive = alias
+			if dt > 0.05 {
+				if pIn, ok := n.prevIn[luid]; ok && inB >= pIn {
+					d := float64(inB-pIn) / dt
+					downBps += d
+					if d > bestTraffic {
+						bestTraffic = d
+						bestActive = alias
+					}
+				}
+				if pOut, ok := n.prevOut[luid]; ok && outB >= pOut {
+					u := float64(outB-pOut) / dt
+					upBps += u
+					if u > bestTraffic {
+						bestTraffic = u
+						bestActive = alias
+					}
 				}
 			}
-			if pOut, ok := n.prevOut[luid]; ok && outB >= pOut {
-				u := float64(outB-pOut) / dt
-				upBps += u
-				if u > bestTraffic {
-					bestTraffic = u
-					bestActive = alias
-				}
+			if bestActive == "" {
+				bestActive = alias
 			}
+			n.prevIn[luid] = inB
+			n.prevOut[luid] = outB
 		}
-		if bestActive == "" {
-			bestActive = alias
+		return matched
+	}
+
+	if autoSel {
+		if collectPass(true) == 0 {
+			collectPass(false)
 		}
-		n.prevIn[luid] = inB
-		n.prevOut[luid] = outB
+	} else {
+		collectPass(false)
 	}
 	n.prevTime = now
 	return downBps, upBps, totalDown, totalUp, bestActive

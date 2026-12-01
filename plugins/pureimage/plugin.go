@@ -323,6 +323,10 @@ func (p *Plugin) Features() []purekit.Feature {
 	if p.host != nil {
 		openShortcut = p.host.HostConfig().Hotkeys.OpenViewer
 	}
+	var quickPreviewShortcut string
+	if p.Config().SpacePreview {
+		quickPreviewShortcut = "Ctrl+Shift+Space"
+	}
 	return []purekit.Feature{
 		{
 			ID:       "pureimage.open",
@@ -349,7 +353,7 @@ func (p *Plugin) Features() []purekit.Feature {
 			Title:    i18n.S("PureImage 快速预览", "PureImage Quick Preview"),
 			Subtitle: i18n.S("显示或隐藏当前图片的悬浮预览窗", "Show or hide the floating quick-preview window"),
 			Keywords: []string{"preview", "quick", "快速预览", "悬浮预览"},
-			Shortcut: "Ctrl+Shift+Space",
+			Shortcut: quickPreviewShortcut,
 			Badge:    "PureImage",
 			Icon:     pureui.IconEye,
 			Run: func(_ context.Context, _ purekit.ActionInput) error {

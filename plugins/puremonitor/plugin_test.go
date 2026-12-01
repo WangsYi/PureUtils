@@ -284,6 +284,9 @@ func TestPluginHotkeysTrayCLITogglesAndSamplerTick(t *testing.T) {
 	if hks[0].CurrentGesture() != "Ctrl+Alt+M" || hks[1].CurrentGesture() != "Ctrl+Alt+G" {
 		t.Fatalf("Hotkey gestures = (%q, %q)", hks[0].CurrentGesture(), hks[1].CurrentGesture())
 	}
+	if got := p.TrayItems()[0].Accelerator; got != "Ctrl+Alt+M" {
+		t.Fatalf("TrayItems()[0].Accelerator = %q, want Ctrl+Alt+M", got)
+	}
 	hks[0].Callback()
 	hks[1].Callback()
 
@@ -887,6 +890,17 @@ func TestComputeSampleOptionsAndIdleSkip(t *testing.T) {
 	optsFloat, activeFloat := computeSampleOptions(cfgFloat, false, false, false)
 	if !activeFloat || !optsFloat.IncludeGPU || !optsFloat.IncludeCPUTemp || optsFloat.IncludeProcs {
 		t.Fatalf("floating SampleOptions unexpected: %+v active=%v", optsFloat, activeFloat)
+	}
+
+	// Collapsed bar metrics alone must still trigger network sampling even if FloatMetrics excludes them.
+	cfgCollapsedNet := cfg.Clone()
+	cfgCollapsedNet.ShowTaskbar = false
+	cfgCollapsedNet.ShowFloating = true
+	cfgCollapsedNet.FloatMetrics = []string{"cpu"}
+	cfgCollapsedNet.FloatCollapsedMetrics = []string{"net_down", "net_up"}
+	optsNet, activeNet := computeSampleOptions(cfgCollapsedNet, false, false, false)
+	if !activeNet || !optsNet.IncludeNet {
+		t.Fatalf("expected collapsed net_down/net_up to enable IncludeNet, got %+v active=%v", optsNet, activeNet)
 	}
 	optsDash, activeDash := computeSampleOptions(cfg, true, false, false)
 	if !activeDash || !optsDash.IncludeProcs || !optsDash.IncludeSensors || !optsDash.IncludeDiskTemp {

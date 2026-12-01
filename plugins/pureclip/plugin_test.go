@@ -782,3 +782,46 @@ func TestHistoryDirtyAndCheckerBitmap(t *testing.T) {
 		t.Fatalf("tile (1,1) dark = %v, want %v", c2, c0)
 	}
 }
+
+func TestEmptyStateReflectsCustomShowHistoryShortcut(t *testing.T) {
+	h := newTestHost(t, nil)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	hks := p.Hotkeys()
+	if len(hks) == 0 || hks[0].SetGesture == nil {
+		t.Fatal("expected pureclip.show hotkey spec")
+	}
+
+	view := newHistoryView(p)
+	tt := ui.NewTester(view.view, historyWidth, historyHeight)
+
+	for _, shortcut := range []string{"Alt+V", "Win+V"} {
+		if err := hks[0].SetGesture(shortcut); err != nil {
+			t.Fatalf("SetGesture(%q): %v", shortcut, err)
+		}
+		if got := p.Features()[0].Shortcut; got != shortcut {
+			t.Fatalf("Features()[0].Shortcut = %q, want %q", got, shortcut)
+		}
+		if got := p.TrayItems()[0].Accelerator; got != shortcut {
+			t.Fatalf("TrayItems()[0].Accelerator = %q, want %q", got, shortcut)
+		}
+
+		for _, vibrant := range []bool{true, false} {
+			tt.SetVibrancy(vibrant)
+			for _, dark := range []bool{true, false} {
+				tt.SetDark(dark)
+				tt.Advance(500 * time.Millisecond)
+				if !tt.HasText(shortcut) {
+					t.Fatalf("vibrant=%v dark=%v: expected custom shortcut %q in empty state, got %v", vibrant, dark, shortcut, tt.Texts())
+				}
+				if tt.HasText("Ctrl+Shift+V") {
+					t.Fatalf("vibrant=%v dark=%v: stale default shortcut Ctrl+Shift+V still rendered for %q", vibrant, dark, shortcut)
+				}
+			}
+		}
+	}
+}

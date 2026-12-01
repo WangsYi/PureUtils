@@ -71,25 +71,51 @@ func assertValidCollapsedBarImage(t *testing.T, img *image.RGBA, edge string, sc
 		}
 		return int(b - a)
 	}
+	if edge == "top" {
+		countPeaksAtCol := func(x int) int {
+			span := int(math.Round(4.8 * scale))
+			if span < 4 {
+				span = 4
+			}
+			y0 := max(b.Min.Y+1, cy-span)
+			y1 := min(b.Max.Y-2, cy+span)
+			peaks := 0
+			inPeak := false
+			for y := y0; y <= y1; y++ {
+				px := img.RGBAAt(x, y)
+				diff := absDiff(px.R, bg.R) + absDiff(px.G, bg.G) + absDiff(px.B, bg.B)
+				if diff > 35 {
+					if !inPeak {
+						peaks++
+						inPeak = true
+					}
+				} else {
+					inPeak = false
+				}
+			}
+			return peaks
+		}
+		for _, dx := range []int{-2, 0, 2} {
+			if peaks := countPeaksAtCol(cx + dx); peaks != 2 {
+				t.Fatalf("%s: expected 2 distinct horizontal bars at x=%d, got %d peaks", name, cx+dx, peaks)
+			}
+		}
+		return
+	}
+
 	countPeaksAtRow := func(y int) int {
-		span := int(math.Round(4.2 * scale))
+		span := int(math.Round(4.5 * scale))
 		if span < 3 {
 			span = 3
 		}
-		x0 := cx - span
-		if x0 < b.Min.X+1 {
-			x0 = b.Min.X + 1
-		}
-		x1 := cx + span
-		if x1 > b.Max.X-2 {
-			x1 = b.Max.X - 2
-		}
+		x0 := max(b.Min.X+1, cx-span)
+		x1 := min(b.Max.X-2, cx+span)
 		peaks := 0
 		inPeak := false
 		for x := x0; x <= x1; x++ {
 			px := img.RGBAAt(x, y)
 			diff := absDiff(px.R, bg.R) + absDiff(px.G, bg.G) + absDiff(px.B, bg.B)
-			if diff > 40 {
+			if diff > 35 {
 				if !inPeak {
 					peaks++
 					inPeak = true
@@ -101,13 +127,9 @@ func assertValidCollapsedBarImage(t *testing.T, img *image.RGBA, edge string, sc
 		return peaks
 	}
 
-	rowOffsets := []int{-3, 0, 3}
-	if edge == "top" {
-		rowOffsets = []int{-1, 0, 1}
-	}
-	for _, dy := range rowOffsets {
+	for _, dy := range []int{-3, 0, 3} {
 		if peaks := countPeaksAtRow(cy + dy); peaks != 2 {
-			t.Fatalf("%s: expected 2 distinct vertical lines at y=%d, got %d peaks", name, cy+dy, peaks)
+			t.Fatalf("%s: expected 2 distinct vertical bars at y=%d, got %d peaks", name, cy+dy, peaks)
 		}
 	}
 }
@@ -435,5 +457,129 @@ func TestCompactOverlayDimensionsAndPreviews(t *testing.T) {
 		blit4x(RenderFloatingImageAt(snap, cfg, false, 1.0, true, "right"), 550, sheetH/2+24)
 		blit4x(RenderFloatingImageAt(normSnap, cfg, false, 1.5, true, "right"), 640, sheetH/2+12)
 		saveOverlayPreview("float_collapsed_sheet_4x", sheet)
+	}
+}
+
+func TestCollapsedBarMetricsSelection(t *testing.T) {
+	def := config.DefaultPureMonitorConfig()
+	if got := collapsedBarMetrics(def); len(got) != 2 || got[0] != collector.MetricCPU || got[1] != collector.MetricRAM {
+		t.Fatalf("expected default [cpu, ram], got %v", got)
+	}
+
+	netOnlyFloat := def.Clone()
+	netOnlyFloat.FloatMetrics = []string{"net_down", "net_up"}
+	if got := collapsedBarMetrics(netOnlyFloat); len(got) != 2 || got[0] != collector.MetricNetDown || got[1] != collector.MetricNetUp {
+		t.Fatalf("expected network-only FloatMetrics to adapt collapsed bar to [net_down, net_up], got %v", got)
+	}
+
+	explicit := netOnlyFloat.Clone()
+	explicit.FloatCollapsedMetrics = []string{"gpu_temp", "fps"}
+	if got := collapsedBarMetrics(explicit); len(got) != 2 || got[0] != collector.MetricGPUTemp || got[1] != collector.MetricFPS {
+		t.Fatalf("expected explicit collapsed metrics [gpu_temp, fps], got %v", got)
+	}
+
+	single := def.Clone()
+	single.FloatCollapsedMetrics = []string{"net_down"}
+	if got := collapsedBarMetrics(single); len(got) != 1 || got[0] != collector.MetricNetDown {
+		t.Fatalf("expected single collapsed metric [net_down], got %v", got)
+	}
+	img := RenderFloatingImageAt(collector.SystemSnapshot{NetDownBps: 512 * 1024}, single, true, 1.0, true, "right")
+	if img == nil || img.Bounds().Dx() != 14 || img.Bounds().Dy() != 44 {
+		t.Fatalf("expected valid 14x44 single-bar image, got %v", img.Bounds())
+	}
+}
+
+func TestCollapsedBarDynamicTrafficLevels(t *testing.T) {
+	if r := logSpeedRatio(0, 100*1024*1024); r != 0 {
+		t.Fatalf("expected 0 B/s ratio = 0, got %v", r)
+	}
+	r10K := logSpeedRatio(10*1024, 100*1024*1024)
+	r1M := logSpeedRatio(1024*1024, 100*1024*1024)
+	r100M := logSpeedRatio(100*1024*1024, 100*1024*1024)
+	if !(r10K > 0.15 && r10K < 0.30 && r1M > 0.50 && r1M < 0.70 && r1M > r10K && r100M == 1.0) {
+		t.Fatalf("unexpected logSpeedRatio curve: 10K=%v 1M=%v 100M=%v", r10K, r1M, r100M)
+	}
+
+	cfg := config.DefaultPureMonitorConfig()
+	cfg.FloatMetrics = []string{"net_down", "net_up"}
+	cfg.FloatCollapsedMetrics = []string{"net_down", "net_up"}
+
+	idleSnap := collector.SystemSnapshot{}
+	lightSnap := collector.SystemSnapshot{NetDownBps: 20 * 1024, NetUpBps: 5 * 1024}
+	heavySnap := collector.SystemSnapshot{NetDownBps: 30 * 1024 * 1024, NetUpBps: 10 * 1024 * 1024}
+
+	countVivid := func(img *image.RGBA, target color.NRGBA, x0, y0, x1, y1 int) int {
+		n := 0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				px := img.RGBAAt(x, y)
+				if px.A < 150 {
+					continue
+				}
+				dr := int(px.R) - int(target.R)
+				dg := int(px.G) - int(target.G)
+				db := int(px.B) - int(target.B)
+				if dr*dr+dg*dg+db*db < 1800 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	for _, tc := range []struct {
+		name  string
+		edge  string
+		dark  bool
+		scale float64
+	}{
+		{"side_dark_1x", "right", true, 1.0},
+		{"side_light_150", "right", false, 1.5},
+		{"top_dark_1x", "top", true, 1.0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			th := ThemePalette(tc.dark, cfg.FloatOpacity, false)
+			imgIdle := RenderFloatingImageAt(idleSnap, cfg, tc.dark, tc.scale, true, tc.edge)
+			imgLight := RenderFloatingImageAt(lightSnap, cfg, tc.dark, tc.scale, true, tc.edge)
+			imgHeavy := RenderFloatingImageAt(heavySnap, cfg, tc.dark, tc.scale, true, tc.edge)
+
+			assertValidCollapsedBarImage(t, imgIdle, tc.edge, tc.scale, tc.name+"_idle")
+
+			b := imgHeavy.Bounds()
+			if tc.edge == "top" {
+				// Top bar (green=down), bottom bar (blue=up)
+				midY := b.Dy() / 2
+				if g := countVivid(imgIdle, th.NetDown, 0, 0, b.Dx(), midY); g != 0 {
+					t.Fatalf("expected 0 vivid green fill when idle, got %d", g)
+				}
+				if u := countVivid(imgIdle, th.NetUp, 0, midY, b.Dx(), b.Dy()); u != 0 {
+					t.Fatalf("expected 0 vivid blue fill when idle, got %d", u)
+				}
+				gLight := countVivid(imgLight, th.NetDown, 0, 0, b.Dx(), midY)
+				gHeavy := countVivid(imgHeavy, th.NetDown, 0, 0, b.Dx(), midY)
+				uLight := countVivid(imgLight, th.NetUp, 0, midY, b.Dx(), b.Dy())
+				uHeavy := countVivid(imgHeavy, th.NetUp, 0, midY, b.Dx(), b.Dy())
+				if gLight == 0 || gHeavy <= gLight || uLight == 0 || uHeavy <= uLight {
+					t.Fatalf("expected traffic bars to grow with throughput: down(%d->%d) up(%d->%d)", gLight, gHeavy, uLight, uHeavy)
+				}
+				return
+			}
+
+			// Left bar (green=down), right bar (blue=up)
+			midX := b.Dx() / 2
+			if g := countVivid(imgIdle, th.NetDown, 0, 0, midX, b.Dy()); g != 0 {
+				t.Fatalf("expected 0 vivid green fill when idle, got %d", g)
+			}
+			if u := countVivid(imgIdle, th.NetUp, midX, 0, b.Dx(), b.Dy()); u != 0 {
+				t.Fatalf("expected 0 vivid blue fill when idle, got %d", u)
+			}
+			gLight := countVivid(imgLight, th.NetDown, 0, 0, midX, b.Dy())
+			gHeavy := countVivid(imgHeavy, th.NetDown, 0, 0, midX, b.Dy())
+			uLight := countVivid(imgLight, th.NetUp, midX, 0, b.Dx(), b.Dy())
+			uHeavy := countVivid(imgHeavy, th.NetUp, midX, 0, b.Dx(), b.Dy())
+			if gLight == 0 || gHeavy <= gLight || uLight == 0 || uHeavy <= uLight {
+				t.Fatalf("expected traffic bars to grow with throughput: down(%d->%d) up(%d->%d)", gLight, gHeavy, uLight, uHeavy)
+			}
+		})
 	}
 }
