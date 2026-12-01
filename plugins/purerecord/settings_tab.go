@@ -25,6 +25,8 @@ type settingsTabView struct {
 	draft config.PureRecordConfig
 
 	engineDownloading bool
+	engineProbing     bool
+	lastProbeFF       string
 	engineMsg         string
 	status            string
 }
@@ -206,19 +208,37 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 	})
 
 	pureui.SettingCardTip(c, i18n.S("录屏转码原生引擎", "Native Recorder Engine"), i18n.S("内置原生引擎 purerecord_engine.dll 包含 WGC 窗口抗遮挡捕获、WASAPI 内录与静态 x264/GIF 编码器；也可指定外部 ffmpeg.exe 路径兜底", "purerecord_engine.dll provides WGC window capture, WASAPI audio, and static x264/GIF; external ffmpeg.exe works as fallback"), pal, func() {
-		engName, isNative, hasEng := engine.EngineSummary(v.draft.ExternalFFmpegPath)
+		engName, isNative, hasEng, probing := engine.EngineSummaryFast(v.draft.ExternalFFmpegPath)
+		if probing && !v.headless() && (!v.engineProbing || v.lastProbeFF != v.draft.ExternalFFmpegPath) {
+			v.engineProbing = true
+			v.lastProbeFF = v.draft.ExternalFFmpegPath
+			ff := v.draft.ExternalFFmpegPath
+			engine.WarmupBackendAsync(ff, func(engine.Backend) {
+				mygo.RunOnMain(func() {
+					v.engineProbing = false
+					c.Invalidate()
+				})
+			})
+		} else if !probing {
+			v.engineProbing = false
+		}
 		engStatus := i18n.S("未安装（请点击下载原生引擎，或安装 ffmpeg.exe）", "Not installed (download native engine or install ffmpeg.exe)")
-		if hasEng {
+		if probing {
+			engStatus = i18n.S("检测引擎中…", "Checking engine…")
+		} else if hasEng {
 			engStatus = engName
 		}
 		pureui.SettingRowTip(c, i18n.S("当前引擎状态", "Active Engine Status"), engStatus, pal, func() {
-			if !isNative {
+			switch {
+			case probing:
+				pureui.PillBadge(c, i18n.S("检测中…", "Checking…"), pal.Accent, pal.AccentSoft)
+			case !isNative:
 				btnTxt := i18n.S("下载原生引擎", "Download Engine")
 				if v.engineDownloading {
 					btnTxt = i18n.S("下载中…", "Downloading…")
 				}
 				ui.Button(c, btnTxt).Shrink(0).OnClick(v.downloadEngine).Border(0, ui.Transparent)
-			} else {
+			default:
 				pureui.PillBadge(c, i18n.S("已就绪", "Ready"), pal.Success, pal.SuccessSoft)
 			}
 		})

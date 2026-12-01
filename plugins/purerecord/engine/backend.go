@@ -244,28 +244,141 @@ func boolToInt32(v bool) int32 {
 func ResolveBackend(externalFFmpeg string) Backend {
 	nb := NativeBackend{}
 	if nb.Available() {
+		_ = EngineCapabilities()
 		return nb
 	}
-	if fb := NewFFmpegBackend(externalFFmpeg); fb.Available() {
+	fb := NewFFmpegBackend(externalFFmpeg)
+	warmupMu.Lock()
+	cachedFFmpegExplicit = externalFFmpeg
+	cachedFFmpegPath = fb.ffmpegPath
+	cachedFFprobePath = fb.ffprobePath
+	cachedFFmpegChecked = true
+	warmupMu.Unlock()
+	if fb.Available() {
 		return fb
 	}
 	return nil
 }
 
+var (
+	warmupMu             sync.Mutex
+	warmupInFlight       = map[string][]func(Backend){}
+	cachedFFmpegExplicit string
+	cachedFFmpegPath     string
+	cachedFFprobePath    string
+	cachedFFmpegChecked  bool
+)
+
+// ResetBackendProbeCache clears cached external FFmpeg discovery results.
+func ResetBackendProbeCache() {
+	warmupMu.Lock()
+	cachedFFmpegExplicit = ""
+	cachedFFmpegPath = ""
+	cachedFFprobePath = ""
+	cachedFFmpegChecked = false
+	warmupMu.Unlock()
+}
+
+// PeekBackendFast inspects already-loaded or cached recorder backends without triggering
+// synchronous DLL loads or external process lookups.
+func PeekBackendFast(externalFFmpeg string) (backend Backend, resolved bool, likelyAvailable bool) {
+	if loaded, _ := EngineLoadedFast(); loaded {
+		return NativeBackend{}, true, true
+	}
+	if HasEngineDLLFile() {
+		return nil, false, true
+	}
+	warmupMu.Lock()
+	checked := cachedFFmpegChecked && cachedFFmpegExplicit == externalFFmpeg
+	ffPath := cachedFFmpegPath
+	fpPath := cachedFFprobePath
+	warmupMu.Unlock()
+	if checked {
+		if ffPath != "" {
+			return &FFmpegBackend{ffmpegPath: ffPath, ffprobePath: fpPath}, true, true
+		}
+		return nil, true, false
+	}
+	return nil, false, false
+}
+
+// WarmupBackendAsync resolves the recorder backend on a background goroutine (deduplicated per
+// externalFFmpeg path) and invokes optional onDone when ready.
+func WarmupBackendAsync(externalFFmpeg string, onDone func(Backend)) {
+	if b, resolved, _ := PeekBackendFast(externalFFmpeg); resolved {
+		if onDone != nil {
+			go onDone(b)
+		}
+		return
+	}
+	warmupMu.Lock()
+	if waitList, active := warmupInFlight[externalFFmpeg]; active {
+		if onDone != nil {
+			warmupInFlight[externalFFmpeg] = append(waitList, onDone)
+		}
+		warmupMu.Unlock()
+		return
+	}
+	var cbs []func(Backend)
+	if onDone != nil {
+		cbs = append(cbs, onDone)
+	}
+	warmupInFlight[externalFFmpeg] = cbs
+	warmupMu.Unlock()
+
+	go func() {
+		b := ResolveBackend(externalFFmpeg)
+		warmupMu.Lock()
+		waiters := warmupInFlight[externalFFmpeg]
+		delete(warmupInFlight, externalFFmpeg)
+		warmupMu.Unlock()
+		for _, cb := range waiters {
+			if cb != nil {
+				cb(b)
+			}
+		}
+	}()
+}
+
+func formatNativeEngineName(caps uint32) string {
+	method := "GDI"
+	if caps&CapWGC != 0 {
+		method = "WGC/DXGI"
+	} else if caps&CapDXGI != 0 {
+		method = "DXGI"
+	}
+	return fmt.Sprintf("Native %s", method)
+}
+
 // EngineSummary describes the active recording engine for UI display.
 func EngineSummary(externalFFmpeg string) (name string, isNative bool, ok bool) {
 	if EngineAvailable() {
-		caps := EngineCapabilities()
-		method := "GDI"
-		if caps&CapWGC != 0 {
-			method = "WGC/DXGI"
-		} else if caps&CapDXGI != 0 {
-			method = "DXGI"
-		}
-		return fmt.Sprintf("Native %s", method), true, true
+		return formatNativeEngineName(EngineCapabilities()), true, true
 	}
 	if fb := NewFFmpegBackend(externalFFmpeg); fb.Available() {
 		return "FFmpeg CLI", false, true
 	}
 	return "", false, false
+}
+
+// EngineSummaryFast returns the cached recording engine summary without blocking UI renders on
+// synchronous DLL loads or PATH scans. probing reports whether detection is not finished yet.
+func EngineSummaryFast(externalFFmpeg string) (name string, isNative bool, ok bool, probing bool) {
+	if loaded, caps := EngineLoadedFast(); loaded {
+		return formatNativeEngineName(caps), true, true, false
+	}
+	if HasEngineDLLFile() {
+		return "", false, true, true
+	}
+	warmupMu.Lock()
+	checked := cachedFFmpegChecked && cachedFFmpegExplicit == externalFFmpeg
+	ffPath := cachedFFmpegPath
+	warmupMu.Unlock()
+	if checked {
+		if ffPath != "" {
+			return "FFmpeg CLI", false, true, false
+		}
+		return "", false, false, false
+	}
+	return "", false, false, true
 }

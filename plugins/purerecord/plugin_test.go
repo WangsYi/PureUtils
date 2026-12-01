@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -702,4 +703,231 @@ func TestPureRecordPickerDimmedBackdropAndLoggerNilSafe(t *testing.T) {
 	// Nil-safe logging when host/logger is absent.
 	(&recordSession{}).logInfof("nil-safe check %d", 1)
 	(&recordSession{plugin: NewPlugin()}).logInfof("nil-host check %d", 2)
+}
+
+func TestPureRecordBorderHitTestDragAndPillGeometry(t *testing.T) {
+	rect := core.RectI{X: 100, Y: 100, W: 400, H: 300}
+	bounds := core.RectI{X: 0, Y: 0, W: 1920, H: 1080}
+
+	// Hit-testing on top drag pill, corners, midpoints, and edges.
+	if h := hitTestBorderHandle(rect, 4, 250, 80); h != borderHandleMove {
+		t.Fatalf("pill hit = %v, want borderHandleMove", h)
+	}
+	if h := hitTestBorderHandle(rect, 0, 100, 95); h != borderHandleNW {
+		t.Fatalf("top-left corner hit = %v, want borderHandleNW", h)
+	}
+	if h := hitTestBorderHandle(rect, 0, 500, 95); h != borderHandleNE {
+		t.Fatalf("top-right corner hit = %v, want borderHandleNE", h)
+	}
+	if h := hitTestBorderHandle(rect, 0, 300, 95); h != borderHandleN {
+		t.Fatalf("top-mid hit = %v, want borderHandleN", h)
+	}
+	if h := hitTestBorderHandle(rect, 0, 200, 95); h != borderHandleMove {
+		t.Fatalf("top edge between NW and N hit = %v, want borderHandleMove", h)
+	}
+	if h := hitTestBorderHandle(rect, 1, 100, 404); h != borderHandleSW {
+		t.Fatalf("bottom-left corner hit = %v, want borderHandleSW", h)
+	}
+	if h := hitTestBorderHandle(rect, 1, 500, 404); h != borderHandleSE {
+		t.Fatalf("bottom-right corner hit = %v, want borderHandleSE", h)
+	}
+	if h := hitTestBorderHandle(rect, 1, 300, 404); h != borderHandleS {
+		t.Fatalf("bottom-mid hit = %v, want borderHandleS", h)
+	}
+	if h := hitTestBorderHandle(rect, 1, 200, 404); h != borderHandleMove {
+		t.Fatalf("bottom edge hit = %v, want borderHandleMove", h)
+	}
+	if h := hitTestBorderHandle(rect, 2, 95, 250); h != borderHandleW {
+		t.Fatalf("left-mid hit = %v, want borderHandleW", h)
+	}
+	if h := hitTestBorderHandle(rect, 2, 95, 170); h != borderHandleMove {
+		t.Fatalf("left edge hit = %v, want borderHandleMove", h)
+	}
+	if h := hitTestBorderHandle(rect, 3, 504, 250); h != borderHandleE {
+		t.Fatalf("right-mid hit = %v, want borderHandleE", h)
+	}
+	if h := hitTestBorderHandle(rect, 3, 504, 330); h != borderHandleMove {
+		t.Fatalf("right edge hit = %v, want borderHandleMove", h)
+	}
+
+	// Narrow rect (<120px side) omits midpoint handles in favor of move.
+	narrow := core.RectI{X: 100, Y: 100, W: 80, H: 80}
+	if h := hitTestBorderHandle(narrow, 0, 140, 95); h != borderHandleMove {
+		t.Fatalf("narrow top-mid hit = %v, want borderHandleMove", h)
+	}
+	if h := hitTestBorderHandle(narrow, 2, 95, 140); h != borderHandleMove {
+		t.Fatalf("narrow left-mid hit = %v, want borderHandleMove", h)
+	}
+
+	// Move preserves dimensions and clamps cleanly to desktop bounds.
+	moved := applyBorderDrag(rect, borderHandleMove, 3000, -500, bounds)
+	if moved != (core.RectI{X: 1520, Y: 0, W: 400, H: 300}) {
+		t.Fatalf("clamped move = %+v, want {X:1520 Y:0 W:400 H:300}", moved)
+	}
+
+	// All 8 resize handles: verify even-pixel snap, min 64px clamp, and stationary opposite edge.
+	nw := applyBorderDrag(rect, borderHandleNW, 15, 9, bounds)
+	if nw.X+nw.W != rect.X+rect.W || nw.Y+nw.H != rect.Y+rect.H || nw.W%2 != 0 || nw.H%2 != 0 || nw.W != 384 || nw.H != 290 {
+		t.Fatalf("NW resize = %+v", nw)
+	}
+	n := applyBorderDrag(rect, borderHandleN, 0, 290, bounds)
+	if n.Y+n.H != rect.Y+rect.H || n.H != borderMinRegionSidePx || n.W != rect.W {
+		t.Fatalf("N min-clamp resize = %+v", n)
+	}
+	ne := applyBorderDrag(rect, borderHandleNE, 11, -10, bounds)
+	if ne.X != rect.X || ne.Y+ne.H != rect.Y+rect.H || ne.W != 410 || ne.H != 310 {
+		t.Fatalf("NE resize = %+v", ne)
+	}
+	e := applyBorderDrag(rect, borderHandleE, -500, 0, bounds)
+	if e.X != rect.X || e.W != borderMinRegionSidePx || e.H != rect.H {
+		t.Fatalf("E min-clamp resize = %+v", e)
+	}
+	se := applyBorderDrag(rect, borderHandleSE, 21, 13, bounds)
+	if se.X != rect.X || se.Y != rect.Y || se.W != 420 || se.H != 312 {
+		t.Fatalf("SE resize = %+v", se)
+	}
+	s := applyBorderDrag(rect, borderHandleS, 0, -500, bounds)
+	if s.Y != rect.Y || s.H != borderMinRegionSidePx || s.W != rect.W {
+		t.Fatalf("S min-clamp resize = %+v", s)
+	}
+	sw := applyBorderDrag(rect, borderHandleSW, -20, 15, bounds)
+	if sw.X+sw.W != rect.X+rect.W || sw.Y != rect.Y || sw.W != 420 || sw.H != 314 {
+		t.Fatalf("SW resize = %+v", sw)
+	}
+	w := applyBorderDrag(rect, borderHandleW, 999, 0, bounds)
+	if w.X+w.W != rect.X+rect.W || w.W != borderMinRegionSidePx || w.H != rect.H {
+		t.Fatalf("W min-clamp resize = %+v", w)
+	}
+
+	// Drag pill placement: normal top, top-edge flip to bottom, horizontal clamp.
+	topPill := computeDragPillRect(rect, bounds, 160, 26)
+	if topPill != (core.RectI{X: 220, Y: 70, W: 160, H: 26}) {
+		t.Fatalf("topPill = %+v", topPill)
+	}
+	flipPill := computeDragPillRect(core.RectI{X: 0, Y: 10, W: 300, H: 200}, bounds, 160, 26)
+	if flipPill != (core.RectI{X: 70, Y: 214, W: 160, H: 26}) {
+		t.Fatalf("flipPill = %+v", flipPill)
+	}
+	rightClampPill := computeDragPillRect(core.RectI{X: 1850, Y: 200, W: 70, H: 100}, bounds, 160, 26)
+	if rightClampPill.X != 1756 {
+		t.Fatalf("rightClampPill = %+v, want X=1756", rightClampPill)
+	}
+}
+
+func TestPureRecordSessionBorderDragUpdatesRecordingRectAndPreparingCTA(t *testing.T) {
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	cfg := p.Config()
+	cfg.SaveFolder = t.TempDir()
+	cfg.AutoCopyFile = false
+	if err := p.ApplyConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	p.StartRegionRecordForRect(core.RectI{X: 100, Y: 100, W: 640, H: 480})
+	s := p.session
+	if s == nil {
+		t.Fatal("expected active session")
+	}
+	rb := &fakeRecordingBackend{}
+	s.backend = rb
+
+	// Drag/resize border while ready must update session rect & source chip dimensions.
+	moved := core.RectI{X: 240, Y: 180, W: 720, H: 420}
+	s.onBorderRectChanged(moved, true)
+	s.onBorderRectChanged(moved, false)
+	s.mu.Lock()
+	gotRect := s.rect
+	s.mu.Unlock()
+	if gotRect != moved {
+		t.Fatalf("rect after onBorderRectChanged = %+v, want %+v", gotRect, moved)
+	}
+
+	// Arrow-key nudge in ready state updates region origin while keeping size.
+	s.nudgeRegion(10, -20)
+	s.mu.Lock()
+	nudgedRect := s.rect
+	s.mu.Unlock()
+	if nudgedRect.W != 720 || nudgedRect.H != 420 {
+		t.Fatalf("expected nudgeRegion to preserve dims, got %+v", nudgedRect)
+	}
+
+	// Start recording must use the updated rect and ignore further border drag callbacks.
+	s.startRecording()
+	rb.mu.Lock()
+	if len(rb.requests) != 1 || rb.requests[0].Rect != nudgedRect {
+		rb.mu.Unlock()
+		t.Fatalf("backend Start rect = %+v, want %+v", rb.requests, nudgedRect)
+	}
+	rb.mu.Unlock()
+
+	s.onBorderRectChanged(core.RectI{X: 0, Y: 0, W: 320, H: 240}, false)
+	s.mu.Lock()
+	lockedRect := s.rect
+	s.mu.Unlock()
+	if lockedRect != nudgedRect {
+		t.Fatalf("expected border drag ignored during recording, got %+v", lockedRect)
+	}
+	s.cancel()
+
+	// Verify Preparing CTA renders cleanly in ZH and EN (zero Han characters) across Mica/fallback.
+	sPrep := newLayoutSession(p, recordStateReady, drawerNone)
+	sPrep.backend = nil
+	sPrep.engineProbing = true
+	sPrep.engineLikely = true
+
+	i18n.SetPreference(i18n.PrefZH)
+	i18n.Set(i18n.LangZH)
+	ttZH := ui.NewTester(sPrep.view, recordBarReadyWidthDIP, recordBarReadyHeightDIP)
+	for _, vibrant := range []bool{true, false} {
+		for _, dark := range []bool{true, false} {
+			ttZH.SetVibrancy(vibrant)
+			ttZH.SetDark(dark)
+			ttZH.Frame()
+			ttZH.Advance(500 * time.Millisecond)
+			if !ttZH.HasText("准备中…") {
+				t.Fatalf("ZH vibrant=%v dark=%v: expected 准备中…, got %v", vibrant, dark, ttZH.Texts())
+			}
+			if ttZH.Image() == nil {
+				t.Fatalf("ZH vibrant=%v dark=%v: nil image", vibrant, dark)
+			}
+		}
+	}
+
+	i18n.SetPreference(i18n.PrefEN)
+	i18n.Set(i18n.LangEN)
+	ttEN := ui.NewTester(sPrep.view, recordBarReadyWidthDIP, recordBarReadyHeightDIP)
+	for _, vibrant := range []bool{true, false} {
+		for _, dark := range []bool{true, false} {
+			ttEN.SetVibrancy(vibrant)
+			ttEN.SetDark(dark)
+			ttEN.Frame()
+			ttEN.Advance(500 * time.Millisecond)
+			if !ttEN.HasText("Loading…") {
+				t.Fatalf("EN vibrant=%v dark=%v: expected Loading…, got %v", vibrant, dark, ttEN.Texts())
+			}
+			for _, txt := range ttEN.Texts() {
+				for _, r := range txt {
+					if unicode.Is(unicode.Han, r) {
+						t.Fatalf("EN vibrant=%v dark=%v: unexpected Han text %q", vibrant, dark, txt)
+					}
+				}
+			}
+			if ttEN.Image() == nil {
+				t.Fatalf("EN vibrant=%v dark=%v: nil image", vibrant, dark)
+			}
+		}
+	}
 }

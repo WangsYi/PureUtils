@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -91,13 +92,19 @@ type recordSession struct {
 	exportRes         *engine.ExportResult
 	statusNote        string
 	errorText         string
+	engineProbing     bool
+	engineLikely      bool
+	pendingStart      bool
 	engineDownloading bool
 	closed            bool
 
-	pollCancel   chan struct{}
-	recStartedAt time.Time
-	recPausedAt  time.Time
-	recPausedDur time.Duration
+	pollCancel         chan struct{}
+	recStartedAt       time.Time
+	recPausedAt        time.Time
+	recPausedDur       time.Duration
+	dockAutoAnchor     bool
+	lastAutoDockBounds core.RectI
+	rectSyncPending    atomic.Bool
 }
 
 // StartRegionRecord opens the real-time picker overlay in custom-region selection mode.
@@ -250,8 +257,10 @@ func (a *Plugin) openRecordSession(
 		initDrawer = drawerWindows
 	}
 
+	openStart := time.Now()
 	border := newRecordingBorder(a.headless())
-	backend := engine.ResolveBackend(cfg.ExternalFFmpegPath)
+	backend, resolved, likely := engine.PeekBackendFast(cfg.ExternalFFmpegPath)
+	engineProbing := !a.headless() && !resolved
 	s := &recordSession{
 		plugin:               a,
 		border:               border,
@@ -274,9 +283,14 @@ func (a *Plugin) openRecordSession(
 		includeCursor:        cfg.IncludeCursor,
 		state:                recordStateReady,
 		backend:              backend,
+		engineProbing:        engineProbing,
+		engineLikely:         likely,
 	}
+	border.SetOnRectChange(s.onBorderRectChanged)
 
-	if cfg.ShowRecordingBorder && mode != engine.SourceMonitor {
+	if mode == engine.SourceRegion {
+		border.UpdateInteractive(rect, borderReady, true)
+	} else if cfg.ShowRecordingBorder && mode != engine.SourceMonitor {
 		border.Update(rect, borderReady)
 	}
 
@@ -291,12 +305,11 @@ func (a *Plugin) openRecordSession(
 	if err == nil && mon.Scale > 0 {
 		s.scale = mon.Scale
 	}
-	_, _, hasEngine := engine.EngineSummary(cfg.ExternalFFmpegPath)
-	if backend != nil {
-		hasEngine = true
-	}
+	hasEngine := backend != nil || (engineProbing && likely)
 	hudW, hudH := computeDesiredBarDIPSize(recordStateReady, initDrawer, hasEngine, false, len(wins), d3dWarn)
 	hudPhysBounds := computeRecordBarPhysicalBounds(mode, rect, mon, s.scale, hudW, hudH)
+	s.dockAutoAnchor = true
+	s.lastAutoDockBounds = hudPhysBounds
 	initX := int(math.Round(float64(hudPhysBounds.X) / s.scale))
 	initY := int(math.Round(float64(hudPhysBounds.Y) / s.scale))
 
@@ -353,6 +366,39 @@ func (a *Plugin) openRecordSession(
 	win.Show()
 	win.Focus()
 	win.SetAlwaysOnTop(true)
+	s.logInfof("purerecord dock ready in %v (mode=%d, rect=%dx%d, engineReady=%v)",
+		time.Since(openStart).Round(time.Millisecond), mode, rect.W, rect.H, resolved)
+
+	if engineProbing {
+		extFF := cfg.ExternalFFmpegPath
+		engine.WarmupBackendAsync(extFF, func(b engine.Backend) {
+			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				return
+			}
+			s.backend = b
+			s.engineProbing = false
+			s.engineLikely = b != nil
+			autoStart := s.pendingStart && b != nil && s.state == recordStateReady
+			s.pendingStart = false
+			s.mu.Unlock()
+
+			mygo.RunOnMain(func() {
+				s.mu.Lock()
+				closed := s.closed
+				s.mu.Unlock()
+				if closed {
+					return
+				}
+				if autoStart {
+					s.startRecording()
+					return
+				}
+				s.syncWindowSize()
+			})
+		})
+	}
 }
 
 func computeDesiredBarDIPSize(st recordState, drawer barDrawer, hasEngine, hasNote bool, winCount int, d3dWarn bool) (int, int) {
@@ -418,10 +464,14 @@ func computeRecordBarPhysicalBounds(mode uint32, rect core.RectI, mon platform.M
 	centerX := rect.X + (rect.W-hudW)/2
 	x := clampInt(centerX, work.X+margin, maxX)
 	y := work.Y + work.H - hudH - margin
+	aboveMargin := margin
+	if mode == engine.SourceRegion {
+		aboveMargin = max(margin, int(math.Round(38*scale)))
+	}
 	if rect.Y+rect.H+margin+hudH <= work.Y+work.H {
 		y = rect.Y + rect.H + margin
-	} else if rect.Y-margin-hudH >= work.Y {
-		y = rect.Y - margin - hudH
+	} else if rect.Y-aboveMargin-hudH >= work.Y {
+		y = rect.Y - aboveMargin - hudH
 	} else {
 		y = clampInt(work.Y+margin, work.Y+margin, maxY)
 	}
@@ -439,19 +489,19 @@ func (s *recordSession) syncWindowSize() {
 		st := s.state
 		drawer := s.drawer
 		backend := s.backend
-		extFF := s.cfg.ExternalFFmpegPath
+		probing := s.engineProbing
+		likely := s.engineLikely
 		note := s.statusNote
 		scale := s.scale
 		winCount := len(s.windows)
 		d3dWarn := s.d3dExclusiveWarning
+		autoAnchor := s.dockAutoAnchor
+		lastAuto := s.lastAutoDockBounds
 		s.mu.Unlock()
 		if closed || w == nil {
 			return
 		}
-		_, _, hasEngine := engine.EngineSummary(extFF)
-		if backend != nil {
-			hasEngine = true
-		}
+		hasEngine := backend != nil || (probing && likely)
 		dipW, dipH := computeDesiredBarDIPSize(st, drawer, hasEngine, note != "", winCount, d3dWarn)
 		hwnd := platform.HWND(w.NativeHandle())
 		cur, ok := platform.WindowBounds(hwnd)
@@ -487,9 +537,122 @@ func (s *recordSession) syncWindowSize() {
 		next := core.RectI{X: newX, Y: newY, W: newW, H: newH}
 		if next != cur {
 			platform.SetWindowBoundsPhysical(hwnd, next, true)
+			if autoAnchor {
+				s.mu.Lock()
+				if absInt(cur.X-lastAuto.X) <= 8 && absInt(cur.Y-lastAuto.Y) <= 8 {
+					s.lastAutoDockBounds = next
+				} else {
+					s.dockAutoAnchor = false
+				}
+				s.mu.Unlock()
+			}
 		}
 		w.Invalidate()
 	})
+}
+
+func (s *recordSession) onBorderRectChanged(next core.RectI, dragging bool) {
+	s.mu.Lock()
+	if s.closed || s.state != recordStateReady || s.mode != engine.SourceRegion {
+		s.mu.Unlock()
+		return
+	}
+	s.rect = next
+	s.mu.Unlock()
+
+	if s.plugin == nil || s.plugin.headless() {
+		return
+	}
+	if !dragging || s.rectSyncPending.CompareAndSwap(false, true) {
+		mygo.RunOnMain(func() {
+			s.rectSyncPending.Store(false)
+			s.syncDockPositionAndInvalidate()
+		})
+	}
+}
+
+func (s *recordSession) syncDockPositionAndInvalidate() {
+	s.mu.Lock()
+	closed := s.closed
+	st := s.state
+	mode := s.mode
+	w := s.win
+	rect := s.rect
+	drawer := s.drawer
+	backend := s.backend
+	probing := s.engineProbing
+	likely := s.engineLikely
+	note := s.statusNote
+	scale := s.scale
+	winCount := len(s.windows)
+	d3dWarn := s.d3dExclusiveWarning
+	autoAnchor := s.dockAutoAnchor
+	lastAuto := s.lastAutoDockBounds
+	s.mu.Unlock()
+
+	if closed || w == nil || st != recordStateReady {
+		return
+	}
+	if autoAnchor && mode == engine.SourceRegion {
+		hwnd := platform.HWND(w.NativeHandle())
+		if cur, ok := platform.WindowBounds(hwnd); ok {
+			if absInt(cur.X-lastAuto.X) > 8 || absInt(cur.Y-lastAuto.Y) > 8 {
+				s.mu.Lock()
+				s.dockAutoAnchor = false
+				s.mu.Unlock()
+			} else {
+				mon, err := platform.MonitorForRect(rect)
+				if err == nil && mon.Scale > 0 {
+					scale = mon.Scale
+				}
+				if scale <= 0 {
+					scale = 1
+				}
+				hasEngine := backend != nil || (probing && likely)
+				dipW, dipH := computeDesiredBarDIPSize(st, drawer, hasEngine, note != "", winCount, d3dWarn)
+				nextDock := computeRecordBarPhysicalBounds(mode, rect, mon, scale, dipW, dipH)
+				if nextDock != cur {
+					platform.SetWindowBoundsPhysical(hwnd, nextDock, true)
+				}
+				s.mu.Lock()
+				s.scale = scale
+				s.lastAutoDockBounds = nextDock
+				s.mu.Unlock()
+			}
+		}
+	}
+	w.Invalidate()
+}
+
+func (s *recordSession) nudgeRegion(dx, dy int) {
+	s.mu.Lock()
+	if s.closed || s.state != recordStateReady || s.mode != engine.SourceRegion {
+		s.mu.Unlock()
+		return
+	}
+	orig := s.rect
+	b := s.border
+	s.mu.Unlock()
+
+	bounds := platform.VirtualBounds()
+	next := applyBorderDrag(orig, borderHandleMove, dx, dy, bounds)
+	if next == orig {
+		return
+	}
+	s.mu.Lock()
+	if s.closed || s.state != recordStateReady || s.mode != engine.SourceRegion {
+		s.mu.Unlock()
+		return
+	}
+	s.rect = next
+	s.mu.Unlock()
+
+	if b != nil {
+		b.UpdateInteractive(next, borderReady, true)
+	}
+	if s.plugin != nil && !s.plugin.headless() {
+		s.syncDockPositionAndInvalidate()
+	}
 }
 
 func (s *recordSession) resetPollCancelLocked() chan struct{} {
@@ -648,6 +811,12 @@ func (s *recordSession) startRecording() {
 	}
 	backend := s.backend
 	if backend == nil {
+		if s.engineProbing {
+			s.pendingStart = true
+			s.mu.Unlock()
+			s.scheduleInvalidate()
+			return
+		}
 		backend = engine.ResolveBackend(s.cfg.ExternalFFmpegPath)
 		s.backend = backend
 	}
@@ -724,8 +893,12 @@ func (s *recordSession) startRecording() {
 	showBorder := s.cfg.ShowRecordingBorder && s.mode != engine.SourceMonitor
 	s.mu.Unlock()
 
-	if s.border != nil && showBorder {
-		s.border.Update(rect, borderRecording)
+	if s.border != nil {
+		if showBorder {
+			s.border.Update(rect, borderRecording)
+		} else {
+			s.border.Hide()
+		}
 	}
 	s.syncWindowSize()
 	go s.pollLoop(pollCh)
@@ -1097,9 +1270,11 @@ func (s *recordSession) view(c *ui.Context) {
 	res := s.exportRes
 	note := s.statusNote
 	errText := s.errorText
+	probing := s.engineProbing
+	likely := s.engineLikely
+	pendingStart := s.pendingStart
 	downloading := s.engineDownloading
 	backend := s.backend
-	extFF := s.cfg.ExternalFFmpegPath
 	closed := s.closed
 	s.mu.Unlock()
 
@@ -1109,10 +1284,7 @@ func (s *recordSession) view(c *ui.Context) {
 
 	pal := pureui.ApplyTheme(c)
 	preset := engine.PresetByID(presetID)
-	_, _, hasEngine := engine.EngineSummary(extFF)
-	if backend != nil {
-		hasEngine = true
-	}
+	hasEngine := backend != nil || (probing && likely)
 
 	if c.Shortcut(0, ui.KeyEscape) {
 		if st == recordStateReady && drawer != drawerNone {
@@ -1131,6 +1303,26 @@ func (s *recordSession) view(c *ui.Context) {
 		s.startRecording()
 		return
 	}
+	if st == recordStateReady && mode == engine.SourceRegion && drawer == drawerNone {
+		switch {
+		case c.Shortcut(ui.Shift, ui.KeyLeft):
+			s.nudgeRegion(-10, 0)
+		case c.Shortcut(ui.Shift, ui.KeyRight):
+			s.nudgeRegion(10, 0)
+		case c.Shortcut(ui.Shift, ui.KeyUp):
+			s.nudgeRegion(0, -10)
+		case c.Shortcut(ui.Shift, ui.KeyDown):
+			s.nudgeRegion(0, 10)
+		case c.Shortcut(0, ui.KeyLeft):
+			s.nudgeRegion(-2, 0)
+		case c.Shortcut(0, ui.KeyRight):
+			s.nudgeRegion(2, 0)
+		case c.Shortcut(0, ui.KeyUp):
+			s.nudgeRegion(0, -2)
+		case c.Shortcut(0, ui.KeyDown):
+			s.nudgeRegion(0, 2)
+		}
+	}
 
 	shellRadius := float32(12)
 	shellBg := pal.BgElevated
@@ -1145,7 +1337,7 @@ func (s *recordSession) view(c *ui.Context) {
 	shell.Children(func() {
 		switch st {
 		case recordStateReady:
-			s.renderReadyDock(c, pal, mode, gamePicker, drawer, rect, winTitle, wins, selIdx, d3dWarn, preset, sysAudio, micAudio, gameOnly, incCursor, hasEngine, downloading, note)
+			s.renderReadyDock(c, pal, mode, gamePicker, drawer, rect, winTitle, wins, selIdx, d3dWarn, preset, sysAudio, micAudio, gameOnly, incCursor, backend != nil, probing, likely, pendingStart, downloading, note)
 		case recordStateRecording, recordStatePaused:
 			s.renderLiveBar(c, pal, preset, stats, st == recordStatePaused, backend != nil && backend.SupportsPause())
 		case recordStateConverting:
@@ -1170,10 +1362,11 @@ func (s *recordSession) renderReadyDock(
 	selIdx int,
 	d3dWarn bool,
 	preset engine.Preset,
-	sysAudio, micAudio, gameOnly, incCursor, hasEngine, downloading bool,
+	sysAudio, micAudio, gameOnly, incCursor, backendReady, probing, likely, pendingStart, downloading bool,
 	note string,
 ) {
 	audioDisabled := preset.Format == "gif"
+	hasEngine := backendReady || (probing && likely)
 
 	// Top 56px Studio Dock Row (CleanShot / Win11 Snipping Tool style).
 	ui.Row(c).FillWidth().Height(recordBarReadyHeightDIP).Padding(0, 10).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -1260,10 +1453,13 @@ func (s *recordSession) renderReadyDock(
 		// Flexible draggable spine
 		ui.Box(c).Grow(1).MinWidth(2).FillHeight().DragWindow()
 
-		// Primary Crimson Record CTA or Download Engine CTA
-		if hasEngine {
+		// Primary Crimson Record CTA, Preparing CTA, or Download Engine CTA
+		switch {
+		case backendReady:
 			s.renderRecordCTA(c, pal)
-		} else {
+		case probing && likely:
+			s.renderPreparingCTA(c, pal, pendingStart)
+		default:
 			s.renderGetEngineCTA(c, pal, downloading)
 		}
 
@@ -1295,7 +1491,7 @@ func (s *recordSession) renderSourceChip(
 ) {
 	icon := pureui.IconCrop
 	text := fmt.Sprintf("%d×%d", rect.W, rect.H)
-	tip := i18n.S("点击重新框选录制区域", "Click to reselect capture region")
+	tip := i18n.S("可拖动青色边框调整位置与大小 · 点击重新框选", "Drag cyan frame border to move/resize · Click to reselect")
 	switch {
 	case mode == engine.SourceMonitor:
 		icon = pureui.IconMonitor
@@ -1426,6 +1622,49 @@ func (s *recordSession) renderRecordCTA(c *ui.Context, pal pureui.Palette) {
 		ui.Text(c, i18n.S("录制", "Record")).FontSize(12).FontWeight(600).SingleLine().TextColor(ui.RGB(255, 255, 255))
 	})
 	btn.OnClick(s.startRecording)
+}
+
+func (s *recordSession) renderPreparingCTA(c *ui.Context, pal pureui.Palette, pendingStart bool) {
+	lbl := i18n.S("准备中…", "Loading…")
+	if pendingStart {
+		lbl = i18n.S("即将开始…", "Starting…")
+	}
+	btn := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(17).Gap(7).Center().Shrink(0).
+		Label(lbl).
+		Tooltip(i18n.S("正在准备录屏引擎，点击后将在就绪时自动开始录制", "Initializing recorder engine; click to auto-start when ready")).
+		Transition(pureui.HoverTransition)
+
+	bg := pal.ControlBg
+	border := pal.Border
+	fg := pal.TextSecondary
+	dot := pal.Danger.Alpha(0.72)
+	switch {
+	case pendingStart:
+		bg = pal.AccentSoft
+		border = pal.AccentBorder
+		fg = pal.Accent
+		dot = pal.Accent
+	case btn.Pressed():
+		bg = pal.CardActive
+		fg = pal.Text
+	case btn.Hovered():
+		bg = pal.CardHover
+		border = pal.BorderStrong
+		fg = pal.Text
+	}
+	btn.Background(bg).Border(1, border)
+	btn.Children(func() {
+		ui.Box(c).Size(8, 8).Radius(4).Background(dot)
+		ui.Text(c, lbl).FontSize(11.5).FontWeight(600).SingleLine().TextColor(fg)
+	})
+	btn.OnClick(func() {
+		s.mu.Lock()
+		if s.state == recordStateReady && !s.closed {
+			s.pendingStart = true
+		}
+		s.mu.Unlock()
+		s.scheduleInvalidate()
+	})
 }
 
 func (s *recordSession) renderGetEngineCTA(c *ui.Context, pal pureui.Palette, downloading bool) {
@@ -1815,11 +2054,16 @@ func (s *recordSession) renderDoneBar(c *ui.Context, pal pureui.Palette, res *en
 			s.recStartedAt = time.Time{}
 			s.recPausedAt = time.Time{}
 			s.recPausedDur = 0
+			mode := s.mode
 			rect := s.rect
-			showBorder := s.cfg.ShowRecordingBorder && s.mode != engine.SourceMonitor
+			showBorder := s.cfg.ShowRecordingBorder && mode != engine.SourceMonitor
 			s.mu.Unlock()
-			if s.border != nil && showBorder {
-				s.border.Update(rect, borderReady)
+			if s.border != nil {
+				if mode == engine.SourceRegion {
+					s.border.UpdateInteractive(rect, borderReady, true)
+				} else if showBorder {
+					s.border.Update(rect, borderReady)
+				}
 			}
 			s.syncWindowSize()
 		})
@@ -1879,7 +2123,17 @@ func (s *recordSession) renderErrorBar(c *ui.Context, pal pureui.Palette, errTex
 			s.recStartedAt = time.Time{}
 			s.recPausedAt = time.Time{}
 			s.recPausedDur = 0
+			mode := s.mode
+			rect := s.rect
+			showBorder := s.cfg.ShowRecordingBorder && mode != engine.SourceMonitor
 			s.mu.Unlock()
+			if s.border != nil {
+				if mode == engine.SourceRegion {
+					s.border.UpdateInteractive(rect, borderReady, true)
+				} else if showBorder {
+					s.border.Update(rect, borderReady)
+				}
+			}
 			s.syncWindowSize()
 		})
 		pureui.IconButton(c, pureui.IconClose, i18n.S("关闭", "Close"), "", false, true, pal).

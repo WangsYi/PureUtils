@@ -117,9 +117,11 @@ type preGIFOpts struct {
 }
 
 var (
-	engineMu        sync.Mutex
-	engineLoaded    bool
-	enginePluginDir string
+	engineMu         sync.Mutex
+	engineLoaded     bool
+	engineCaps       uint32
+	engineCapsLoaded bool
+	enginePluginDir  string
 
 	preAPIVersion     *syscall.LazyProc
 	preCapabilities   *syscall.LazyProc
@@ -146,6 +148,8 @@ func SetEnginePluginDir(dir string) {
 func ResetEngineLoader() {
 	engineMu.Lock()
 	engineLoaded = false
+	engineCaps = 0
+	engineCapsLoaded = false
 	preAPIVersion = nil
 	preCapabilities = nil
 	preLastError = nil
@@ -159,6 +163,36 @@ func ResetEngineLoader() {
 	preTranscodeMP4 = nil
 	preTranscodeGIF = nil
 	engineMu.Unlock()
+	ResetBackendProbeCache()
+}
+
+// EngineLoadedFast reports whether purerecord_engine.dll has already been loaded in-process
+// along with any cached capability bitmask, without invoking LoadLibrary or filesystem checks.
+func EngineLoadedFast() (loaded bool, caps uint32) {
+	engineMu.Lock()
+	loaded = engineLoaded
+	if engineLoaded && engineCapsLoaded {
+		caps = engineCaps
+	}
+	engineMu.Unlock()
+	return loaded, caps
+}
+
+// HasEngineDLLFile checks whether purerecord_engine.dll exists on disk in known directories
+// without invoking LoadLibrary or PATH lookups.
+func HasEngineDLLFile() bool {
+	engineMu.Lock()
+	pluginDir := enginePluginDir
+	engineMu.Unlock()
+	for _, cand := range EngineCandidates(pluginDir) {
+		if cand == "purerecord_engine.dll" {
+			continue
+		}
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // EngineCandidates returns ordered candidate paths for purerecord_engine.dll.
@@ -275,6 +309,8 @@ func LoadEngine() error {
 			continue
 		}
 
+		capsRet, _, _ := procs[1].Call()
+
 		preAPIVersion = procs[0]
 		preCapabilities = procs[1]
 		preLastError = procs[2]
@@ -287,6 +323,8 @@ func LoadEngine() error {
 		preProbeMedia = procs[9]
 		preTranscodeMP4 = procs[10]
 		preTranscodeGIF = procs[11]
+		engineCaps = uint32(capsRet)
+		engineCapsLoaded = true
 		engineLoaded = true
 		return nil
 	}
@@ -303,11 +341,38 @@ func EngineAvailable() bool {
 
 // EngineCapabilities returns the capability bitmask exported by purerecord_engine.dll.
 func EngineCapabilities() uint32 {
+	engineMu.Lock()
+	if engineLoaded && engineCapsLoaded {
+		caps := engineCaps
+		engineMu.Unlock()
+		return caps
+	}
+	engineMu.Unlock()
+
 	if err := LoadEngine(); err != nil {
 		return 0
 	}
-	v, _, _ := preCapabilities.Call()
-	return uint32(v)
+
+	engineMu.Lock()
+	if engineLoaded && engineCapsLoaded {
+		caps := engineCaps
+		engineMu.Unlock()
+		return caps
+	}
+	proc := preCapabilities
+	engineMu.Unlock()
+	if proc == nil {
+		return 0
+	}
+	v, _, _ := proc.Call()
+	caps := uint32(v)
+	engineMu.Lock()
+	if engineLoaded {
+		engineCaps = caps
+		engineCapsLoaded = true
+	}
+	engineMu.Unlock()
+	return caps
 }
 
 func engineError(fallbackCode int32) error {

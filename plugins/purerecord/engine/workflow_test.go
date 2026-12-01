@@ -411,3 +411,64 @@ func TestNativeEngineDLLLiveCaptureAndWeChatExport(t *testing.T) {
 		hwStats.UsingHardware, hwInfo.SizeBytes, hwStats.FramesEncoded,
 		info444.SizeBytes, mp4Res.SizeBytes, gifRes.SizeBytes, gifHWRes.SizeBytes, gif444Res.SizeBytes, caps)
 }
+
+func TestEnginePeekFastAndWarmupAsyncCaching(t *testing.T) {
+	ResetEngineLoader()
+	if loaded, _ := EngineLoadedFast(); loaded {
+		t.Fatal("expected EngineLoadedFast() == false right after ResetEngineLoader")
+	}
+
+	hasDLL := HasEngineDLLFile()
+	_, resolvedBefore, likelyBefore := PeekBackendFast("")
+	if hasDLL {
+		if resolvedBefore || !likelyBefore {
+			t.Fatalf("with DLL on disk before warmup: resolved=%v likely=%v, want resolved=false likely=true", resolvedBefore, likelyBefore)
+		}
+		_, _, okFast, probingFast := EngineSummaryFast("")
+		if !okFast || !probingFast {
+			t.Fatalf("EngineSummaryFast before warmup = (ok=%v, probing=%v), want (true, true)", okFast, probingFast)
+		}
+	}
+
+	doneCh := make(chan Backend, 1)
+	WarmupBackendAsync("", func(b Backend) {
+		doneCh <- b
+	})
+
+	var warmed Backend
+	select {
+	case warmed = <-doneCh:
+	case <-time.After(15 * time.Second):
+		t.Fatal("WarmupBackendAsync timed out")
+	}
+
+	if hasDLL {
+		if warmed == nil || !warmed.Available() {
+			t.Fatalf("expected NativeBackend after warmup with DLL on disk, got %v", warmed)
+		}
+		loaded, caps := EngineLoadedFast()
+		if !loaded || caps == 0 {
+			t.Fatalf("expected cached loaded=true & non-zero caps after warmup, got loaded=%v caps=0x%X", loaded, caps)
+		}
+		if gotCaps := EngineCapabilities(); gotCaps != caps {
+			t.Fatalf("EngineCapabilities()=0x%X != cached caps 0x%X", gotCaps, caps)
+		}
+		bFast, resolvedAfter, likelyAfter := PeekBackendFast("")
+		if !resolvedAfter || !likelyAfter || bFast == nil {
+			t.Fatalf("PeekBackendFast after warmup = (%v, resolved=%v, likely=%v)", bFast, resolvedAfter, likelyAfter)
+		}
+		name, isNat, okSummary, probingAfter := EngineSummaryFast("")
+		if !okSummary || !isNat || probingAfter || name == "" {
+			t.Fatalf("EngineSummaryFast after warmup = (%q, nat=%v, ok=%v, probing=%v)", name, isNat, okSummary, probingAfter)
+		}
+	} else {
+		_, resolvedAfter, _ := PeekBackendFast("")
+		if !resolvedAfter {
+			t.Fatal("expected PeekBackendFast resolved=true after WarmupBackendAsync completes")
+		}
+		_, _, _, probingAfter := EngineSummaryFast("")
+		if probingAfter {
+			t.Fatal("expected EngineSummaryFast probing=false after WarmupBackendAsync completes")
+		}
+	}
+}

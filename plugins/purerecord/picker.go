@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -17,6 +18,7 @@ import (
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
 	pureui "pureutils/pkg/purekit/ui"
+	"pureutils/plugins/purerecord/engine"
 )
 
 type pickerMode int
@@ -75,6 +77,9 @@ func (a *Plugin) openPicker(mode pickerMode) {
 		return
 	}
 
+	openStart := time.Now()
+	engine.WarmupBackendAsync(a.Config().ExternalFFmpegPath, nil)
+
 	_ = platform.EnsurePerMonitorV2()
 	monitors, monErr := platform.Monitors()
 	if monErr != nil || len(monitors) == 0 {
@@ -97,7 +102,17 @@ func (a *Plugin) openPicker(mode pickerMode) {
 		}
 	}
 
+	var (
+		windows []platform.CapturableWindow
+		winWG   sync.WaitGroup
+	)
+	winWG.Add(1)
+	go func() {
+		defer winWG.Done()
+		windows = a.listCapturableTargetWindows()
+	}()
 	frame, err := platform.CaptureRect(virtualBounds, false)
+	winWG.Wait()
 	if err != nil {
 		a.notify(i18n.S("启动录屏取景失败", "Failed to Start Recorder Picker"), err.Error())
 		return
@@ -123,7 +138,7 @@ func (a *Plugin) openPicker(mode pickerMode) {
 		backdrop: ui.NewBitmap(frame),
 		cursor:   curPos,
 		mode:     mode,
-		windows:  a.listCapturableTargetWindows(),
+		windows:  windows,
 		contentW: float64(initW),
 		contentH: float64(initH),
 	}
@@ -175,10 +190,21 @@ func (a *Plugin) openPicker(mode pickerMode) {
 	}
 	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
 	win.Show()
-	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
+	if got, ok := platform.WindowRectPhysical(platform.HWND(win.NativeHandle())); !ok || got != virtualBounds {
+		platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
+	}
 	win.Focus()
 	win.SetAlwaysOnTop(true)
 	win.SetIgnoreMouseEvents(false)
+	a.mu.RLock()
+	h := a.host
+	a.mu.RUnlock()
+	if h != nil {
+		if l := h.Log(); l != nil {
+			l.Infof("purerecord picker ready in %v (bounds=%dx%d, windows=%d)",
+				time.Since(openStart).Round(time.Millisecond), virtualBounds.W, virtualBounds.H, len(windows))
+		}
+	}
 }
 
 func (a *Plugin) listCapturableTargetWindows() []platform.CapturableWindow {
@@ -648,18 +674,36 @@ func (s *pickerSession) pickRegion(sel core.RectI) {
 	plug := s.plugin
 	s.finishing = true
 	s.closeWindow()
-	if plug != nil {
-		plug.StartRegionRecordForRect(sel)
+	if plug == nil {
+		return
 	}
+	if plug.headless() {
+		plug.StartRegionRecordForRect(sel)
+		return
+	}
+	go func() {
+		mygo.RunOnMain(func() {
+			plug.StartRegionRecordForRect(sel)
+		})
+	}()
 }
 
 func (s *pickerSession) pickWindow(cw platform.CapturableWindow) {
 	plug := s.plugin
 	s.finishing = true
 	s.closeWindow()
-	if plug != nil {
-		plug.StartWindowRecordForWindow(cw)
+	if plug == nil {
+		return
 	}
+	if plug.headless() {
+		plug.StartWindowRecordForWindow(cw)
+		return
+	}
+	go func() {
+		mygo.RunOnMain(func() {
+			plug.StartWindowRecordForWindow(cw)
+		})
+	}()
 }
 
 func (s *pickerSession) snapAxis(v, thresh float64, addCandidates func(func(float64))) float64 {
