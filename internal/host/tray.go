@@ -23,7 +23,6 @@ func (a *App) createTray() {
 		ID:      trayID,
 		Icon:    iconPNG,
 		ToolTip: trayID,
-		Menu:    a.buildTrayMenu(),
 	})
 	if err != nil {
 		if a.log != nil {
@@ -31,67 +30,80 @@ func (a *App) createTray() {
 		}
 		return
 	}
+	tray.OnClick(func() {
+		a.handleTrayClick()
+	})
+	tray.OnRightClick(func() {
+		a.showTrayMenu()
+	})
+	if a.displayChangeOff == nil {
+		a.displayChangeOff = mygo.Screen.OnDisplaysChanged(func() {
+			a.handleDisplayChange()
+		})
+	}
 	a.tray = tray
 	a.updateTrayStatus()
 }
 
-func (a *App) buildTrayMenu() *mygo.Menu {
-	var primary []*mygo.MenuItem
-	var toggles []*mygo.MenuItem
+func (a *App) buildTrayEntries() []trayMenuEntry {
+	var primary []trayMenuEntry
+	var toggles []trayMenuEntry
 
 	if hc := a.HostConfig(); hc.Launcher.Enabled {
-		primary = append(primary, &mygo.MenuItem{
+		primary = append(primary, trayMenuEntry{
 			Label:       i18n.S("快捷启动器", "Quick Launcher"),
 			Accelerator: hc.Launcher.Shortcut,
-			Click:       func(*mygo.MenuItem, *mygo.Window) { a.ExecuteCommand(core.CmdOpenLauncher) },
+			OnClick:     func() { a.ExecuteCommand(core.CmdOpenLauncher) },
 		})
 	}
 
 	for _, p := range a.snapshotPlugins() {
 		for _, spec := range p.TrayItems() {
-			mi := a.menuItemFromSpec(spec)
-			if mi == nil {
+			e, ok := a.trayEntryFromSpec(spec)
+			if !ok {
 				continue
 			}
 			if spec.Section == purekit.TraySectionToggle {
-				toggles = append(toggles, mi)
+				toggles = append(toggles, e)
 			} else {
-				primary = append(primary, mi)
+				primary = append(primary, e)
 			}
 		}
 	}
 
-	var items []*mygo.MenuItem
-	appendGroup := func(group []*mygo.MenuItem) {
+	var entries []trayMenuEntry
+	appendGroup := func(group []trayMenuEntry) {
 		if len(group) == 0 {
 			return
 		}
-		if len(items) > 0 {
-			items = append(items, mygo.Separator())
+		if len(entries) > 0 {
+			entries = append(entries, trayMenuEntry{Separator: true})
 		}
-		items = append(items, group...)
+		entries = append(entries, group...)
 	}
 
-	updateItem := &mygo.MenuItem{
-		Label: i18n.S("检查更新", "Check for Updates"),
-		Click: func(*mygo.MenuItem, *mygo.Window) { a.ExecuteCommand(core.CmdCheckUpdate) },
+	updateEntry := trayMenuEntry{
+		Label:   i18n.S("检查更新", "Check for Updates"),
+		OnClick: func() { a.ExecuteCommand(core.CmdCheckUpdate) },
 	}
 	if a.updater != nil {
 		snap := a.updater.Snapshot()
-		openAdv := func(*mygo.MenuItem, *mygo.Window) { a.OpenSettings("advanced") }
+		openAdv := func() { a.OpenSettings("advanced") }
 		switch snap.Status {
 		case UpdateReady:
 			if snap.Release != nil && snap.Release.TagName != "" {
-				updateItem = &mygo.MenuItem{
-					Label: i18n.F("安装更新 %s", "Install Update %s", snap.Release.TagName),
-					Click: openAdv,
+				updateEntry = trayMenuEntry{
+					Label:   i18n.F("安装更新 %s", "Install Update %s", snap.Release.TagName),
+					Accent:  true,
+					OnClick: openAdv,
 				}
 			}
 		case UpdateAvailable:
 			if snap.Release != nil && snap.Release.TagName != "" {
-				updateItem = &mygo.MenuItem{
-					Label: i18n.F("发现新版本 %s", "Update Available: %s", snap.Release.TagName),
-					Click: openAdv,
+				updateEntry = trayMenuEntry{
+					Label:   i18n.F("发现新版本 %s", "Update Available: %s", snap.Release.TagName),
+					Accent:  true,
+					OnClick: openAdv,
 				}
 			}
 		}
@@ -99,50 +111,73 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 
 	appendGroup(primary)
 	appendGroup(toggles)
-	appendGroup([]*mygo.MenuItem{
-		updateItem,
+	appendGroup([]trayMenuEntry{
+		updateEntry,
 		{
-			Label: i18n.S("设置", "Settings"),
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.ExecuteCommand(core.CmdShowSettings) },
+			Label:   i18n.S("设置", "Settings"),
+			OnClick: func() { a.ExecuteCommand(core.CmdShowSettings) },
 		},
 		{
-			Label: i18n.S("退出 PureUtils", "Quit PureUtils"),
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.ExecuteCommand(core.CmdExit) },
+			Label:   i18n.S("退出 PureUtils", "Quit PureUtils"),
+			OnClick: func() { a.ExecuteCommand(core.CmdExit) },
 		},
 	})
 
-	return mygo.NewMenu(items)
+	return entries
 }
 
-func (a *App) menuItemFromSpec(spec purekit.TrayItemSpec) *mygo.MenuItem {
+func (a *App) trayEntryFromSpec(spec purekit.TrayItemSpec) (trayMenuEntry, bool) {
 	if spec.Kind == purekit.TrayItemSeparator {
-		return mygo.Separator()
-	}
-	mi := &mygo.MenuItem{
-		Label:       spec.Label,
-		Accelerator: spec.Accelerator,
-		Checked:     spec.Checked,
-		Disabled:    spec.Disabled,
-	}
-	if spec.Kind == purekit.TrayItemCheckbox {
-		mi.Type = mygo.MenuItemCheckbox
+		return trayMenuEntry{Separator: true}, true
 	}
 	onClick := spec.OnClick
 	cmd := spec.Command
-	mi.Click = func(*mygo.MenuItem, *mygo.Window) {
-		if onClick != nil {
-			if a.headless {
-				onClick()
-			} else {
-				mygo.RunOnMain(onClick)
+	return trayMenuEntry{
+		Checkbox:    spec.Kind == purekit.TrayItemCheckbox,
+		Checked:     spec.Checked,
+		Disabled:    spec.Disabled,
+		Label:       spec.Label,
+		Accelerator: spec.Accelerator,
+		OnClick: func() {
+			if onClick != nil {
+				if a.headless {
+					onClick()
+				} else {
+					mygo.RunOnMain(onClick)
+				}
+				return
 			}
-			return
+			if cmd != "" {
+				a.ExecuteCommand(cmd)
+			}
+		},
+	}, true
+}
+
+func (a *App) buildTrayMenu() *mygo.Menu {
+	entries := a.buildTrayEntries()
+	items := make([]*mygo.MenuItem, 0, len(entries))
+	for _, e := range entries {
+		if e.Separator {
+			items = append(items, mygo.Separator())
+			continue
 		}
-		if cmd != "" {
-			a.ExecuteCommand(cmd)
+		fn := e.OnClick
+		mi := &mygo.MenuItem{
+			Label:       e.Label,
+			Accelerator: e.Accelerator,
+			Checked:     e.Checked,
+			Disabled:    e.Disabled,
 		}
+		if e.Checkbox {
+			mi.Type = mygo.MenuItemCheckbox
+		}
+		if fn != nil {
+			mi.Click = func(*mygo.MenuItem, *mygo.Window) { fn() }
+		}
+		items = append(items, mi)
 	}
-	return mi
+	return mygo.NewMenu(items)
 }
 
 // RebuildTray refreshes tray items and tooltip on the UI thread.
@@ -160,7 +195,12 @@ func (a *App) RebuildTray() {
 			}
 			return
 		}
-		a.tray.SetMenu(a.buildTrayMenu())
+		if a.trayMenuView != nil && !a.trayMenuView.closed {
+			a.trayMenuView.refresh(a.buildTrayEntries())
+			if a.trayMenuWin != nil && !a.trayMenuWin.IsDestroyed() {
+				a.trayMenuWin.Invalidate()
+			}
+		}
 		a.updateTrayStatus()
 	})
 }

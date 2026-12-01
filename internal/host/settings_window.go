@@ -77,6 +77,9 @@ func (a *App) ShowSettings(tabID string) {
 		}
 		a.settingsWin.Show()
 		a.settingsWin.Focus()
+		if !a.headless {
+			_ = platform.FocusWindow(platform.HWND(a.settingsWin.NativeHandle()))
+		}
 		a.settingsWin.Invalidate()
 		return
 	}
@@ -115,6 +118,7 @@ func (a *App) ShowSettings(tabID string) {
 		a.log.Infof("设置窗口已创建: section=%q", h.section)
 	}
 	win.Focus()
+	_ = platform.FocusWindow(platform.HWND(win.NativeHandle()))
 }
 
 func newSettingsView(a *App, initialTabID string) *settingsView {

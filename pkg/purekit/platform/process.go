@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"pureutils/pkg/purekit/core"
@@ -262,6 +263,24 @@ func RevealInFolder(path string) error {
 
 func Beep() {
 	procMessageBeep.Call(0)
+}
+
+// DoubleClickTime returns the system double-click interval (defaulting to 500ms).
+func DoubleClickTime() time.Duration {
+	r, _, _ := procGetDoubleClickTime.Call()
+	if r == 0 {
+		return 500 * time.Millisecond
+	}
+	return time.Duration(r) * time.Millisecond
+}
+
+// DoubleClickDistance returns the system horizontal/vertical double-click tolerance in physical pixels.
+func DoubleClickDistance() (dx, dy int) {
+	rx, _, _ := procGetSystemMetrics.Call(SM_CXDOUBLECLK)
+	ry, _, _ := procGetSystemMetrics.Call(SM_CYDOUBLECLK)
+	dx = max(4, int(int32(rx)))
+	dy = max(4, int(int32(ry)))
+	return dx, dy
 }
 
 // TrimWorkingSet runs a GC pass and returns unused Go heap spans to Windows

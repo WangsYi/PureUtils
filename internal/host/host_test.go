@@ -18,6 +18,7 @@ import (
 	"pureutils/pkg/purekit/clipboard"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
+	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
 )
 
@@ -1008,5 +1009,172 @@ func TestHandleArgsCOMServerNoopAndHandleShellDropPaths(t *testing.T) {
 	app.HandleShellDropPaths([]string{zipPath})
 	if zipSpy.executedPath != zipPath {
 		t.Fatalf("expected shell drop zip routed to purezip, got %q", zipSpy.executedPath)
+	}
+}
+
+func TestTrayDoubleClickDetectorAndOpensSettings(t *testing.T) {
+	a := testHostWithModules(t, CompiledModules(), nil, nil)
+	a.Start([]string{"--background"})
+
+	t0 := time.Unix(1_700_000_000, 0)
+	pos := core.Point{X: 1820, Y: 1056}
+	maxInterval := 500 * time.Millisecond
+
+	if a.handleTrayClickAt(t0, pos, maxInterval, 10, 10) {
+		t.Fatal("first single click must not trigger double-click")
+	}
+	if a.settingsView != nil {
+		t.Fatal("settingsView should still be nil after single click")
+	}
+
+	// Second click too far away must not trigger.
+	if a.handleTrayClickAt(t0.Add(150*time.Millisecond), core.Point{X: pos.X + 40, Y: pos.Y}, maxInterval, 10, 10) {
+		t.Fatal("click outside double-click distance must not trigger")
+	}
+	if a.settingsView != nil {
+		t.Fatal("settingsView should still be nil after out-of-range click")
+	}
+
+	// Second click after timeout must not trigger.
+	if a.handleTrayClickAt(t0.Add(800*time.Millisecond), pos, maxInterval, 10, 10) {
+		t.Fatal("click after double-click timeout must not trigger")
+	}
+	if a.settingsView != nil {
+		t.Fatal("settingsView should still be nil after timed-out click")
+	}
+
+	// Quick second click within distance and interval triggers Settings.
+	if !a.handleTrayClickAt(t0.Add(1000*time.Millisecond), core.Point{X: pos.X + 4, Y: pos.Y - 3}, maxInterval, 10, 10) {
+		t.Fatal("expected second click within interval and distance to open Settings")
+	}
+	if a.settingsView == nil {
+		t.Fatal("expected settingsView to be created on tray double-click")
+	}
+
+	// Immediate third click should start a fresh click pair instead of re-firing.
+	if a.handleTrayClickAt(t0.Add(1120*time.Millisecond), pos, maxInterval, 10, 10) {
+		t.Fatal("rapid third click immediately after double-click should not trigger again")
+	}
+}
+
+func TestComputeTrayMenuPhysicalBounds(t *testing.T) {
+	t.Run("bottom_right_1080p_100pct", func(t *testing.T) {
+		work := core.RectI{X: 0, Y: 0, W: 1920, H: 1032}
+		phys, clampedH, scrollable := computeTrayMenuPhysicalBounds(core.Point{X: 1840, Y: 1055}, work, 1.0, 280, 320)
+		if scrollable || clampedH != 320 {
+			t.Fatalf("expected non-scrollable 320 DIP, got scrollable=%v clampedH=%d", scrollable, clampedH)
+		}
+		if phys.W != 280 || phys.H != 320 {
+			t.Fatalf("unexpected physical size %+v", phys)
+		}
+		if phys.X < work.X || phys.X+phys.W > work.X+work.W || phys.Y < work.Y || phys.Y+phys.H > work.Y+work.H {
+			t.Fatalf("menu %+v escaped work area %+v", phys, work)
+		}
+	})
+
+	t.Run("high_dpi_4k_200pct", func(t *testing.T) {
+		work := core.RectI{X: 0, Y: 0, W: 3840, H: 2064}
+		phys, clampedH, scrollable := computeTrayMenuPhysicalBounds(core.Point{X: 3720, Y: 2110}, work, 2.0, 280, 320)
+		if scrollable || clampedH != 320 {
+			t.Fatalf("expected non-scrollable 320 DIP, got scrollable=%v clampedH=%d", scrollable, clampedH)
+		}
+		if phys.W != 560 || phys.H != 640 {
+			t.Fatalf("expected 2.0x physical 560x640, got %+v", phys)
+		}
+		if phys.X < work.X || phys.X+phys.W > work.X+work.W || phys.Y < work.Y || phys.Y+phys.H > work.Y+work.H {
+			t.Fatalf("4K menu %+v escaped work area %+v", phys, work)
+		}
+	})
+
+	t.Run("resolution_shrink_clamps_and_scrolls", func(t *testing.T) {
+		work := core.RectI{X: 0, Y: 0, W: 800, H: 540}
+		phys, clampedH, scrollable := computeTrayMenuPhysicalBounds(core.Point{X: 760, Y: 570}, work, 1.5, 300, 480)
+		if !scrollable || clampedH >= 480 {
+			t.Fatalf("expected scrollable clamped menu on shrunk resolution, got scrollable=%v clampedH=%d", scrollable, clampedH)
+		}
+		if phys.X < work.X || phys.X+phys.W > work.X+work.W || phys.Y < work.Y || phys.Y+phys.H > work.Y+work.H {
+			t.Fatalf("shrunk menu %+v escaped work area %+v", phys, work)
+		}
+	})
+
+	t.Run("top_taskbar_flips_below_cursor", func(t *testing.T) {
+		work := core.RectI{X: 0, Y: 48, W: 1920, H: 1032}
+		phys, _, _ := computeTrayMenuPhysicalBounds(core.Point{X: 1800, Y: 20}, work, 1.0, 280, 320)
+		if phys.Y < work.Y || phys.Y+phys.H > work.Y+work.H {
+			t.Fatalf("top taskbar menu %+v escaped work area %+v", phys, work)
+		}
+	})
+
+	t.Run("negative_multimonitor_coords", func(t *testing.T) {
+		work := core.RectI{X: -1920, Y: 0, W: 1920, H: 1032}
+		phys, _, _ := computeTrayMenuPhysicalBounds(core.Point{X: -120, Y: 1055}, work, 1.0, 280, 320)
+		if phys.X < work.X || phys.X+phys.W > work.X+work.W || phys.Y < work.Y || phys.Y+phys.H > work.Y+work.H {
+			t.Fatalf("negative monitor menu %+v escaped work area %+v", phys, work)
+		}
+	})
+}
+
+func TestTrayMenuEntriesParityAndInteraction(t *testing.T) {
+	a := testHostWithModules(t, CompiledModules(), nil, nil)
+	a.Start([]string{"--background"})
+
+	entries := a.buildTrayEntries()
+	items := a.buildTrayMenu().Items()
+	if len(entries) != len(items) {
+		t.Fatalf("entries len %d != native menu items len %d", len(entries), len(items))
+	}
+	for i := range entries {
+		if entries[i].Separator {
+			if items[i].Type != mygo.MenuItemSeparator {
+				t.Fatalf("index %d: expected separator menu item, got type %v", i, items[i].Type)
+			}
+			continue
+		}
+		if entries[i].Label != items[i].Label ||
+			entries[i].Accelerator != items[i].Accelerator ||
+			entries[i].Checkbox != (items[i].Type == mygo.MenuItemCheckbox) ||
+			entries[i].Checked != items[i].Checked ||
+			entries[i].Disabled != items[i].Disabled {
+			t.Fatalf("index %d mismatch: entry=%+v item=%+v", i, entries[i], items[i])
+		}
+	}
+
+	// Opening headless tray menu and resetting on display change.
+	a.showTrayMenu()
+	if a.trayMenuView == nil || a.trayMenuView.closed {
+		t.Fatal("expected trayMenuView to be open")
+	}
+	a.handleDisplayChange()
+	if a.trayMenuView != nil {
+		t.Fatal("expected handleDisplayChange to close open trayMenuView")
+	}
+
+	// Pressing Escape dismisses the menu.
+	a.showTrayMenu()
+	dipW, dipH := measureTrayMenuDIPSize(a.trayMenuView.entries)
+	tt := ui.NewTester(a.trayMenuView.view, dipW, dipH)
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.trayMenuView != nil {
+		t.Fatal("expected Escape key to close trayMenuView")
+	}
+
+	// Clicking Settings closes menu and opens Settings.
+	a.showTrayMenu()
+	view := a.trayMenuView
+	dipW, dipH = measureTrayMenuDIPSize(view.entries)
+	tt = ui.NewTester(view.view, dipW, dipH)
+	tt.Frame()
+	settingsLabel := i18n.S("设置", "Settings")
+	if err := tt.Click(settingsLabel); err != nil {
+		t.Fatalf("click %q: %v", settingsLabel, err)
+	}
+	tt.Frame()
+	if !view.closed || a.trayMenuView != nil {
+		t.Fatal("expected clicking menu item to close tray menu")
+	}
+	if a.settingsView == nil {
+		t.Fatal("expected clicking Settings tray entry to open Settings")
 	}
 }

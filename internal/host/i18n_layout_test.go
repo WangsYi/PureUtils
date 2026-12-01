@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
@@ -391,4 +392,54 @@ func TestFluentVibrancyAndTitleBarLayout(t *testing.T) {
 		t.Fatal("expected launcher context cleared")
 	}
 	checkLayoutBounds(t, lt, launcherWidth, "", false)
+}
+
+func TestTrayMenuBilingualMicaLayout(t *testing.T) {
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	a := testHostWithModules(t, CompiledModules(), nil, nil)
+	a.Start([]string{"--background"})
+
+	for _, lang := range []struct {
+		pref      string
+		lang      i18n.Lang
+		forbidHan bool
+		tag       string
+	}{
+		{i18n.PrefEN, i18n.LangEN, true, "tray_menu_en"},
+		{i18n.PrefZH, i18n.LangZH, false, "tray_menu_zh"},
+	} {
+		i18n.SetPreference(lang.pref)
+		i18n.Set(lang.lang)
+
+		entries := a.buildTrayEntries()
+		dipW, dipH := measureTrayMenuDIPSize(entries)
+
+		t.Run(lang.tag, func(t *testing.T) {
+			view := newTrayMenuView(a, entries, false)
+			tt := ui.NewTester(view.view, dipW, dipH)
+			for _, vibrant := range []bool{true, false} {
+				tt.SetVibrancy(vibrant)
+				for _, dark := range []bool{true, false} {
+					tt.SetDark(dark)
+					tt.Advance(500 * time.Millisecond)
+					checkLayoutBounds(t, tt, float32(dipW), "", lang.forbidHan)
+				}
+			}
+
+			// Verify scrollable constrained-height mode (small resolution / high scale).
+			scrollView := newTrayMenuView(a, entries, true)
+			scrollH := min(dipH, 240)
+			st := ui.NewTester(scrollView.view, dipW, scrollH)
+			st.SetVibrancy(true)
+			st.SetDark(true)
+			st.Advance(500 * time.Millisecond)
+			checkLayoutBounds(t, st, float32(dipW), "", lang.forbidHan)
+		})
+	}
 }

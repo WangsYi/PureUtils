@@ -36,6 +36,7 @@ var (
 	procGetCursorPos                  = user32.NewProc("GetCursorPos")
 	procGetPhysicalCursorPos          = user32.NewProc("GetPhysicalCursorPos")
 	procGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
+	procGetDoubleClickTime            = user32.NewProc("GetDoubleClickTime")
 	procGetForegroundWindow           = user32.NewProc("GetForegroundWindow")
 	procSetForegroundWindow           = user32.NewProc("SetForegroundWindow")
 	procGetWindowThreadProcessID      = user32.NewProc("GetWindowThreadProcessId")
@@ -303,6 +304,8 @@ const (
 	SM_CYVIRTUALSCREEN                = 79
 	SM_CXCURSOR                       = 13
 	SM_CYCURSOR                       = 14
+	SM_CXDOUBLECLK                    = 36
+	SM_CYDOUBLECLK                    = 37
 	MONITOR_DEFAULTTONEAREST          = 2
 	MONITOR_DEFAULTTONULL             = 0
 	MONITOR_DEFAULTTOPRIMARY          = 1

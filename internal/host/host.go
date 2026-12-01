@@ -60,6 +60,10 @@ type App struct {
 	cliHandlers map[core.Command]purekit.CLICommandSpec
 
 	tray               *mygo.Tray
+	trayMenuWin        *mygo.Window
+	trayMenuView       *trayMenuView
+	trayDblClick       trayDoubleClickDetector
+	displayChangeOff   func()
 	hotkeyMu           sync.RWMutex
 	hotkeys            map[string]core.Gesture
 	takeoverHotkeys    map[string]core.Gesture
@@ -1213,12 +1217,19 @@ func (a *App) Shutdown() {
 	}
 	if !a.headless {
 		mygo.GlobalShortcut.UnregisterAll()
+		a.closeTrayMenu()
 		if a.launcherWin != nil && !a.launcherWin.IsDestroyed() {
 			a.launcherWin.Close()
 		}
 		if a.settingsWin != nil {
 			a.settingsWin.Close()
 		}
+	} else {
+		a.closeTrayMenu()
+	}
+	if a.displayChangeOff != nil {
+		a.displayChangeOff()
+		a.displayChangeOff = nil
 	}
 	plugins := a.snapshotPlugins()
 	for i := len(plugins) - 1; i >= 0; i-- {
