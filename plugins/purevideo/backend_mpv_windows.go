@@ -323,6 +323,9 @@ func mpvOptionsForGPU(hwnd uintptr, hwGPU bool) [][2]string {
 		{"audio-pitch-correction", "yes"},
 		{"sub-auto", "fuzzy"},
 		{"terminal", "no"},
+		{"demuxer-max-bytes", "32MiB"},
+		{"demuxer-max-back-bytes", "16MiB"},
+		{"demuxer-donate-buffer", "no"},
 	}
 	if !hwGPU {
 		opts = append(opts,

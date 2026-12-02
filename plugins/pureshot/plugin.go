@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -15,6 +16,7 @@ import (
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 	"pureutils/pkg/purekit/storage"
 	pureui "pureutils/pkg/purekit/ui"
 )
@@ -58,6 +60,9 @@ type Plugin struct {
 	histUnsubMu sync.Mutex
 	histUnsub   func()
 	histSubVer  uint64
+
+	trimMu    sync.Mutex
+	trimTimer *time.Timer
 }
 
 // NewPlugin constructs an uninitialized PureShot plugin instance.
@@ -124,6 +129,7 @@ func (p *Plugin) Start() error {
 }
 
 func (p *Plugin) Stop() error {
+	p.cancelPostCaptureTrim()
 	p.clearHistorySubscription()
 
 	p.mu.Lock()
@@ -203,6 +209,32 @@ func (p *Plugin) notifyWindowClosed() {
 	if h != nil {
 		h.NotifyWindowClosed()
 	}
+}
+
+func (p *Plugin) schedulePostCaptureTrim() {
+	if p.headless() {
+		return
+	}
+	p.trimMu.Lock()
+	if p.trimTimer != nil {
+		p.trimTimer.Stop()
+	}
+	p.trimTimer = time.AfterFunc(2*time.Second, func() {
+		if p.overlayActive.Load() || p.scrollActive.Load() {
+			return
+		}
+		platform.TrimWorkingSet()
+	})
+	p.trimMu.Unlock()
+}
+
+func (p *Plugin) cancelPostCaptureTrim() {
+	p.trimMu.Lock()
+	if p.trimTimer != nil {
+		p.trimTimer.Stop()
+		p.trimTimer = nil
+	}
+	p.trimMu.Unlock()
 }
 
 func (p *Plugin) rebuildTray() {

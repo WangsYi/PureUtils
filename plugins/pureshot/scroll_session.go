@@ -155,6 +155,7 @@ func (a *Plugin) StartScrollCaptureForRect(rect core.RectI) {
 		s.mu.Lock()
 		s.closed = true
 		s.mu.Unlock()
+		s.releaseBuffers()
 		if a.scrollSess == s {
 			a.scrollSess = nil
 			a.scrollActive.Store(false)
@@ -162,6 +163,7 @@ func (a *Plugin) StartScrollCaptureForRect(rect core.RectI) {
 				a.host.SetGlobalHookSuppressed("pureshot:scroll", false)
 			}
 		}
+		a.schedulePostCaptureTrim()
 		a.notifyWindowClosed()
 	})
 
@@ -544,6 +546,10 @@ func (s *scrollSession) ingestFrame(frame *image.RGBA) {
 
 func (s *scrollSession) ingestFrameWithResult(frame *image.RGBA) scroll.StepResult {
 	s.stitchMu.Lock()
+	if s.stitcher == nil {
+		s.stitchMu.Unlock()
+		return scroll.StepResult{}
+	}
 	res := s.stitcher.AddFrame(frame)
 	thumb := s.stitcher.PreviewThumbnail(scrollPreviewW, scrollPreviewH)
 	totalW := s.stitcher.Width()
@@ -591,9 +597,11 @@ func (s *scrollSession) ingestFrameWithResult(frame *image.RGBA) scroll.StepResu
 				nextThumb := s.pendingThumb
 				s.pendingThumb = nil
 				s.mu.Unlock()
-				if nextThumb != nil && s.thumbBitmap != nil {
+				if nextThumb != nil {
 					s.thumbMu.Lock()
-					s.thumbBitmap.Update(nextThumb)
+					if s.thumbBitmap != nil {
+						s.thumbBitmap.Update(nextThumb)
+					}
 					s.thumbMu.Unlock()
 				}
 				if s.win != nil {
@@ -601,9 +609,11 @@ func (s *scrollSession) ingestFrameWithResult(frame *image.RGBA) scroll.StepResu
 				}
 			})
 		}
-	} else if s.thumbBitmap != nil && canvas != nil {
+	} else if canvas != nil {
 		s.thumbMu.Lock()
-		s.thumbBitmap.Update(canvas)
+		if s.thumbBitmap != nil {
+			s.thumbBitmap.Update(canvas)
+		}
 		s.thumbMu.Unlock()
 	}
 	return res
@@ -666,10 +676,16 @@ func (s *scrollSession) finish(target string) {
 
 	s.signalStop()
 	s.stitchMu.Lock()
-	img := s.stitcher.Result()
-	frameCnt := s.stitcher.FrameCount()
-	fixTop, fixBot := s.stitcher.FixedBands()
-	actX0, actX1 := s.stitcher.ActiveSpan()
+	var (
+		img                                *image.RGBA
+		frameCnt, fixTop, fixBot, actX0, actX1 int
+	)
+	if s.stitcher != nil {
+		img = s.stitcher.Result()
+		frameCnt = s.stitcher.FrameCount()
+		fixTop, fixBot = s.stitcher.FixedBands()
+		actX0, actX1 = s.stitcher.ActiveSpan()
+	}
 	s.stitchMu.Unlock()
 
 	plug := s.plugin
@@ -717,6 +733,20 @@ func (s *scrollSession) finish(target string) {
 	}()
 }
 
+func (s *scrollSession) releaseBuffers() {
+	s.stitchMu.Lock()
+	s.stitcher = nil
+	s.stitchMu.Unlock()
+
+	s.mu.Lock()
+	s.pendingThumb = nil
+	s.mu.Unlock()
+
+	s.thumbMu.Lock()
+	s.thumbBitmap = nil
+	s.thumbMu.Unlock()
+}
+
 func (s *scrollSession) closeWindow() {
 	s.signalStop()
 	s.mu.Lock()
@@ -727,6 +757,7 @@ func (s *scrollSession) closeWindow() {
 	s.closed = true
 	w := s.win
 	s.mu.Unlock()
+	s.releaseBuffers()
 	if w == nil && s.plugin != nil && s.plugin.scrollSess == s {
 		s.plugin.scrollSess = nil
 		s.plugin.scrollActive.Store(false)
@@ -784,11 +815,11 @@ func (s *scrollSession) view(c *ui.Context) {
 			Background(pal.BgInset).
 			Border(1, pal.Border).
 			Draw(func(p *ui.Painter, r ui.Rect) {
+				s.thumbMu.Lock()
 				if s.thumbBitmap != nil {
-					s.thumbMu.Lock()
 					p.Image(s.thumbBitmap, r, ui.Contain)
-					s.thumbMu.Unlock()
 				}
+				s.thumbMu.Unlock()
 			})
 
 		if note != "" {

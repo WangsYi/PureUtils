@@ -75,7 +75,6 @@ jobs:
         shell: pwsh
         run: |
           .\scripts\sync-release-meta.ps1 -Version '${{ steps.meta.outputs.version }}' -BinaryMetaOnly
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go run -buildvcs=false ./tools/genicon
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

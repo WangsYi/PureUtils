@@ -902,3 +902,41 @@ func TestCaptureSessionEnsureDimmedBitmapAndReducedRender(t *testing.T) {
 		t.Fatal("expected large parallel ensureDimmedBitmap to succeed")
 	}
 }
+
+func TestScrollSessionCloseReleasesBuffersSafely(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	rect := core.RectI{X: 0, Y: 0, W: 160, H: 200}
+	p.StartScrollCaptureForRect(rect)
+	sess := p.scrollSess
+	if sess == nil {
+		t.Fatal("expected active headless scrollSess")
+	}
+
+	frame := image.NewRGBA(image.Rect(0, 0, rect.W, rect.H))
+	sess.ingestFrame(frame)
+	if sess.stitcher == nil || sess.thumbBitmap == nil {
+		t.Fatalf("expected non-nil stitcher and thumbBitmap before close")
+	}
+
+	sess.closeWindow()
+	if p.HasOpenWindows() {
+		t.Fatal("expected HasOpenWindows()=false after scroll closeWindow")
+	}
+	if sess.stitcher != nil || sess.pendingThumb != nil || sess.thumbBitmap != nil {
+		t.Fatalf("expected scrollSession buffers released on close: stitcher=%v pending=%v thumb=%v",
+			sess.stitcher, sess.pendingThumb, sess.thumbBitmap)
+	}
+
+	// Late ingest / finish calls after closeWindow must be safe no-ops without panicking.
+	res := sess.ingestFrameWithResult(frame)
+	if res.TotalHeight != 0 || res.DeltaY != 0 {
+		t.Fatalf("expected zero StepResult after closeWindow, got %+v", res)
+	}
+	sess.finish("copy")
+}

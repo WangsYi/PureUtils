@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 )
 
 func isInnoInstallDir(exePath string) bool {
@@ -49,6 +50,7 @@ func launchUpdateInstaller(installerPath, currentExe string) error {
 			}
 		}
 		cmd := exec.Command(installerPath, args...)
+		cmd.Env = platform.CleanEnvForRelaunch(os.Environ())
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS,
 		}
@@ -69,6 +71,7 @@ func launchUpdateInstaller(installerPath, currentExe string) error {
 		return fmt.Errorf("%s: %w", i18n.S("替换主程序失败", "Failed to replace executable"), err)
 	}
 	cmd := exec.Command(currentExe, "--settings")
+	cmd.Env = platform.CleanEnvForRelaunch(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS,
 	}

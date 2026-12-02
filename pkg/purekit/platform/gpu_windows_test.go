@@ -81,3 +81,34 @@ func TestShouldForceSoftwareRendererFailedProbeDoesNotForceSoftware(t *testing.T
 		t.Fatal("verified virtual/software GPU (ProbeOK=true, SoftwareOrVirtual=true) must force software rendering")
 	}
 }
+
+func TestCleanEnvForRelaunch(t *testing.T) {
+	orig := []string{
+		"PATH=C:\\Windows",
+		"MYGO_GPU=0",
+		"PUREUTILS_GPU=0",
+		"mygo_gpu=1",
+		"TEMP=C:\\Temp",
+	}
+	origCopy := append([]string(nil), orig...)
+	got := CleanEnvForRelaunch(orig)
+
+	want := []string{
+		"PATH=C:\\Windows",
+		"PUREUTILS_GPU=0",
+		"TEMP=C:\\Temp",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("CleanEnvForRelaunch len = %d (%v), want %d (%v)", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("CleanEnvForRelaunch[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	for i := range orig {
+		if orig[i] != origCopy[i] {
+			t.Fatalf("input slice mutated at %d: %q != %q", i, orig[i], origCopy[i])
+		}
+	}
+}

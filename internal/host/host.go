@@ -670,6 +670,11 @@ func (a *App) NotifyWindowClosed() {
 	}
 }
 
+const (
+	idleTrimDelay     = 5 * time.Second
+	idleDeepTrimDelay = 45 * time.Second
+)
+
 func (a *App) scheduleIdleMemoryTrim() {
 	if a.headless || a.shuttingDown.Load() {
 		return
@@ -681,13 +686,13 @@ func (a *App) scheduleIdleMemoryTrim() {
 	if a.deepTrimTimer != nil {
 		a.deepTrimTimer.Stop()
 	}
-	a.trimTimer = time.AfterFunc(30*time.Second, func() {
+	a.trimTimer = time.AfterFunc(idleTrimDelay, func() {
 		if a.shuttingDown.Load() || a.HasOpenWindows() {
 			return
 		}
 		platform.TrimWorkingSet()
 	})
-	a.deepTrimTimer = time.AfterFunc(180*time.Second, func() {
+	a.deepTrimTimer = time.AfterFunc(idleDeepTrimDelay, func() {
 		if a.shuttingDown.Load() || a.HasOpenWindows() {
 			return
 		}

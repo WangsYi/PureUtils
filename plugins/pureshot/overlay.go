@@ -233,6 +233,7 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 				a.host.SetGlobalHookSuppressed("pureshot:overlay", false)
 			}
 		}
+		a.schedulePostCaptureTrim()
 		a.notifyWindowClosed()
 	})
 	a.overlay = s

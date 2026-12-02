@@ -146,17 +146,7 @@ func (a *Plugin) ShowPinImageAt(img image.Image, cascade int) {
 		Content:         ui.View(p.view),
 	})
 	p.win = win
-	win.OnClosed(func() {
-		p.closed = true
-		p.closeHUD()
-		delete(a.pins, p)
-		if len(a.pins) == 0 {
-			a.pinsHidden = false
-			a.resetPinSequence()
-		}
-		a.rebuildTray()
-		a.notifyWindowClosed()
-	})
+	win.OnClosed(p.handleClosed)
 	a.pins[p] = true
 	a.recordPin(pinnedRecord{IsImage: true, Width: natW, Height: natH, Cascade: cascade})
 	p.placeNearCursor(cascade)
@@ -167,6 +157,29 @@ func (a *Plugin) ShowPinImageAt(img image.Image, cascade int) {
 	if a.log() != nil {
 		a.log().Infof("贴图 %dx%d", natW, natH)
 	}
+}
+
+func (p *pinWindow) handleClosed() {
+	hadImage := p.img != nil || p.bitmap != nil
+	p.closed = true
+	p.closeHUD()
+	p.img = nil
+	p.bitmap = nil
+	p.text = ""
+	a := p.plugin
+	if a == nil {
+		return
+	}
+	delete(a.pins, p)
+	if len(a.pins) == 0 {
+		a.pinsHidden = false
+		a.resetPinSequence()
+	}
+	a.rebuildTray()
+	if hadImage {
+		a.schedulePostCaptureTrim()
+	}
+	a.notifyWindowClosed()
 }
 
 // ShowPinText creates a floating, always-on-top text card window.
@@ -232,17 +245,7 @@ func (a *Plugin) ShowPinTextAt(text string, cascade int) {
 		Content:         ui.View(p.view),
 	})
 	p.win = win
-	win.OnClosed(func() {
-		p.closed = true
-		p.closeHUD()
-		delete(a.pins, p)
-		if len(a.pins) == 0 {
-			a.pinsHidden = false
-			a.resetPinSequence()
-		}
-		a.rebuildTray()
-		a.notifyWindowClosed()
-	})
+	win.OnClosed(p.handleClosed)
 	a.pins[p] = true
 	a.recordPin(pinnedRecord{IsImage: false, Text: norm, Width: w, Height: h, Cascade: cascade})
 	p.placeNearCursor(cascade)
@@ -840,11 +843,14 @@ func (p *pinWindow) saveAs() {
 	if p.win == nil || (p.img == nil && p.text == "") {
 		return
 	}
-	isText := p.text != ""
+	win := p.win
+	img := p.img
+	text := p.text
+	isText := text != ""
 	dark := p.dark
 	go func() {
 		opts := mygo.SaveDialogOptions{
-			Parent: p.win, Title: i18n.S("保存贴图", "Save Pin"), DefaultPath: "pin.png",
+			Parent: win, Title: i18n.S("保存贴图", "Save Pin"), DefaultPath: "pin.png",
 			Filters: []mygo.FileFilter{{Name: i18n.S("PNG 图片", "PNG Image"), Extensions: []string{"png"}}},
 		}
 		if isText {
@@ -863,11 +869,11 @@ func (p *pinWindow) saveAs() {
 		}
 		var data []byte
 		if isText && strings.EqualFold(filepath.Ext(path), ".txt") {
-			data = []byte(p.text)
+			data = []byte(text)
 		} else if isText {
-			data, err = annotate.EncodePNG(annotate.RenderTextCard(p.text, dark))
+			data, err = annotate.EncodePNG(annotate.RenderTextCard(text, dark))
 		} else {
-			data, err = annotate.EncodePNG(p.img)
+			data, err = annotate.EncodePNG(img)
 		}
 		if err == nil {
 			if dir := filepath.Dir(path); dir != "" {

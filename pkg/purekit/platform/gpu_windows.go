@@ -184,3 +184,18 @@ func ConfigureSoftwareRendererIfNeeded() (info GPUAdapterInfo, forcedSoftware bo
 	}
 	return info, os.Getenv("MYGO_GPU") == "0"
 }
+
+// CleanEnvForRelaunch returns a copy of env with internal MyGo renderer
+// overrides (MYGO_GPU) removed so installers and relaunched PureUtils
+// processes re-probe the GPU freshly while preserving explicit PUREUTILS_GPU overrides.
+func CleanEnvForRelaunch(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		key, _, ok := strings.Cut(kv, "=")
+		if ok && strings.EqualFold(key, "MYGO_GPU") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
