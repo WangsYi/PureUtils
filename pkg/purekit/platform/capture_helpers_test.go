@@ -4,8 +4,10 @@ package platform
 
 import (
 	"bytes"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"pureutils/pkg/purekit/core"
@@ -139,5 +141,110 @@ func TestCaptureRectSmall(t *testing.T) {
 	}
 	if img == nil || img.Bounds().Dx() != rect.W || img.Bounds().Dy() != rect.H {
 		t.Fatalf("CaptureRect(%+v) got %+v", rect, img)
+	}
+}
+
+func TestWindowEnumerationNoDeadlockOnBlockedOwnerThread(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	_ = EnsurePerMonitorV2()
+
+	const className = "PureUtilsMsg_DeadlockReproWin"
+	if err := registerClass(className); err != nil {
+		t.Fatalf("registerClass(%q) failed: %v", className, err)
+	}
+
+	vb := VirtualBounds()
+	enumBounds := vb
+	winX, winY := 20, 20
+	if !vb.Empty() {
+		winX = vb.X + 20
+		winY = vb.Y + 20
+	} else {
+		enumBounds = core.RectI{X: 0, Y: 0, W: 1920, H: 1080}
+	}
+
+	const (
+		wsPopup   uint32 = 0x80000000
+		wsVisible uint32 = 0x10000000
+		wantTitle        = "PureUtils Deadlock Repro"
+	)
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	hwnd, _, err := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(Utf16Ptr(className))),
+		uintptr(unsafe.Pointer(Utf16Ptr(wantTitle))),
+		uintptr(wsPopup|wsVisible),
+		uintptr(int32(winX)),
+		uintptr(int32(winY)),
+		160,
+		120,
+		0,
+		0,
+		hInst,
+		0,
+	)
+	if hwnd == 0 {
+		t.Skipf("CreateWindowExW unavailable in current session: %v", err)
+	}
+	// Deferred after UnlockOSThread so LIFO runs DestroyWindow on the owning OS thread.
+	defer procDestroyWindow.Call(hwnd)
+
+	type probeResult struct {
+		title   string
+		rects   []core.RectI
+		windows []CapturableWindow
+	}
+	done := make(chan probeResult, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		done <- probeResult{
+			title:   windowTitle(hwnd),
+			rects:   VisibleWindowRects(enumBounds),
+			windows: ListCapturableWindows(),
+		}
+	}()
+
+	var res probeResult
+	select {
+	case res = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("window enumeration deadlocked against unpumped same-process owning thread")
+	}
+
+	if res.title != wantTitle {
+		t.Fatalf("windowTitle(hwnd) = %q, want %q", res.title, wantTitle)
+	}
+
+	foundCapturable := false
+	for _, w := range res.windows {
+		if w.HWND == HWND(hwnd) {
+			foundCapturable = true
+			if w.Title != wantTitle {
+				t.Fatalf("ListCapturableWindows entry title = %q, want %q", w.Title, wantTitle)
+			}
+			break
+		}
+	}
+	if !foundCapturable && !isCloakedWindow(hwnd) {
+		t.Fatalf("ListCapturableWindows did not include visible test window HWND %#x", hwnd)
+	}
+
+	wantRect := core.RectI{X: winX, Y: winY, W: 160, H: 120}.Intersect(enumBounds)
+	if actualRect, hasRect := windowVisibleRect(hwnd); hasRect {
+		wantRect = actualRect.Intersect(enumBounds)
+	}
+	if !wantRect.Empty() && !isCloakedWindow(hwnd) {
+		foundRect := false
+		for _, r := range res.rects {
+			if r == wantRect {
+				foundRect = true
+				break
+			}
+		}
+		if !foundRect {
+			t.Fatalf("VisibleWindowRects did not include test window rect %+v (got %d rects)", wantRect, len(res.rects))
+		}
 	}
 }

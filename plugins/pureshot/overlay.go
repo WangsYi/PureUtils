@@ -150,16 +150,17 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 	display := a.displayForMonitor(activeMon)
 	captureStart := time.Now()
 	var (
-		windows []core.RectI
-		winWG   sync.WaitGroup
+		frame *image.RGBA
+		err   error
+		capWG sync.WaitGroup
 	)
-	winWG.Add(1)
+	capWG.Add(1)
 	go func() {
-		defer winWG.Done()
-		windows = platform.VisibleWindowRects(virtualBounds)
+		defer capWG.Done()
+		frame, err = a.capture.CaptureRect(virtualBounds, false)
 	}()
-	frame, err := a.capture.CaptureRect(virtualBounds, false)
-	winWG.Wait()
+	windows := platform.VisibleWindowRects(virtualBounds)
+	capWG.Wait()
 	if err != nil {
 		if a.log() != nil {
 			a.log().Errorf("区域截图：冻结屏幕失败: %v", err)

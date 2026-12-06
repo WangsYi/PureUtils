@@ -18,7 +18,7 @@ var (
 	procGetFgWnd          = modUser32Det.NewProc("GetForegroundWindow")
 	procGetWndThreadPID   = modUser32Det.NewProc("GetWindowThreadProcessId")
 	procGetWndRect        = modUser32Det.NewProc("GetWindowRect")
-	procGetWndTextW       = modUser32Det.NewProc("GetWindowTextW")
+	procInternalGetWndText = modUser32Det.NewProc("InternalGetWindowText")
 	procIsWindowVisible   = modUser32Det.NewProc("IsWindowVisible")
 	procIsIconic          = modUser32Det.NewProc("IsIconic")
 	procMonitorFromWnd    = modUser32Det.NewProc("MonitorFromWindow")
@@ -56,8 +56,11 @@ func (Win32ForegroundProbe) Probe() (fg ForegroundInfo, monX, monY, monW, monH i
 	fg.PID = pid
 
 	var titleBuf [256]uint16
-	n, _, _ := procGetWndTextW.Call(hwnd, uintptr(unsafe.Pointer(&titleBuf[0])), uintptr(len(titleBuf)))
+	n, _, _ := procInternalGetWndText.Call(hwnd, uintptr(unsafe.Pointer(&titleBuf[0])), uintptr(len(titleBuf)))
 	if n > 0 {
+		if int(n) > len(titleBuf) {
+			n = uintptr(len(titleBuf))
+		}
 		fg.WindowTitle = strings.TrimSpace(windows.UTF16ToString(titleBuf[:n]))
 	}
 

@@ -103,16 +103,17 @@ func (a *Plugin) openPicker(mode pickerMode) {
 	}
 
 	var (
-		windows []platform.CapturableWindow
-		winWG   sync.WaitGroup
+		frame *image.RGBA
+		err   error
+		capWG sync.WaitGroup
 	)
-	winWG.Add(1)
+	capWG.Add(1)
 	go func() {
-		defer winWG.Done()
-		windows = a.listCapturableTargetWindows()
+		defer capWG.Done()
+		frame, err = platform.CaptureRect(virtualBounds, false)
 	}()
-	frame, err := platform.CaptureRect(virtualBounds, false)
-	winWG.Wait()
+	windows := a.listCapturableTargetWindows()
+	capWG.Wait()
 	if err != nil {
 		a.notify(i18n.S("启动录屏取景失败", "Failed to Start Recorder Picker"), err.Error())
 		return

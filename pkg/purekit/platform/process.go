@@ -133,6 +133,12 @@ var (
 	})
 )
 
+func hasWindowTitle(hwnd uintptr) bool {
+	var buf [2]uint16
+	n, _, _ := procInternalGetWindowText.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	return n > 0
+}
+
 func VisibleWindowRects(monitor core.RectI) []core.RectI {
 	_ = EnsurePerMonitorV2()
 	var out []core.RectI
@@ -152,8 +158,7 @@ func VisibleWindowRects(monitor core.RectI) []core.RectI {
 		if ex&(WS_EX_LAYERED|WS_EX_TRANSPARENT) == (WS_EX_LAYERED | WS_EX_TRANSPARENT) {
 			return 1
 		}
-		titleLen, _, _ := procGetWindowTextLengthW.Call(hwnd)
-		if titleLen == 0 {
+		if !hasWindowTitle(hwnd) {
 			return 1
 		}
 		class := make([]uint16, 128)

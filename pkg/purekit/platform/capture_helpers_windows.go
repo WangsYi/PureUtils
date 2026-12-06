@@ -192,16 +192,15 @@ func inspectTopLevelWindow(hwnd uintptr, minSize int, forceD3DFS bool) (Capturab
 }
 
 func windowTitle(hwnd uintptr) string {
-	n, _, _ := procGetWindowTextLengthW.Call(hwnd)
+	var buf [512]uint16
+	n, _, _ := procInternalGetWindowText.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if n == 0 {
 		return ""
 	}
-	buf := make([]uint16, int(n)+2)
-	got, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if got == 0 {
-		return ""
+	if int(n) > len(buf) {
+		n = uintptr(len(buf))
 	}
-	return strings.TrimSpace(UTF16ToString(buf[:got]))
+	return strings.TrimSpace(UTF16ToString(buf[:n]))
 }
 
 func processExeNameByPID(pid uint32) string {
