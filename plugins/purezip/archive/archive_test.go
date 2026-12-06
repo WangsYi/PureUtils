@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -563,3 +564,35 @@ func TestArchiveEditingAllEditableFamilies(t *testing.T) {
 
 // Keep unused tar import used for single stream/tar sanity check if needed.
 var _ = tar.TypeReg
+
+type failingReader struct {
+	err error
+}
+
+func (f failingReader) Read([]byte) (int, error) {
+	return 0, f.err
+}
+
+func TestEncryptedEntryReaderEmptyPasswordMapsUnexpectedEOF(t *testing.T) {
+	buf := make([]byte, 16)
+
+	sevenEmpty := &sevenEntryReader{r: failingReader{err: io.ErrUnexpectedEOF}, pw: "", enc: true}
+	if _, err := sevenEmpty.Read(buf); !errors.Is(err, ErrPasswordRequired) || errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("sevenEntryReader empty pw: got %v, want ErrPasswordRequired (not ErrWrongPassword)", err)
+	}
+
+	sevenWrong := &sevenEntryReader{r: failingReader{err: io.ErrUnexpectedEOF}, pw: "wrong", enc: true}
+	if _, err := sevenWrong.Read(buf); !errors.Is(err, ErrWrongPassword) || errors.Is(err, ErrPasswordRequired) {
+		t.Fatalf("sevenEntryReader wrong pw: got %v, want ErrWrongPassword", err)
+	}
+
+	rarEmpty := &rarEntryReader{r: failingReader{err: io.ErrUnexpectedEOF}, pw: "", enc: true}
+	if _, err := rarEmpty.Read(buf); !errors.Is(err, ErrPasswordRequired) || errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("rarEntryReader empty pw: got %v, want ErrPasswordRequired (not ErrWrongPassword)", err)
+	}
+
+	rarWrong := &rarEntryReader{r: failingReader{err: io.ErrUnexpectedEOF}, pw: "wrong", enc: true}
+	if _, err := rarWrong.Read(buf); !errors.Is(err, ErrWrongPassword) || errors.Is(err, ErrPasswordRequired) {
+		t.Fatalf("rarEntryReader wrong pw: got %v, want ErrWrongPassword", err)
+	}
+}

@@ -113,15 +113,18 @@ func (b *sevenBackend) list() ([]Entry, Info, error) {
 			bestSize = f.UncompressedSize
 		}
 	}
-	// Probe encryption by reading one byte of the selected probe file.
+	// Probe encryption by reading up to 4 KiB of the selected probe file.
 	if firstData >= 0 {
 		enc := false
 		if b.password == "" {
 			if r, err := b.rc.File[firstData].Open(); err != nil {
 				enc = errors.Is(map7zErr(err, ""), ErrPasswordRequired)
 			} else {
-				var one [1]byte
-				if _, err := r.Read(one[:]); err != nil && err != io.EOF {
+				probeLen := min(int64(b.rc.File[firstData].UncompressedSize), int64(4096))
+				if probeLen < 1 {
+					probeLen = 1
+				}
+				if _, err := io.CopyN(io.Discard, r, probeLen); err != nil && err != io.EOF {
 					enc = errors.Is(map7zErr(err, ""), ErrPasswordRequired)
 				}
 				r.Close()
@@ -175,7 +178,11 @@ func (s *sevenEntryReader) Read(p []byte) (int, error) {
 	if err != nil && err != io.EOF {
 		err = map7zErr(err, s.pw)
 		if s.enc && !errors.Is(err, ErrWrongPassword) && !errors.Is(err, ErrPasswordRequired) {
-			err = fmt.Errorf("%w（%v）", ErrWrongPassword, err)
+			if s.pw == "" {
+				err = fmt.Errorf("%w（%v）", ErrPasswordRequired, err)
+			} else {
+				err = fmt.Errorf("%w（%v）", ErrWrongPassword, err)
+			}
 		}
 	}
 	return n, err
@@ -184,7 +191,7 @@ func (s *sevenEntryReader) Read(p []byte) (int, error) {
 func (s *sevenEntryReader) Close() error { return s.rc.Close() }
 
 func (b *sevenBackend) openEntry(idx int) (io.ReadCloser, error) {
-	if b.rc == nil {
+	if b.rc == nil || (b.encrypted && b.password == "") {
 		return nil, ErrPasswordRequired
 	}
 	f := b.rc.File[idx]
@@ -463,7 +470,11 @@ func (r *rarEntryReader) Read(p []byte) (int, error) {
 		err = mapRarErr(err, r.pw)
 		if r.enc && !errors.Is(err, ErrWrongPassword) && !errors.Is(err, ErrPasswordRequired) {
 			// RAR4 reports a bad password only as a checksum mismatch.
-			err = fmt.Errorf("%w（%v）", ErrWrongPassword, err)
+			if r.pw == "" {
+				err = fmt.Errorf("%w（%v）", ErrPasswordRequired, err)
+			} else {
+				err = fmt.Errorf("%w（%v）", ErrWrongPassword, err)
+			}
 		}
 	}
 	return n, err
