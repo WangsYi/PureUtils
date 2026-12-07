@@ -713,7 +713,7 @@ func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 			ID:             "pureshot.pin",
 			Command:        core.CmdPinClipboard,
 			Label:          i18n.S("贴图剪贴板", "Pin Clipboard"),
-			DefaultGesture: "F3",
+			DefaultGesture: "Alt+F3",
 			CurrentGesture: func() string {
 				if p.host == nil {
 					return ""

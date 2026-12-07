@@ -109,7 +109,7 @@
 | `Alt+Space` | 呼出全局快捷启动器 | `--launcher` |
 | `F1` | 区域截图与标注 | `--capture` |
 | `Ctrl+F1` | 截取光标所在显示器整屏 | `--capture-monitor` |
-| `F3` | 将剪贴板内容贴到桌面 | `--pin` |
+| `Alt+F3` | 将剪贴板内容贴到桌面 | `--pin` |
 | `Ctrl+Alt+X` | 隐藏 / 显示所有悬浮贴图 | `--toggle-pins` |
 | `Ctrl+Shift+V` | 打开剪贴板历史面板 | `--history` |
 | 按需配置 | 打开 PureImage 看图 / 切换空格预览 | `--view [路径]` / `--toggle-space-preview` |

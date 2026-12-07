@@ -100,7 +100,7 @@ func seedE2ESettings(t *testing.T, home, lang string) {
 		"hotkeys": map[string]any{
 			"captureRegion":   "F1",
 			"captureMonitor":  "Ctrl+F1",
-			"pinClipboard":    "F3",
+			"pinClipboard":    "Alt+F3",
 			"showHistory":     "Ctrl+Shift+V",
 			"togglePins":      "Ctrl+Alt+X",
 			"launcher":        "Alt+Space",

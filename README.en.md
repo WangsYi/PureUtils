@@ -109,7 +109,7 @@ Prerequisites: Windows 10/11 (x64) + **Go 1.27.3+** (no cgo, no Node, no WebView
 | `Alt+Space` | Open Global Plugin Launcher | `--launcher` |
 | `F1` | Region Capture & Annotation | `--capture` |
 | `Ctrl+F1` | Capture Monitor Under Cursor | `--capture-monitor` |
-| `F3` | Pin Clipboard Content to Desktop | `--pin` |
+| `Alt+F3` | Pin Clipboard Content to Desktop | `--pin` |
 | `Ctrl+Alt+X` | Show / Hide All Desktop Pins | `--toggle-pins` |
 | `Ctrl+Shift+V` | Open Clipboard History Popup | `--history` |
 | Configurable | Open PureImage / Toggle Explorer Spacebar Preview | `--view [path]` / `--toggle-space-preview` |

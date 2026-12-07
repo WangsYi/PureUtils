@@ -110,7 +110,7 @@ func DefaultHostConfig() HostConfig {
 		Hotkeys: HotkeyConfig{
 			CaptureRegion:   "F1",
 			CaptureMonitor:  "Ctrl+F1",
-			PinClipboard:    "F3",
+			PinClipboard:    "Alt+F3",
 			ShowHistory:     "Ctrl+Shift+V",
 			TogglePins:      "Ctrl+Alt+X",
 			OpenFind:        "Alt+F",
