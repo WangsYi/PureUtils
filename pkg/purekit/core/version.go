@@ -8,7 +8,7 @@ import (
 )
 
 // AppVersion is the semantic version of PureUtils (overridable via -ldflags).
-var AppVersion = "1.9.2"
+var AppVersion = "1.9.3"
 
 const (
 	// DefaultRepoOwner and DefaultRepoName identify the upstream GitHub releases repository.
