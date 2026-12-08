@@ -81,6 +81,7 @@ type historyView struct {
 	searchTimer *time.Timer
 	items       []Record
 	list        ui.ListState
+	resetList   bool
 	search      ui.Handle
 	splitWidth  float32
 
@@ -944,6 +945,14 @@ func (h *historyView) emptyBody(c *ui.Context, pal pureui.Palette) {
 }
 
 func (h *historyView) listPane(c *ui.Context, pal pureui.Palette) {
+	if h.resetList {
+		h.list = ui.ListState{Handle: h.list.Handle}
+		h.list.CancelFocus()
+		if len(h.items) > 0 {
+			h.list.ScrollTo(0, ui.Start)
+		}
+		h.resetList = false
+	}
 	h.list.Key = func(i int) any { return h.items[i].ID }
 	h.list.Label = func(i int) string { return rowTitle(h.items[i]) }
 	h.list.Selected = &h.selected
@@ -2122,6 +2131,39 @@ type historyPreviewState struct {
 	height  int
 }
 
+// resetForShow prepares a reused historyView for a fresh activation,
+// clearing transient search/filter/status state and focusing the newest item.
+func (h *historyView) resetForShow(dirty bool) {
+	h.stopTimers()
+	h.closed = false
+	h.compact = true
+	h.confirmClear = false
+	h.suppressBlur = false
+	h.pending = ""
+	h.pendingID = 0
+	h.status = ""
+	h.statusAlert = 0
+	h.statusIsLoadErr = false
+	h.pendingToast = ""
+	h.query = ""
+	h.filter = 0
+	h.selected = -1
+	h.resetList = true
+	if dirty || len(h.allItems) == 0 {
+		h.Reload()
+	} else {
+		h.applyFilter(false)
+	}
+	if len(h.items) > 0 {
+		h.selected = 0
+	} else {
+		h.selected = -1
+	}
+	h.focusSearch = true
+	h.typingDelayPreview = false
+	h.lastPreviewKey = compactPreviewKey{}
+}
+
 // ShowHistory opens or reopens the compact Ditto-style clipboard popup near
 // the cursor. Users can expand it in place to the full two-column inspector.
 func (a *Plugin) ShowHistory() {
@@ -2135,29 +2177,7 @@ func (a *Plugin) ShowHistory() {
 			return
 		}
 		wasVisible := a.win.IsVisible()
-		h.closed = false
-		h.compact = true
-		h.confirmClear = false
-		h.suppressBlur = false
-		dirty := a.historyDirty.Swap(false)
-		if dirty || h.query != "" || len(h.allItems) == 0 {
-			h.query = ""
-			h.filter = 0
-			h.Reload()
-		} else {
-			h.status = ""
-			h.pendingToast = ""
-			if h.filter != 0 {
-				h.filter = 0
-				h.applyFilter(false)
-			}
-			if len(h.items) > 0 {
-				h.selected = 0
-				h.list.ScrollTo(0, ui.Start)
-			} else {
-				h.selected = -1
-			}
-		}
+		h.resetForShow(a.historyDirty.Swap(false))
 		if !wasVisible {
 			h.previousForeground = platform.ForegroundWindow()
 		}
@@ -2165,9 +2185,6 @@ func (a *Plugin) ShowHistory() {
 		a.placePanel(a.win, compactHistoryWidth, compactHistoryHeight)
 		a.win.Focus()
 		a.win.SetAlwaysOnTop(true)
-		h.focusSearch = true
-		h.typingDelayPreview = false
-		h.lastPreviewKey = compactPreviewKey{}
 		if a.previewWin != nil {
 			a.previewWin.SetAnchor(mygo.Rectangle{X: 0, Y: 0, Width: compactHistoryWidth, Height: compactHistoryHeight})
 		}

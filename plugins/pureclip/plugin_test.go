@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -24,6 +25,7 @@ import (
 	"pureutils/pkg/purekit/clipboard"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
+	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/storage"
 	pureui "pureutils/pkg/purekit/ui"
 )
@@ -863,5 +865,152 @@ func TestCloseWindowClearsPreviewCaches(t *testing.T) {
 	}
 	if _, ok := hv.thumbCache[imgID]; !ok {
 		t.Fatal("expected thumbCache to remain warm immediately on closeWindow until idle release")
+	}
+}
+
+func TestHistoryResetForShowFocusesNewestItem(t *testing.T) {
+	h := newTestHost(t, nil)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+	h.clip.SetTimings(20*time.Millisecond, 0)
+
+	ingestText := func(text string) {
+		t.Helper()
+		_ = h.io.Write(&core.ClipboardContent{Text: text})
+		h.watcher.Fire()
+		h.clip.FlushPending()
+	}
+
+	ingestText("item-1")
+	_ = h.clip.WriteImage(encodeTestPNG(t, 12, 12, color.RGBA{R: 255, A: 255}), "PureShot")
+	ingestText("item-2")
+	ingestText("item-3")
+
+	hv := newCompactHistoryView(p)
+	tt := ui.NewTester(hv.view, compactHistoryWidth, compactHistoryHeight)
+	tt.Frame()
+	if hv.selected != 0 || hv.selectedRecord() == nil || hv.selectedRecord().Preview != "item-3" {
+		t.Fatalf("initial selection = (%d, %+v), want index 0 (item-3)", hv.selected, hv.selectedRecord())
+	}
+
+	// Case 1: Row 0 was selected previously; a newer item arrives while closed.
+	// Reopening must focus the newest item (index 0), not follow the old item's ID/key.
+	hv.closeWindow()
+	p.historyDirty.Store(true)
+	ingestText("item-4")
+	hv.resetForShow(p.historyDirty.Swap(false))
+	tt.Frame()
+	tt.Frame()
+	if hv.selected != 0 || hv.selectedRecord() == nil || hv.selectedRecord().Preview != "item-4" {
+		t.Fatalf("after new item ingest: selection = (%d, %+v), want index 0 (item-4)", hv.selected, hv.selectedRecord())
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if hv.selected != 1 || hv.selectedRecord() == nil || hv.selectedRecord().Preview != "item-3" {
+		t.Fatalf("KeyDown from newest item: selection = (%d, %+v), want index 1 (item-3)", hv.selected, hv.selectedRecord())
+	}
+
+	// Case 2: Deeper row selected; reopening both clean and dirty resets selection to index 0.
+	hv.moveSelection(1)
+	tt.Frame()
+	if hv.selected != 2 {
+		t.Fatalf("expected deeper selection at index 2, got %d", hv.selected)
+	}
+	hv.closeWindow()
+	hv.resetForShow(false)
+	tt.Frame()
+	tt.Frame()
+	if hv.selected != 0 || hv.selectedRecord() == nil || hv.selectedRecord().Preview != "item-4" {
+		t.Fatalf("reopen clean from row 2: selection = (%d, %+v), want index 0 (item-4)", hv.selected, hv.selectedRecord())
+	}
+
+	hv.moveSelection(2)
+	tt.Frame()
+	hv.closeWindow()
+	p.historyDirty.Store(true)
+	ingestText("item-5")
+	hv.resetForShow(p.historyDirty.Swap(false))
+	tt.Frame()
+	tt.Frame()
+	if hv.selected != 0 || hv.selectedRecord() == nil || hv.selectedRecord().Preview != "item-5" {
+		t.Fatalf("reopen dirty from row 2: selection = (%d, %+v), want index 0 (item-5)", hv.selected, hv.selectedRecord())
+	}
+
+	// Case 3: Image filter tab had row 0 (the image) selected; reopening resets filter and
+	// focuses index 0 (newest overall item) instead of letting ListState follow the image key.
+	if err := tt.Click(i18n.S("图片", "Image")); err != nil {
+		t.Fatalf("click image filter: %v", err)
+	}
+	tt.Frame()
+	if hv.selected < 0 {
+		tt.Key(0, ui.KeyDown)
+		tt.Frame()
+	}
+	if hv.filter != 2 || hv.selected != 0 || hv.selectedRecord() == nil || hv.selectedRecord().Kind != core.KindImage {
+		t.Fatalf("expected image filter row 0 selected, got filter=%d sel=%d rec=%+v", hv.filter, hv.selected, hv.selectedRecord())
+	}
+	hv.closeWindow()
+	hv.resetForShow(false)
+	tt.Frame()
+	tt.Frame()
+	if hv.filter != 0 || hv.selected != 0 || hv.selectedRecord() == nil || hv.selectedRecord().Preview != "item-5" {
+		t.Fatalf("reopen after filter tab: filter=%d sel=%d rec=%+v, want filter=0 sel=0 (item-5)", hv.filter, hv.selected, hv.selectedRecord())
+	}
+
+	// Case 4: Active search query narrows to an older item; reopening clears query and focuses newest.
+	tt.Type("item-1")
+	tt.Frame()
+	if hv.selected < 0 {
+		tt.Key(0, ui.KeyDown)
+		tt.Frame()
+	}
+	if hv.query != "item-1" || len(hv.items) != 1 || hv.selected != 0 || hv.selectedRecord() == nil || hv.selectedRecord().Preview != "item-1" {
+		t.Fatalf("search query failed: query=%q sel=%d items=%+v", hv.query, hv.selected, hv.items)
+	}
+	hv.closeWindow()
+	hv.resetForShow(false)
+	tt.Frame()
+	tt.Frame()
+	if hv.query != "" || hv.selected != 0 || hv.selectedRecord() == nil || hv.selectedRecord().Preview != "item-5" {
+		t.Fatalf("reopen after search: query=%q sel=%d rec=%+v, want empty query and sel=0 (item-5)", hv.query, hv.selected, hv.selectedRecord())
+	}
+
+	// Case 5: Long list scrolled down resets both selection and scroll offset back to top.
+	for i := 6; i <= 28; i++ {
+		ingestText(fmt.Sprintf("item-%d", i))
+	}
+	hv.resetForShow(true)
+	tt.Frame()
+	hv.moveSelection(22)
+	tt.Frame()
+	firstBefore, _ := hv.list.Visible()
+	if hv.selected != 22 || firstBefore <= 0 {
+		t.Fatalf("expected scrolled list at row 22 with first>0, got sel=%d first=%d", hv.selected, firstBefore)
+	}
+	hv.closeWindow()
+	hv.resetForShow(false)
+	tt.Frame()
+	tt.Frame()
+	firstAfter, _ := hv.list.Visible()
+	if hv.selected != 0 || firstAfter != 0 || hv.selectedRecord() == nil || hv.selectedRecord().Preview != "item-28" {
+		t.Fatalf("reopen after scroll: sel=%d first=%d rec=%+v, want sel=0 first=0 (item-28)", hv.selected, firstAfter, hv.selectedRecord())
+	}
+
+	// Case 6: Verify Dark/Light Mica vibrancy and non-vibrant fallback rendering.
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			tt.SetDark(dark)
+			tt.Advance(500 * time.Millisecond)
+			if hv.selected != 0 || !tt.HasText("item-28") {
+				t.Fatalf("vibrant=%v dark=%v: expected newest item-28 focused at sel=0, got sel=%d texts=%v", vibrant, dark, hv.selected, tt.Texts())
+			}
+		}
 	}
 }
