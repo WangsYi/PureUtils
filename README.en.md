@@ -5,7 +5,7 @@
 # PureUtils
 
 **Modular Native GPU-Rendered Desktop Utility Suite for Windows**  
-Screenshot & Pinning · Clipboard History · Fast Image & Video Browser · Archive Manager · Global Launcher
+Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video Browser · Archive Manager · Monitor · Instant Search
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](go.mod)
@@ -25,22 +25,24 @@ Screenshot & Pinning · Clipboard History · Fast Image & Video Browser · Archi
 
 ## Key Features
 
-### Six Decoupled Built-in Plugins (Zero Cross-Plugin Imports)
+### Eight Decoupled Built-in Plugins (Zero Cross-Plugin Imports)
 
 | Plugin | Module ID | Capabilities |
 |---|---|---|
-| **PureShot** | `capture` | Frozen region capture, smart window snapping, pixel magnifier (`C` silent hex copy), 9 vector annotation tools, double-click quick finish, always-on-top desktop pins |
+| **PureShot** | `capture` | Frozen region capture, smart window snapping, scrolling long capture (adaptive stitcher + Mica HUD), pixel magnifier (`C` silent hex copy), 9 vector annotation tools, double-click quick finish, always-on-top desktop pins |
+| **PureRecord (Beta)** | `record` | Lightweight region/window/fullscreen/game screen recording, live border indicator, mic + system audio mixing, and one-click WeChat GIF/MP4 preset export |
 | **PureClip** | `history` | Isolated SQLite (WAL) & SHA-1 content-addressed image blobs, instant in-memory multi-token search (`<1ms`), async thumbnail/preview decoding cache, filters/favorites, sensitive process exclusion, read-only legacy DB fallback |
 | **PureImage** | `viewer` | **40+ formats** (JPG, PNG, GIF, WebP, HEIC, AVIF, JPEG XL, 24 camera RAW formats & animations), native `pureimage_codecs.dll` SIMD codecs & JPEG DCT scaling, EXIF inspector, Windows Explorer **Spacebar quick preview** & `P` desktop pin |
 | **PureVideo** | `video` | Bundled Tier 1 trimmed **`libmpv` hardware decoding engine**, supporting 21 video formats (MP4, MKV, MOV, HEVC, FLV, WebM, etc.), external subtitles, frame-step, speed/loop controls, and HKCU file associations |
 | **PureZip** | `zip` | Pure-Go archive manager (read/write `ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.ZST`; read `RAR v4/v5` & single-file `GZ/BZ2/XZ/ZST`), folder tree, smart extract, AES-256 / `-mhe`, codepage switcher, Explorer cascading context menu & file associations |
 | **PureMonitor** | `monitor` | Taskbar strip & edge-docked collapsible floating pill (selectable metrics), full hardware & sensor dashboard (optional PawnIO/elevated helper, AMD ADL & NVML), and zero-injection ETW game FPS overlay |
+| **PureFind** | `find` | Pure-Go NTFS MFT/USN + user-mode fallback indexing engine (with `PureUtilsUSN.exe` resident service), full/initial Pinyin matching, standalone Mica search window (`Alt+F`), and Launcher integration opening images/videos/archives natively |
 
 ### Platform Capabilities
 
-- **Global Context-Aware Launcher (`Alt+Space`)**: Instantly captures selected Windows Explorer items and clipboard contents to surface relevant actions (*Smart Extract*, *Open in PureImage*, *Pin to Desktop*) alongside full plugin & clipboard history search (`Ctrl+1–9` quick run).
+- **Global Context-Aware Launcher (`Alt+Space`)**: Instantly captures selected Windows Explorer items and clipboard contents to surface relevant actions (*Smart Extract*, *Open in PureImage*, *Pin to Desktop*) alongside full plugin, clipboard history, and PureFind file search (`f <query>` to boost files, `Ctrl+1–9` quick run).
 - **Live Component Hot-Toggle & Low-Level `Win+` Hotkey Takeover**: Enable/disable built-in modules cleanly in Settings without restarting—dynamically rebuilding tray items, hotkeys, launcher matchers, and Capability Bus registrations. Optional `WH_KEYBOARD_LL` takeover suppresses the Windows Start menu when rebinding `Win+...` chords.
-- **Full Bilingual i18n (`zh-CN` / `en-US`)**: Supports Simplified Chinese, English, and automatic OS language detection (`Auto`) across tray menus, Launcher, Settings, and all six plugins—applying live without restart.
+- **Full Bilingual i18n (`zh-CN` / `en-US`)**: Supports Simplified Chinese, English, and automatic OS language detection (`Auto`) across tray menus, Launcher, Settings, and all eight plugins—applying live without restart.
 - **Zero-Coupling Capability Bus (`pkg/purekit`)**: Plugins interact solely via strongly typed bus contracts (`clipboard.history`, `image.preview`, `image.pin`) and source-aware clipboard events, degrading gracefully whenever a sibling module is disabled or omitted.
 
 ---
@@ -66,8 +68,8 @@ Screenshot & Pinning · Clipboard History · Fast Image & Video Browser · Archi
 
 ## Installation
 
-- Download the modular installer `PureUtils-1.9.3-setup.exe` (with bundled trimmed `libmpv-2.dll` and source-built `pureimage_codecs.dll`) from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases).
-- Installs per-user (`%LOCALAPPDATA%\Programs\PureUtils`, no UAC required) with customizable components: **Full Suite / PureShot+PureClip / PureImage only / PureVideo only / PureZip only**, `PureMonitor`, Explorer context menus, and HKCU file associations.
+- Download the modular installer `PureUtils-1.9.3-setup.exe` (with bundled trimmed `libmpv-2.dll`, source-built `pureimage_codecs.dll`, and `purerecord_engine.dll`) from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases).
+- Installs per-user (`%LOCALAPPDATA%\Programs\PureUtils`, no UAC required) with customizable components: **Full Suite / PureShot+PureClip / PureImage only / PureVideo only / PureZip only**, `PureRecord`, `PureMonitor`, `PureFind`, Explorer context menus, and HKCU file associations.
 
 ---
 
@@ -76,13 +78,13 @@ Screenshot & Pinning · Clipboard History · Fast Image & Video Browser · Archi
 Prerequisites: Windows 10/11 (x64) + **Go 1.27.3+** (no cgo, no Node, no WebView2). Optional: Inno Setup 6/7 (`ISCC.exe`) for installer packaging.
 
 ```powershell
-# Build full binary with all 6 plugins
+# Build full binary with all 8 plugins (plus PureUtilsUSN.exe)
 .\build.ps1 build
 
 # Build binary without PureImage module (-tags nofreeimage)
 .\build.ps1 build -CoreOnly
 
-# Selectively exclude specific plugins at compile time (supports pureshot, pureclip, pureimage, purevideo, purezip, puremonitor)
+# Selectively exclude specific plugins at compile time (supports pureshot, purerecord, pureclip, pureimage, purevideo, purezip, puremonitor, purefind)
 .\build.ps1 build -Exclude purezip,pureimage
 
 # Run full tests, bilingual UI/layout checks, E2E, and merged coverage report
@@ -112,6 +114,9 @@ Prerequisites: Windows 10/11 (x64) + **Go 1.27.3+** (no cgo, no Node, no WebView
 | `Alt+F3` | Pin Clipboard Content to Desktop | `--pin` |
 | `Ctrl+Alt+X` | Show / Hide All Desktop Pins | `--toggle-pins` |
 | `Ctrl+Shift+V` | Open Clipboard History Popup | `--history` |
+| `Alt+F` | Open PureFind Instant Global Search | `--find` |
+| Configurable | Scrolling Long Screenshot | `--capture-scroll` |
+| Configurable | Region / Window / Screen / Game Recording (Beta) | `--record-region` / `--record-window` / `--record-screen` / `--record-game` |
 | Configurable | Open PureImage / Toggle Explorer Spacebar Preview | `--view [path]` / `--toggle-space-preview` |
 | Configurable | Open PureVideo Fast Video Browser | `--video [path]` |
 | Configurable | Open PureZip / Archive Operations | `--zip [path]` / `--extract-smart <file>` |
@@ -142,14 +147,17 @@ logs\                          Daily rotating logs
 
 ```text
 main.go                       MyGo single-instance entry point, modules.json loader & host wiring
+cmd/pureutils-usn/            PureFind background NTFS USN indexing service (PureUtilsUSN.exe)
 pkg/purekit/                  Reusable plugin SDK (Plugin/Host/Bus/Contracts, config, storage, clipboard, platform, ui, core)
 plugins/
-  ├─ pureshot/                Region capture, vector annotation baker (annotate/), and floating pins
+  ├─ pureshot/                Region capture, scrolling capture (scroll/), vector annotation baker (annotate/), and floating pins
+  ├─ purerecord/              Region/window/screen/game recording & WeChat preset export (engine/)
   ├─ pureclip/                Clipboard watcher, SQLite/blob storage, and fast search history UI
   ├─ pureimage/               40+ image/RAW codecs, EXIF, pureimage_codecs.dll native SIMD, Spacebar preview & HKCU associations
   ├─ purevideo/               Bundled libmpv hardware playback, controls & HKCU associations
   ├─ purezip/                 Pure-Go archive engine (archive/), Explorer shell integration (zipshell/)
-  └─ puremonitor/             Taskbar & floating overlays, hardware sensors & ETW game FPS HUD
+  ├─ puremonitor/             Taskbar & floating overlays, hardware sensors & ETW game FPS HUD
+  └─ purefind/                Instant global file & app search (NTFS MFT/USN engine, Pinyin matching & suite integration)
 internal/host/                Thin host shell (conditional builtin_*.go bridges, tray, hotkeys, launcher, settings, AST tests)
 installer/pureutils.iss       Inno Setup modular installer script
 docs/                         GitHub Pages showcase website, bilingual architecture docs & screenshots

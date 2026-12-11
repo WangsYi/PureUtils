@@ -5,7 +5,7 @@
 # PureUtils
 
 **Windows 原生 GPU 渲染模块化效率桌面套件**  
-截图贴图 · 剪贴板历史 · 高性能看图 · 极速视频浏览 · 压缩包管理 · 全局启动器
+截图贴图 · 轻量录屏 · 剪贴板历史 · 高性能看图 · 极速视频浏览 · 压缩包管理 · 硬件监控 · 全盘搜索
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](go.mod)
@@ -25,22 +25,24 @@
 
 ## 核心特性
 
-### 六大独立插件（零跨插件依赖）
+### 八大独立插件（零跨插件依赖）
 
 | 插件 | 模块标识 | 核心能力 |
 |---|---|---|
-| **PureShot** | `capture` | 区域冻结框选、窗口智能锚点吸附、取色放大镜（按 `C` 静默复制色值）、9 种矢量标注（矩形/椭圆/直线/箭头/画笔/高亮/文字/马赛克/序号）、双击快速导出、桌面悬浮贴图 |
+| **PureShot** | `capture` | 区域冻结框选、窗口智能锚点吸附、滚动长截图（自适应拼接 + Mica HUD）、取色放大镜（按 `C` 静默复制色值）、9 种矢量标注、双击快速导出、桌面悬浮贴图 |
+| **PureRecord（测试）** | `record` | 区域 / 窗口 / 全屏 / 游戏轻量录屏、实时录制边框提示、麦克风与系统音频混录、WeChat GIF / MP4 一键直发预设 |
 | **PureClip** | `history` | 隔离 SQLite（WAL）与 SHA-1 内容寻址图片存储、内存预索引毫秒级多词即时搜索、异步缩略图与大图解码缓存、分类与收藏筛选、防敏进程忽略与回放粘贴、只读兼容旧库 |
 | **PureImage** | `viewer` | 支持 **40+ 图片格式**（JPG / PNG / GIF / WebP / HEIC / AVIF / JPEG XL / 24 种相机 RAW + 动图）、`pureimage_codecs.dll` 原生 SIMD 解码与 JPEG 硬件级缩放、EXIF 详情面板、资源管理器**空格秒开预览**与 `P` 键贴图 |
 | **PureVideo** | `video` | 内置精简裁剪版 **`libmpv` 硬件解码内核**，开箱支持 21 种视频格式（MP4 / MKV / MOV / HEVC / FLV / WebM 等）、外挂字幕、逐帧步进、倍速、循环播放与文件关联 |
 | **PureZip** | `zip` | 纯 Go 多格式压缩与解压管理（读写 `ZIP / 7Z / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / TAR.ZST`，只读 `RAR v4/v5` 及单文件 `GZ/BZ2/XZ/ZST`）、树形导航、智能解压、多线程压缩、AES-256 / `-mhe`、资源管理器右键级联菜单与文件关联 |
 | **PureMonitor** | `monitor` | 任务栏状态条与边缘收起迷你悬浮胶囊（支持自选指标）、硬件规格与实时传感器面板（含可选 PawnIO / 提权采集及 AMD ADL / NVML）以及零注入 ETW 游戏 FPS 悬浮层 |
+| **PureFind** | `find` | 纯 Go 自研 NTFS MFT/USN + 用户态目录扫描兜底引擎（随附 `PureUtilsUSN.exe` 常驻服务）、拼音全拼/首字母毫秒检索、独立 Mica 搜索窗（`Alt+F`）与启动器联动，图片/视频/压缩包直通对应组件打开 |
 
 ### 全局快捷启动器与平台能力
 
-- **`Alt+Space` 全局快捷启动器**：毫秒级呼出并自动捕获前景 Windows 资源管理器选中文件与当前剪贴板内容，上下文直达「智能解压 / 用 PureImage 查看 / 贴到桌面」，并支持跨插件功能与 PureClip 历史即时搜索（`Ctrl+1–9` 快捷执行）。
+- **`Alt+Space` 全局快捷启动器**：毫秒级呼出并自动捕获前景 Windows 资源管理器选中文件与当前剪贴板内容，上下文直达「智能解压 / 用 PureImage 查看 / 贴到桌面」，并支持跨插件功能、PureClip 历史即时搜索与 PureFind 全盘文件检索（`f 关键词` 置顶，`Ctrl+1–9` 快捷执行）。
 - **设置页实时热启停 & `Win+` 底层接管**：支持在统一设置中按模块运行时启用/停用插件并动态刷新托盘、热键、启动器与 Bus 能力代次；可选底层键盘钩子（`WH_KEYBOARD_LL`）接管 `Win+...` 组合键并抑制开始菜单弹出。
-- **全套中英双语国际化（实时切换）**：支持简体中文（`zh-CN`）、英文（`en-US`）与系统语言自动识别（`Auto`），覆盖托盘菜单、启动器、设置中心与全部六大插件界面，保存后无需重启立即生效。
+- **全套中英双语国际化（实时切换）**：支持简体中文（`zh-CN`）、英文（`en-US`）与系统语言自动识别（`Auto`），覆盖托盘菜单、启动器、设置中心与全部八大插件界面，保存后无需重启立即生效。
 - **跨插件零耦合协作**：通过 `pkg/purekit` Capability Bus（`clipboard.history` / `image.preview` / `image.pin`）与来源感知剪贴板总线按需联动，任意禁用或裁剪组件均自动优雅降级。
 
 ---
@@ -66,8 +68,8 @@
 
 ## 下载与安装
 
-- 从 [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases) 下载模块化安装程序 `PureUtils-1.9.3-setup.exe`（已内置裁剪版 `libmpv-2.dll` 与源码交叉编译的 `pureimage_codecs.dll`）。
-- 基于 Inno Setup 的安装包采用单用户目录安装（无需管理员权限），可自由勾选 **完整套件 / PureShot+PureClip / 仅 PureImage / 仅 PureVideo / 仅 PureZip** 以及 `PureMonitor`、右键菜单和文件关联；卸载或取消勾选时自动清理对应注册表、计划任务与快捷方式。
+- 从 [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases) 下载模块化安装程序 `PureUtils-1.9.3-setup.exe`（已内置裁剪版 `libmpv-2.dll`、源码交叉编译的 `pureimage_codecs.dll` 与 `purerecord_engine.dll`）。
+- 基于 Inno Setup 的安装包采用单用户目录安装（无需管理员权限），可自由勾选 **完整套件 / PureShot+PureClip / 仅 PureImage / 仅 PureVideo / 仅 PureZip** 以及 `PureRecord`、`PureMonitor`、`PureFind`、右键菜单和文件关联；卸载或取消勾选时自动清理对应注册表、计划任务与快捷方式。
 
 ---
 
@@ -76,13 +78,13 @@
 环境要求：Windows 10/11 (x64) + **Go 1.27.3+**（零 cgo、零 Node / WebView2）；如需打包安装程序需本机安装 Inno Setup 6/7（`ISCC.exe`）。
 
 ```powershell
-# 编译完整版 PureUtils.exe（含全部六大插件）
+# 编译完整版 PureUtils.exe（含全部八大插件及 PureUtilsUSN.exe）
 .\build.ps1 build
 
 # 编译裁剪版（排除 PureImage 看图模块）
 .\build.ps1 build -CoreOnly
 
-# 按插件名精确编译裁剪（支持 pureshot, pureclip, pureimage, purevideo, purezip, puremonitor）
+# 按插件名精确编译裁剪（支持 pureshot, purerecord, pureclip, pureimage, purevideo, purezip, puremonitor, purefind）
 .\build.ps1 build -Exclude purezip,pureimage
 
 # 运行全部测试（含 AST 架构/i18n 审计、无头 UI 与 UI/E2E/覆盖率门禁）
@@ -112,6 +114,9 @@
 | `Alt+F3` | 将剪贴板内容贴到桌面 | `--pin` |
 | `Ctrl+Alt+X` | 隐藏 / 显示所有悬浮贴图 | `--toggle-pins` |
 | `Ctrl+Shift+V` | 打开剪贴板历史面板 | `--history` |
+| `Alt+F` | 打开 PureFind 全盘极速搜索 | `--find` |
+| 按需配置 | 滚动长截图 | `--capture-scroll` |
+| 按需配置 | 区域 / 窗口 / 全屏 / 游戏录屏（测试） | `--record-region` / `--record-window` / `--record-screen` / `--record-game` |
 | 按需配置 | 打开 PureImage 看图 / 切换空格预览 | `--view [路径]` / `--toggle-space-preview` |
 | 按需配置 | 打开 PureVideo 极速视频浏览 | `--video [路径]` |
 | 按需配置 | 打开 PureZip / 压缩与解压命令 | `--zip [路径]` / `--extract-smart <文件>` |
@@ -142,14 +147,17 @@ logs\                          按天滚动日志
 
 ```text
 main.go                       MyGo 单实例入口、modules.json 读取与宿主装配
+cmd/pureutils-usn/            PureFind 后台 NTFS USN 索引服务可执行入口（PureUtilsUSN.exe）
 pkg/purekit/                  可复用核心插件 SDK（Plugin/Host/Bus/Contracts、config、storage、clipboard、platform、ui、core）
 plugins/
-  ├─ pureshot/                截图、9 种矢量标注（annotate/）与桌面贴图
+  ├─ pureshot/                截图、滚动长截图（scroll/）、9 种矢量标注（annotate/）与桌面贴图
+  ├─ purerecord/              区域/窗口/全屏/游戏轻量录屏与 WeChat 预设导出（engine/）
   ├─ pureclip/                剪贴板监控、仓储与 Ditto 风格检索面板
   ├─ pureimage/               40+ 格式解码、EXIF、pureimage_codecs.dll 原生加速、空格预览与关联
   ├─ purevideo/               内置 libmpv 硬件解码播放、交互控制与关联
   ├─ purezip/                 纯 Go 压缩引擎（archive/）、右键与关联（zipshell/）
-  └─ puremonitor/             任务栏与悬浮监控、硬件传感器采集及 ETW 游戏帧率 HUD
+  ├─ puremonitor/             任务栏与悬浮监控、硬件传感器采集及 ETW 游戏帧率 HUD
+  └─ purefind/                全盘文件与应用极速搜索（NTFS MFT/USN 引擎、拼音检索与预览联动）
 internal/host/                薄宿主外壳（条件编译注册桥 builtin_*.go、托盘、热键、启动器、统一设置与架构测试）
 installer/pureutils.iss       Inno Setup 模块化安装脚本
 docs/                         宣传主页（GitHub Pages）、中英文架构文档与截图资源
