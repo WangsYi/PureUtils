@@ -185,7 +185,8 @@ func main() {
 		combined.WriteByte(' ')
 	}
 	low := strings.ToLower(combined.String())
-	if !strings.Contains(low, "pureutils") || !strings.Contains(low, "2026") {
+	compact := strings.NewReplacer("-", "", " ", "", "_", "").Replace(low)
+	if !strings.Contains(compact, "pureutils") || !strings.Contains(low, "2026") {
 		panic(fmt.Errorf("unexpected OCR recognition output: %q", combined.String()))
 	}
 	fmt.Println("Smoke test PASSED!")

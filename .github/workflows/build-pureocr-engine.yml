@@ -7,8 +7,38 @@ permissions:
   contents: write
 
 jobs:
+  prepare-models:
+    name: Download & convert PP-OCRv5 Mobile models to FP16 MNN
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Convert PP-OCRv5 ONNX models to FP16 MNN
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install MNN pyyaml
+          python3 tools/build-pureocr-engine/prepare_models.py --out dist
+
+      - name: Upload converted PP-OCRv5 models
+        uses: actions/upload-artifact@v4
+        with:
+          name: pureocr-models
+          path: |
+            dist/PP-OCRv5_mobile_det_fp16.mnn
+            dist/PP-OCRv5_mobile_rec_fp16.mnn
+            dist/ppocr_keys_v5.txt
+          if-no-files-found: error
+          retention-days: 1
+
   build-ocr:
     name: Build pureocr_engine.dll and PP-OCRv5 Mobile FP16 bundle
+    needs: [prepare-models]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -18,11 +48,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -61,15 +86,11 @@ jobs:
             }
           }
 
-      - name: Download & convert PP-OCRv5 Mobile models to FP16 MNN
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade pip
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pip install MNN pyyaml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/build-pureocr-engine/prepare_models.py --out dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Download converted PP-OCRv5 MNN models
+        uses: actions/download-artifact@v4
+        with:
+          name: pureocr-models
+          path: dist
 
       - name: Run Windows Go FFI smoke test
         shell: pwsh

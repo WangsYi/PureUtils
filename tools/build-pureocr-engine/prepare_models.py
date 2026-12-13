@@ -72,11 +72,21 @@ def extract_charset(yml_path: pathlib.Path, out_keys: pathlib.Path) -> None:
     chars = data.get("PostProcess", {}).get("character_dict")
     if not isinstance(chars, list) or len(chars) < 1000:
         raise RuntimeError(f"Unexpected PostProcess.character_dict in {yml_path}")
-    bad = [c for c in chars if not isinstance(c, str) or len(c) != 1]
-    if bad:
-        raise RuntimeError(f"Found malformed dictionary tokens (sample: {bad[:5]})")
-    out_keys.write_text("\n".join(chars) + "\n", encoding="utf-8", newline="\n")
-    print(f"Wrote {len(chars)} characters -> {out_keys} ({out_keys.stat().st_size} bytes)")
+    normalized: list[str] = []
+    multi_count = 0
+    for c in chars:
+        if not isinstance(c, str) or len(c) == 0 or "\n" in c or "\r" in c:
+            raise RuntimeError(f"Found invalid dictionary token: {c!r}")
+        if len(c) > 1:
+            # Preserve exact 1-to-1 CTC class index alignment for ocr-rs parse_charset (one Rust char per token).
+            normalized.append("\uFFFD")
+            multi_count += 1
+        else:
+            normalized.append(c)
+    out_keys.write_text("\n".join(normalized) + "\n", encoding="utf-8", newline="\n")
+    print(
+        f"Wrote {len(normalized)} characters (normalized {multi_count} multi-codepoint tokens) -> {out_keys} ({out_keys.stat().st_size} bytes)"
+    )
 
 
 def main() -> int:
