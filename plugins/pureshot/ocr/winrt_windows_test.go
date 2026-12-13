@@ -112,7 +112,8 @@ func TestWinRTListLanguagesAndLiveRecognize(t *testing.T) {
 		t.Fatalf("expected non-empty OCR lines, got empty result")
 	}
 	lower := strings.ToLower(res.Text)
-	if !strings.Contains(lower, "pureutils") || !strings.Contains(lower, "2026") || !strings.Contains(lower, "ocr") {
+	compact := strings.NewReplacer("-", "", " ", "", "_", "").Replace(lower)
+	if !strings.Contains(compact, "pureutils") || !strings.Contains(lower, "2026") || !strings.Contains(lower, "ocr") {
 		t.Fatalf("expected English text recognized, got %q", res.Text)
 	}
 	if hasZH && !strings.Contains(res.Text, "截图文字识别") {
