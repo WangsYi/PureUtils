@@ -21,8 +21,12 @@ jobs:
 
       - name: Convert PP-OCRv5 ONNX models to FP16 MNN
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends patchelf
           python3 -m pip install --upgrade pip
-          pip install MNN pyyaml
+          pip install MNN==3.4.1 pyyaml
+          SITE_DIR=$(python3 -c 'import site; print(site.getsitepackages()[0])')
+          find "$SITE_DIR" -maxdepth 3 -iname '*mnn*.so*' -exec patchelf --clear-execstack {} +
           python3 tools/build-pureocr-engine/prepare_models.py --out dist
 
       - name: Upload converted PP-OCRv5 models
