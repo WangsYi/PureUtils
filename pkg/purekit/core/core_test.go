@@ -51,6 +51,10 @@ func TestParseArgsAndVerbs(t *testing.T) {
 	if !fReq.HasCommand || fReq.Command != CmdOpenFind || !CmdOpenFind.TakesPaths() || fReq.ViewPath != "PureUtils" {
 		t.Fatalf("unexpected --find ParseArgs: %+v", fReq)
 	}
+	ocrReq := ParseArgs([]string{"--capture-ocr"})
+	if !ocrReq.HasCommand || ocrReq.Command != CmdCaptureOCR || CmdCaptureOCR.TakesPaths() {
+		t.Fatalf("unexpected --capture-ocr ParseArgs: %+v", ocrReq)
+	}
 }
 
 func TestHotkeyAndGeomAndColor(t *testing.T) {
@@ -148,5 +152,23 @@ func TestStripWaitPIDAndParseArgs(t *testing.T) {
 		if !comReq.COMServer || !comReq.Background || comReq.HasCommand || len(comReq.Paths) != 0 {
 			t.Fatalf("ParseArgs(%q) = %+v, want COMServer=true Background=true", flag, comReq)
 		}
+	}
+
+	onbReq := ParseArgs([]string{"--onboarding"})
+	if !onbReq.HasCommand || onbReq.Command != CmdShowOnboarding || len(onbReq.Paths) != 0 {
+		t.Fatalf("ParseArgs(--onboarding) = %+v, want CmdShowOnboarding", onbReq)
+	}
+	foundOnb := false
+	for _, v := range Verbs {
+		if v.Command == CmdShowOnboarding {
+			foundOnb = true
+			if v.LocalizedDescription() == "" {
+				t.Fatal("CmdShowOnboarding LocalizedDescription is empty")
+			}
+			break
+		}
+	}
+	if !foundOnb {
+		t.Fatal("CmdShowOnboarding missing from Verbs")
 	}
 }

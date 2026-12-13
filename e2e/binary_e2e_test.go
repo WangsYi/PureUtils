@@ -384,6 +384,7 @@ func TestE2EBinaryLifecycleIPCAndWindows(t *testing.T) {
 	}{
 		{[]string{"--perf"}, "cmd=perf-report"},
 		{[]string{"--settings"}, "执行命令: show-settings"},
+		{[]string{"--onboarding"}, "执行命令: show-onboarding"},
 		{[]string{"--launcher"}, "执行命令: open-launcher"},
 		{[]string{"--history"}, "执行命令: show-history"},
 		{[]string{"--monitor"}, "执行命令: open-monitor"},

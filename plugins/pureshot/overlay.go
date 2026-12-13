@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"pureutils/pkg/purekit/platform"
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/pureshot/annotate"
+	"pureutils/plugins/pureshot/ocr"
 )
 
 type overlayMode int
@@ -53,6 +55,7 @@ type overlayPickMode int
 const (
 	pickModeCapture overlayPickMode = iota
 	pickModeScroll
+	pickModeOCR
 )
 
 type captureSession struct {
@@ -165,7 +168,12 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 		if a.log() != nil {
 			a.log().Errorf("区域截图：冻结屏幕失败: %v", err)
 		}
-		a.notify(i18n.S("截图失败", "Capture Failed"), err.Error())
+		a.notifyRich(purekit.Notification{
+			Title: i18n.S("截图失败", "Capture Failed"),
+			Body:  err.Error(),
+			Kind:  purekit.NotifyError,
+			Icon:  pureui.IconCrop,
+		})
 		return
 	}
 	scale := activeMon.Scale
@@ -364,6 +372,9 @@ func (s *captureSession) view(c *ui.Context) {
 			if s.hasSelection() && c.Shortcut(0, ui.KeyL) {
 				s.startScrollFromSelection()
 			}
+			if s.hasSelection() && c.Shortcut(0, ui.KeyO) {
+				s.startOCRFromSelection()
+			}
 			if s.hasSelection() && s.plugin != nil && s.plugin.canScreenRecord() && c.Shortcut(0, ui.KeyR) {
 				s.startRecordFromSelection()
 			}
@@ -407,6 +418,9 @@ func (s *captureSession) guidePill(c *ui.Context, pal pureui.Palette) {
 	if s.pickMode == pickModeScroll {
 		icon = pureui.IconScrollLong
 		guideText = i18n.S("拖拽或单击选中要滚动长截图的区域", "Drag or click a region to start scrolling capture")
+	} else if s.pickMode == pickModeOCR {
+		icon = pureui.IconScanText
+		guideText = i18n.S("拖拽框选或单击窗口以提取文字 (OCR)", "Drag a region or click a window to extract text (OCR)")
 	}
 	ui.Row(c).Absolute().Top(mon.Y + 16).Left(mon.X).Width(mon.W).Justify(ui.Center).PassThrough().Children(func() {
 		pillRow := ui.Row(c).Padding(7, 14).Gap(8).Radius(999).AlignItems(ui.Center).
@@ -1504,6 +1518,18 @@ func (s *captureSession) applyPickedSelection(sel core.RectI) {
 		s.hoveredWindow = core.RectI{}
 		s.startScrollFromSelection()
 		return
+	case pickModeOCR:
+		if sel.W < 8 || sel.H < 8 {
+			s.selection = core.RectI{}
+			s.doc = nil
+			s.status = i18n.S("文字识别区域太小，请重新框选（至少 8×8）", "OCR region too small, drag at least 8×8 px")
+			s.invalidate()
+			return
+		}
+		s.selection = sel
+		s.hoveredWindow = core.RectI{}
+		s.startOCRFromSelection()
+		return
 	}
 	s.selection = sel
 	s.doc = annotate.NewDocument(sel.W, sel.H)
@@ -1533,6 +1559,35 @@ func (s *captureSession) startScrollFromSelection() {
 	}
 }
 
+func (s *captureSession) startOCRFromSelection() {
+	if s.finishing || !s.hasSelection() || s.frame == nil {
+		return
+	}
+	sel := s.selection
+	if sel.W < 8 || sel.H < 8 {
+		s.status = i18n.S("文字识别区域太小（至少 8×8 像素）", "OCR region must be at least 8×8 px")
+		s.invalidate()
+		return
+	}
+	crop := image.Rect(
+		sel.X-s.monitor.Bounds.X, sel.Y-s.monitor.Bounds.Y,
+		sel.X-s.monitor.Bounds.X+sel.W, sel.Y-s.monitor.Bounds.Y+sel.H,
+	).Intersect(s.frame.Bounds())
+	if crop.Empty() {
+		return
+	}
+	cropped := ocr.ToRGBA(s.frame.SubImage(crop))
+	plug := s.plugin
+	s.finishing = true
+	if s.win != nil {
+		s.win.Hide()
+	}
+	s.closeWindow()
+	if plug != nil && cropped != nil {
+		plug.StartOCRForImage(cropped)
+	}
+}
+
 func (s *captureSession) startRecordFromSelection() {
 	if s.finishing || !s.hasSelection() {
 		return
@@ -1554,7 +1609,12 @@ func (s *captureSession) startRecordFromSelection() {
 	plug.mu.RUnlock()
 	if h != nil && h.Bus() != nil {
 		if err := purekit.CallScreenRecordRegion(context.Background(), h.Bus(), sel); err != nil && !plug.headless() {
-			plug.notify(i18n.S("录屏启动失败", "Failed to Start Recording"), err.Error())
+			plug.notifyRich(purekit.Notification{
+				Title: i18n.S("录屏启动失败", "Failed to Start Recording"),
+				Body:  err.Error(),
+				Kind:  purekit.NotifyError,
+				Icon:  pureui.IconVideoRec,
+			})
 		}
 	}
 }
@@ -1743,6 +1803,7 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				s.actionPill(c, pureui.IconScrollLong, i18n.S("长截图", "Scroll"), i18n.S("滚动长截图 (L)", "Scrolling capture (L)"), false, pal, s.startScrollFromSelection)
+				s.actionPill(c, pureui.IconScanText, i18n.S("提取文字", "OCR"), i18n.S("提取选中区域文字 (O)", "Extract text from selection (O)"), false, pal, s.startOCRFromSelection)
 				if s.plugin != nil && s.plugin.canScreenRecord() {
 					s.actionPill(c, pureui.IconVideoRec, i18n.S("录屏(测试)", "Record (Beta)"), i18n.S("录制选中区域（测试功能） (R)", "Record selected region (Beta) (R)"), false, pal, s.startRecordFromSelection)
 				}
@@ -2067,7 +2128,13 @@ func (s *captureSession) finish(target string) {
 				s.plugin.ShowPinImage(res.PinImage)
 			}
 		} else if !s.plugin.headless() && res.SavedPath != "" && (target == "save" || target == "done") {
-			s.plugin.notify(i18n.S("截图已保存", "Screenshot Saved"), res.SavedPath)
+			s.plugin.notifyRich(purekit.Notification{
+				Title:    i18n.S("截图已保存", "Screenshot Saved"),
+				Body:     filepath.Base(res.SavedPath),
+				Kind:     purekit.NotifySuccess,
+				Icon:     pureui.IconCrop,
+				FilePath: res.SavedPath,
+			})
 		}
 		s.closeWindow()
 	}
@@ -2124,7 +2191,14 @@ func (a *Plugin) CaptureWholeScreen() {
 			if a.log() != nil {
 				a.log().Errorf("整屏截图：冻结屏幕失败: %v", err)
 			}
-			mygo.RunOnMain(func() { a.notify(i18n.S("截图失败", "Capture Failed"), err.Error()) })
+			mygo.RunOnMain(func() {
+				a.notifyRich(purekit.Notification{
+					Title: i18n.S("截图失败", "Capture Failed"),
+					Body:  err.Error(),
+					Kind:  purekit.NotifyError,
+					Icon:  pureui.IconCrop,
+				})
+			})
 			return
 		}
 		doc := annotate.NewDocument(frame.Bounds().Dx(), frame.Bounds().Dy())
@@ -2134,14 +2208,25 @@ func (a *Plugin) CaptureWholeScreen() {
 		}
 		mygo.RunOnMain(func() {
 			if err != nil {
-				a.notify(i18n.S("截图失败", "Capture Failed"), err.Error())
+				a.notifyRich(purekit.Notification{
+					Title: i18n.S("截图失败", "Capture Failed"),
+					Body:  err.Error(),
+					Kind:  purekit.NotifyError,
+					Icon:  pureui.IconCrop,
+				})
 				return
 			}
 			body := fmt.Sprintf("%d × %d", res.Width, res.Height)
 			if res.SavedPath != "" {
-				body += i18n.S("，已保存到 ", "\nSaved to ") + res.SavedPath
+				body = fmt.Sprintf("%d × %d · %s", res.Width, res.Height, filepath.Base(res.SavedPath))
 			}
-			a.notify(i18n.S("截图已复制", "Screenshot Copied"), body)
+			a.notifyRich(purekit.Notification{
+				Title:    i18n.S("截图已复制", "Screenshot Copied"),
+				Body:     body,
+				Kind:     purekit.NotifySuccess,
+				Icon:     pureui.IconCrop,
+				FilePath: res.SavedPath,
+			})
 		})
 	}()
 }

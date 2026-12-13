@@ -122,10 +122,12 @@ type MPVManager struct {
 	mirrorPrefixes map[string]string
 	probeFn        func(string) (uint32, error)
 
-	mu       sync.RWMutex
-	progress DownloadProgress
-	cancel   context.CancelFunc
-	onChange func()
+	mu             sync.RWMutex
+	progress       DownloadProgress
+	cancel         context.CancelFunc
+	onChange       func()
+	extraOnChange  map[int]func()
+	nextListenerID int
 }
 
 // NewMPVManager manages libmpv-2.dll inside pluginDir.
@@ -145,6 +147,45 @@ func (m *MPVManager) SetOnChange(fn func()) {
 	m.mu.Lock()
 	m.onChange = fn
 	m.mu.Unlock()
+}
+
+// AddOnChange registers an additional listener fired whenever download progress changes.
+func (m *MPVManager) AddOnChange(fn func()) func() {
+	if fn == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.extraOnChange == nil {
+		m.extraOnChange = map[int]func(){}
+	}
+	m.nextListenerID++
+	id := m.nextListenerID
+	m.extraOnChange[id] = fn
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.extraOnChange, id)
+		m.mu.Unlock()
+	}
+}
+
+func (m *MPVManager) snapshotCallbacksLocked() []func() {
+	cbs := make([]func(), 0, 1+len(m.extraOnChange))
+	if m.onChange != nil {
+		cbs = append(cbs, m.onChange)
+	}
+	for _, fn := range m.extraOnChange {
+		if fn != nil {
+			cbs = append(cbs, fn)
+		}
+	}
+	return cbs
+}
+
+func callMPVCallbacks(cbs []func()) {
+	for _, fn := range cbs {
+		fn()
+	}
 }
 
 // ManagedDLLPath returns the plugin-scoped target path for libmpv-2.dll.
@@ -186,11 +227,9 @@ func (m *MPVManager) Progress() DownloadProgress {
 func (m *MPVManager) updateProgress(fn func(*DownloadProgress)) {
 	m.mu.Lock()
 	fn(&m.progress)
-	cb := m.onChange
+	cbs := m.snapshotCallbacksLocked()
 	m.mu.Unlock()
-	if cb != nil {
-		cb()
-	}
+	callMPVCallbacks(cbs)
 }
 
 // StartDownload begins asynchronous download and installation of libmpv-2.dll.
@@ -208,11 +247,9 @@ func (m *MPVManager) StartDownload(source, customURL string) {
 		SourceLabel: DownloadSourceLabel(source),
 		Stage:       i18n.S("正在解析最新版本…", "Resolving latest release…"),
 	}
-	cb := m.onChange
+	cbs := m.snapshotCallbacksLocked()
 	m.mu.Unlock()
-	if cb != nil {
-		cb()
-	}
+	callMPVCallbacks(cbs)
 
 	go func() {
 		err := m.Download(ctx, source, customURL)
@@ -233,11 +270,9 @@ func (m *MPVManager) StartDownload(source, customURL string) {
 			m.progress.Stage = i18n.S("libmpv 已就绪", "libmpv ready")
 			m.progress.Completed = true
 		}
-		cb := m.onChange
+		cbs := m.snapshotCallbacksLocked()
 		m.mu.Unlock()
-		if cb != nil {
-			cb()
-		}
+		callMPVCallbacks(cbs)
 	}()
 }
 

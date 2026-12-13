@@ -20,7 +20,10 @@ import (
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
 	"pureutils/pkg/purekit/storage"
+	pureui "pureutils/pkg/purekit/ui"
 )
+
+var _ purekit.RichNotifier = (*App)(nil)
 
 //go:embed icon.png
 var iconPNG []byte
@@ -60,6 +63,15 @@ type App struct {
 	cliHandlers map[core.Command]purekit.CLICommandSpec
 
 	tray               *mygo.Tray
+	trayWanted         atomic.Bool
+	trayMu             sync.Mutex
+	trayWatcher        *platform.TaskbarWatcher
+	trayVerifyTimer    *time.Timer
+	trayVerifyGen      uint64
+	trayVerifyDelays   []time.Duration
+	trayShellReadyFn   func() bool
+	trayHealthyFn      func() bool
+	trayRecreateFn     func() error
 	trayMenuWin        *mygo.Window
 	trayMenuView       *trayMenuView
 	trayDblClick       trayDoubleClickDetector
@@ -75,8 +87,11 @@ type App struct {
 	hookMu       sync.Mutex
 	hookSuppress map[string]bool
 
-	settingsWin  *mygo.Window
-	settingsView *settingsView
+	settingsWin    *mygo.Window
+	settingsView   *settingsView
+	onboardingWin  *mygo.Window
+	onboardingView *onboardingView
+	notifs         *notificationCenter
 
 	launcherWin         *mygo.Window
 	launcherView        *launcherView
@@ -181,6 +196,7 @@ func NewApp(opts Options) (*App, error) {
 		hookSuppress:    map[string]bool{},
 		quitHook:        opts.QuitFunc,
 	}
+	a.notifs = newNotificationCenter(a)
 
 	var trayStatusMu sync.Mutex
 	var lastTrayStatus UpdateStatus
@@ -200,7 +216,15 @@ func NewApp(opts Options) (*App, error) {
 				a.RebuildTray()
 			}
 		},
-		OnNotify: a.Notify,
+		OnNotify: func(title, body string) {
+			a.NotifyRich(purekit.Notification{
+				Title:       title,
+				Body:        body,
+				Kind:        purekit.NotifyInfo,
+				Icon:        pureui.IconDownload,
+				SettingsTab: "advanced",
+			})
+		},
 		OnQuit:   a.Quit,
 		Log:      opts.Logger,
 	})
@@ -319,6 +343,17 @@ func (a *App) SaveHostConfig(cfg config.HostConfig) error {
 			mygo.RunOnMain(func() {
 				if a.settingsView != nil && !a.settingsView.closed {
 					a.settingsView.refreshForLanguageChange()
+				}
+			})
+		}
+	}
+	if (langChanged || modulesChanged) && a.onboardingView != nil {
+		if a.headless {
+			a.onboardingView.refreshForLanguageChange()
+		} else {
+			mygo.RunOnMain(func() {
+				if a.onboardingView != nil {
+					a.onboardingView.refreshForLanguageChange()
 				}
 			})
 		}
@@ -552,12 +587,18 @@ func (a *App) Headless() bool               { return a.headless }
 func (a *App) Paths() core.Paths            { return a.paths }
 
 func (a *App) Notify(title, body string) {
-	if a.headless {
-		return
-	}
-	n := mygo.NewNotification(mygo.NotificationOptions{Title: title, Body: body})
-	if err := n.Show(); err != nil && a.log != nil {
-		a.log.Warnf("通知失败 %s: %v", title, err)
+	a.NotifyRich(purekit.Notification{
+		Title: title,
+		Body:  body,
+		Kind:  purekit.NotifyInfo,
+	})
+}
+
+// NotifyRich displays an interactive in-app Windows 11 Mica toast notification
+// instead of a system/OS toast, allowing direct file/folder opening on click.
+func (a *App) NotifyRich(n purekit.Notification) {
+	if a.notifs != nil {
+		a.notifs.Show(n)
 	}
 }
 
@@ -740,7 +781,7 @@ func (a *App) ShouldStayInTray() bool {
 
 // HasOpenWindows reports whether the host or any active plugin currently has an open window.
 func (a *App) HasOpenWindows() bool {
-	if a.settingsWin != nil {
+	if a.settingsWin != nil || a.onboardingWin != nil {
 		return true
 	}
 	if a.launcherWin != nil && !a.launcherWin.IsDestroyed() && a.launcherWin.IsVisible() {
@@ -801,6 +842,8 @@ func (a *App) Start(args []string) {
 	case a.routeLaunch(req):
 	case req.HasCommand:
 		a.ExecuteCommand(req.Command)
+	case !a.headless && !isIsolatedTestInstance() && a.shouldAutoShowOnboarding(req):
+		a.ShowOnboarding()
 	case !req.Background && !a.ShouldStayInTray():
 		switch {
 		case a.ModuleEnabled(core.ModuleViewer):
@@ -905,6 +948,9 @@ func (a *App) HandleShellDropPaths(paths []string) {
 
 // HandleArgs dispatches a second-instance command line.
 func (a *App) HandleArgs(args []string) {
+	if !a.headless && a.trayWanted.Load() {
+		a.scheduleTrayVerify(500 * time.Millisecond)
+	}
 	req := core.ParseArgs(args)
 	if req.COMServer && !req.HasCommand && len(req.Paths) == 0 {
 		return
@@ -970,12 +1016,19 @@ func (a *App) routeLaunch(req core.LaunchRequest) bool {
 		a.log.Warnf("命令 %s 所属插件未启用或未编译", req.Command)
 	}
 	if !a.headless {
-		a.Notify(
-			i18n.S("功能组件未启用", "Module Disabled"),
-			i18n.F("命令 %s 对应的组件当前未启用，可在「设置 → 高级」中开启。", "The module for command %s is currently disabled. Enable it in Settings → Advanced.", req.Command),
-		)
+		a.NotifyRich(purekit.Notification{
+			Title:       i18n.S("功能组件未启用", "Module Disabled"),
+			Body:        i18n.F("命令 %s 对应的组件当前未启用，可在「设置 → 高级」中开启。", "The module for command %s is currently disabled. Enable it in Settings → Advanced.", req.Command),
+			Kind:        purekit.NotifyWarning,
+			Icon:        pureui.IconAlertCircle,
+			SettingsTab: "advanced",
+		})
 	}
 	return true
+}
+
+func (a *App) isImageByMatchers(path string) bool {
+	return a.matchFeatureByPath("pureimage", path, "pureimage.open")
 }
 
 func (a *App) isVideoByMatchers(path string) bool {
@@ -1021,6 +1074,9 @@ func (a *App) dispatch(cmd core.Command, paths []string) {
 		return
 	case core.CmdShowSettings:
 		a.ShowSettings("")
+		return
+	case core.CmdShowOnboarding:
+		a.ShowOnboarding()
 		return
 	case core.CmdCheckUpdate:
 		a.ShowSettings("advanced")
@@ -1263,14 +1319,23 @@ func (a *App) Shutdown() {
 	if !a.headless {
 		mygo.GlobalShortcut.UnregisterAll()
 		a.closeTrayMenu()
+		if a.notifs != nil {
+			a.notifs.CloseAll()
+		}
 		if a.launcherWin != nil && !a.launcherWin.IsDestroyed() {
 			a.launcherWin.Close()
 		}
 		if a.settingsWin != nil {
 			a.settingsWin.Close()
 		}
+		if a.onboardingWin != nil {
+			a.onboardingWin.Close()
+		}
 	} else {
 		a.closeTrayMenu()
+		if a.notifs != nil {
+			a.notifs.CloseAll()
+		}
 	}
 	if a.displayChangeOff != nil {
 		a.displayChangeOff()
@@ -1283,6 +1348,7 @@ func (a *App) Shutdown() {
 	if a.clip != nil {
 		a.clip.Close()
 	}
+	a.stopTrayRecovery()
 	if a.tray != nil {
 		a.tray.Destroy()
 		a.tray = nil

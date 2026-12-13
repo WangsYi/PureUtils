@@ -224,6 +224,15 @@ func (p *Plugin) notify(title, body string) {
 	}
 }
 
+func (p *Plugin) notifyRich(n purekit.Notification) {
+	p.mu.RLock()
+	h := p.host
+	p.mu.RUnlock()
+	if h != nil {
+		purekit.NotifyRich(h, n)
+	}
+}
+
 func (p *Plugin) notifyWindowClosed() {
 	p.mu.RLock()
 	h := p.host
@@ -394,21 +403,25 @@ func (p *Plugin) startExtract(req zipExtractRequest) {
 			arc.SetPassword(pw)
 		}
 		dir := filepath.Dir(req.Archive)
-		dest := req.Dest
+		targetRoot := strings.TrimSpace(req.Dest)
+		if targetRoot == "" && req.Mode != zipExtractHere {
+			targetRoot = strings.TrimSpace(p.Config().DefaultExtractFolder)
+		}
+		dest := targetRoot
 		createsFolder := false
 		switch req.Mode {
 		case zipExtractSmart:
 			dest, createsFolder = archive.SmartDestination(req.Archive, arc.Entries())
-			if req.Dest != "" {
+			if targetRoot != "" {
 				rel, _ := filepath.Rel(dir, dest)
-				dest = filepath.Join(req.Dest, rel)
+				dest = filepath.Join(targetRoot, rel)
 			}
 		case zipExtractHere:
 			dest = dir
 		case zipExtractFolder:
 			base := dir
-			if req.Dest != "" {
-				base = req.Dest
+			if targetRoot != "" {
+				base = targetRoot
 			}
 			dest = filepath.Join(base, archive.BaseName(req.Archive))
 			createsFolder = true

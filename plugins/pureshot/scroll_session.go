@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
@@ -79,7 +81,12 @@ func (a *Plugin) StartScrollCapture() {
 func (a *Plugin) StartScrollCaptureForRect(rect core.RectI) {
 	if rect.W < 60 || rect.H < 80 {
 		if !a.headless() {
-			a.notify(i18n.S("滚动区域太小", "Scroll Region Too Small"), i18n.S("请至少框选 60×80 像素的可滚动区域。", "Select at least a 60×80 px scrollable area."))
+			a.notifyRich(purekit.Notification{
+				Title: i18n.S("滚动区域太小", "Scroll Region Too Small"),
+				Body:  i18n.S("请至少框选 60×80 像素的可滚动区域。", "Select at least a 60×80 px scrollable area."),
+				Kind:  purekit.NotifyWarning,
+				Icon:  pureui.IconScrollLong,
+			})
 		}
 		return
 	}
@@ -320,7 +327,12 @@ func (s *scrollSession) captureLoop() {
 	if err != nil {
 		mygo.RunOnMain(func() {
 			if s.plugin != nil {
-				s.plugin.notify(i18n.S("长截图失败", "Scrolling Capture Failed"), err.Error())
+				s.plugin.notifyRich(purekit.Notification{
+					Title: i18n.S("长截图失败", "Scrolling Capture Failed"),
+					Body:  err.Error(),
+					Kind:  purekit.NotifyError,
+					Icon:  pureui.IconScrollLong,
+				})
 			}
 			s.closeWindow()
 		})
@@ -705,7 +717,12 @@ func (s *scrollSession) finish(target string) {
 			return
 		}
 		if err != nil {
-			plug.notify(i18n.S("长截图处理失败", "Scrolling Capture Failed"), err.Error())
+			plug.notifyRich(purekit.Notification{
+				Title: i18n.S("长截图处理失败", "Scrolling Capture Failed"),
+				Body:  err.Error(),
+				Kind:  purekit.NotifyError,
+				Icon:  pureui.IconScrollLong,
+			})
 			return
 		}
 		if res.ShouldPin && res.PinImage != nil {
@@ -718,9 +735,15 @@ func (s *scrollSession) finish(target string) {
 			body += i18n.S(" · 已复制到剪贴板", " · Copied to clipboard")
 		}
 		if res.SavedPath != "" {
-			body += "\n" + res.SavedPath
+			body += " · " + filepath.Base(res.SavedPath)
 		}
-		plug.notify(title, body)
+		plug.notifyRich(purekit.Notification{
+			Title:    title,
+			Body:     body,
+			Kind:     purekit.NotifySuccess,
+			Icon:     pureui.IconScrollLong,
+			FilePath: res.SavedPath,
+		})
 	}
 	if headless {
 		res, err := plug.capture.Complete(img, img.Bounds(), doc, target)

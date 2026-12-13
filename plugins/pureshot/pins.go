@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"pureutils/pkg/purekit"
+	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
@@ -311,6 +312,9 @@ func (p *pinWindow) view(c *ui.Context) {
 	if c.Shortcut(0, ui.KeyMinus) {
 		p.zoomBy(1 / 1.12)
 	}
+	if !isText && p.img != nil && p.plugin != nil && c.Shortcut(0, ui.KeyO) {
+		p.plugin.StartOCRForImage(p.img)
+	}
 
 	root := ui.Box(c).Fill().Cursor(ui.CursorMove).HandleInput(p.handleInput)
 	root.ContextMenu(func(m *ui.Menu) {
@@ -332,9 +336,14 @@ func (p *pinWindow) view(c *ui.Context) {
 		if m.Item(i18n.S("实际大小", "Actual Size")).Chosen() {
 			p.actualSize()
 		}
-		if !isText && p.plugin != nil && p.plugin.canPreviewImage() && p.img != nil {
-			if m.Item(i18n.S("在 PureImage 中查看", "Open in PureImage")).Chosen() {
-				_ = purekit.CallImagePreviewImage(context.Background(), p.plugin.host.Bus(), i18n.S("贴图预览", "Pin Preview"), p.img)
+		if !isText && p.plugin != nil && p.img != nil {
+			if m.Item(i18n.S("提取文字 (OCR)", "Extract Text (OCR)")).Shortcut(0, ui.KeyO).Chosen() {
+				p.plugin.StartOCRForImage(p.img)
+			}
+			if p.plugin.canPreviewImage() {
+				if m.Item(i18n.S("在 PureImage 中查看", "Open in PureImage")).Chosen() {
+					_ = purekit.CallImagePreviewImage(context.Background(), p.plugin.host.Bus(), i18n.S("贴图预览", "Pin Preview"), p.img)
+				}
 			}
 		}
 		m.Separator()
@@ -848,9 +857,15 @@ func (p *pinWindow) saveAs() {
 	text := p.text
 	isText := text != ""
 	dark := p.dark
+	saveFolder := config.DefaultSaveFolder()
+	if p.plugin != nil {
+		if cfgDir := strings.TrimSpace(p.plugin.Config().Capture.SaveFolder); cfgDir != "" {
+			saveFolder = cfgDir
+		}
+	}
 	go func() {
 		opts := mygo.SaveDialogOptions{
-			Parent: win, Title: i18n.S("保存贴图", "Save Pin"), DefaultPath: "pin.png",
+			Parent: win, Title: i18n.S("保存贴图", "Save Pin"), DefaultPath: filepath.Join(saveFolder, "pin.png"),
 			Filters: []mygo.FileFilter{{Name: i18n.S("PNG 图片", "PNG Image"), Extensions: []string{"png"}}},
 		}
 		if isText {
@@ -861,7 +876,14 @@ func (p *pinWindow) saveAs() {
 		}
 		path, err := mygo.Dialog.Save(opts)
 		if err != nil {
-			mygo.RunOnMain(func() { p.plugin.notify(i18n.S("保存失败", "Save Failed"), err.Error()) })
+			mygo.RunOnMain(func() {
+				p.plugin.notifyRich(purekit.Notification{
+					Title: i18n.S("保存失败", "Save Failed"),
+					Body:  err.Error(),
+					Kind:  purekit.NotifyError,
+					Icon:  pureui.IconPin,
+				})
+			})
 			return
 		}
 		if path == "" {
@@ -885,9 +907,20 @@ func (p *pinWindow) saveAs() {
 		}
 		mygo.RunOnMain(func() {
 			if err != nil {
-				p.plugin.notify(i18n.S("保存失败", "Save Failed"), err.Error())
+				p.plugin.notifyRich(purekit.Notification{
+					Title: i18n.S("保存失败", "Save Failed"),
+					Body:  err.Error(),
+					Kind:  purekit.NotifyError,
+					Icon:  pureui.IconPin,
+				})
 			} else {
-				p.plugin.notify(i18n.S("贴图已保存", "Pin Saved"), path)
+				p.plugin.notifyRich(purekit.Notification{
+					Title:    i18n.S("贴图已保存", "Pin Saved"),
+					Body:     filepath.Base(path),
+					Kind:     purekit.NotifySuccess,
+					Icon:     pureui.IconPin,
+					FilePath: path,
+				})
 			}
 		})
 	}()

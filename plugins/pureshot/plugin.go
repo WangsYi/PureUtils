@@ -2,7 +2,9 @@ package pureshot
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"pureutils/pkg/purekit/platform"
 	"pureutils/pkg/purekit/storage"
 	pureui "pureutils/pkg/purekit/ui"
+	"pureutils/plugins/pureshot/ocr"
 )
 
 // PluginID is the stable identifier of the PureShot plugin.
@@ -47,6 +50,19 @@ type Plugin struct {
 
 	scrollSess   *scrollSession
 	scrollActive atomic.Bool
+
+	ocrSvc *ocr.Service
+	ocrWin *ocrWindow
+
+	ocrDlMu       sync.Mutex
+	ocrDlActive   bool
+	ocrDlDone     int64
+	ocrDlTotal    int64
+	ocrDlSource   string
+	ocrDlStage    string
+	ocrDlErr      string
+	ocrDlCancel   context.CancelFunc
+	ocrDlOnChange func()
 
 	pins          map[*pinWindow]bool
 	pinsHidden    bool
@@ -86,6 +102,10 @@ func (p *Plugin) Info() purekit.PluginInfo {
 				Name:        purekit.CapImagePin,
 				Description: i18n.S("将图片、文本或剪贴板内容置顶贴图到桌面", "Pin images, text, or clipboard content as always-on-top floating windows"),
 			},
+			{
+				Name:        purekit.CapImageOCR,
+				Description: i18n.S("对图片或截图选区执行本地 OCR 文字识别", "Run local OCR text recognition on images or capture selections"),
+			},
 		},
 	}
 }
@@ -112,12 +132,17 @@ func (p *Plugin) Init(host purekit.Host) error {
 	p.repo = repo
 	p.blobs = blobs
 	p.capture = NewCaptureService(p.Config, host.Clipboard(), repo, blobs, host.Log())
+	p.ocrSvc = ocr.NewService(filepath.Join(host.Paths().PluginDir(PluginID), "ocr"))
 	p.mu.Unlock()
 
 	if bus := host.Bus(); bus != nil {
 		if err := bus.Register(purekit.CapImagePin, p.handleImagePin); err != nil {
 			_ = p.Stop()
 			return fmt.Errorf("pureshot: register %s: %w", purekit.CapImagePin, err)
+		}
+		if err := bus.Register(purekit.CapImageOCR, p.handleImageOCR); err != nil {
+			_ = p.Stop()
+			return fmt.Errorf("pureshot: register %s: %w", purekit.CapImageOCR, err)
 		}
 	}
 	return nil
@@ -131,6 +156,7 @@ func (p *Plugin) Start() error {
 func (p *Plugin) Stop() error {
 	p.cancelPostCaptureTrim()
 	p.clearHistorySubscription()
+	p.CancelOCREngineDownload()
 
 	p.mu.Lock()
 	host := p.host
@@ -143,6 +169,7 @@ func (p *Plugin) Stop() error {
 		host.SetGlobalHookSuppressed("pureshot:overlay", false)
 		if bus := host.Bus(); bus != nil {
 			bus.Unregister(purekit.CapImagePin)
+			bus.Unregister(purekit.CapImageOCR)
 		}
 	}
 
@@ -154,6 +181,9 @@ func (p *Plugin) Stop() error {
 			if p.scrollSess != nil {
 				p.scrollSess.closeWindow()
 			}
+			if p.ocrWin != nil {
+				p.ocrWin.closeWindow()
+			}
 			for pw := range p.pins {
 				pw.closeWindow()
 			}
@@ -164,10 +194,18 @@ func (p *Plugin) Stop() error {
 			p.scrollSess = nil
 			p.scrollActive.Store(false)
 		}
+		if p.ocrWin != nil {
+			p.ocrWin.closeWindow()
+			p.ocrWin = nil
+		}
 		for pw := range p.pins {
 			pw.closed = true
 			delete(p.pins, pw)
 		}
+	}
+
+	if p.ocrSvc != nil {
+		p.ocrSvc.Close()
 	}
 
 	if repo != nil {
@@ -199,6 +237,15 @@ func (p *Plugin) notify(title, body string) {
 	p.mu.RUnlock()
 	if h != nil {
 		h.Notify(title, body)
+	}
+}
+
+func (p *Plugin) notifyRich(n purekit.Notification) {
+	p.mu.RLock()
+	h := p.host
+	p.mu.RUnlock()
+	if h != nil {
+		purekit.NotifyRich(h, n)
 	}
 }
 
@@ -453,8 +500,142 @@ func (p *Plugin) handleImagePin(_ context.Context, raw any) (any, error) {
 	}
 }
 
+// OCRService returns PureShot's configured OCR service.
+func (p *Plugin) OCRService() *ocr.Service {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.ocrSvc
+}
+
+// StartOCRCapture enters region capture directly in OCR extraction mode.
+func (p *Plugin) StartOCRCapture() {
+	p.startRegionCaptureWithMode(pickModeOCR)
+}
+
+// StartOCRForImage runs OCR according to PureShot OCR preferences (result window or silent copy).
+func (p *Plugin) StartOCRForImage(img image.Image) {
+	rgba := ocr.ToRGBA(img)
+	if rgba == nil {
+		return
+	}
+	cfg := p.Config().OCR
+	if cfg.AfterRecognize != config.OCRActionCopy || p.ocrSvc == nil {
+		p.ShowOCRWindowForImage(rgba)
+		return
+	}
+	opts := ocr.Options{
+		EngineMode:      cfg.Engine,
+		WindowsLanguage: cfg.WindowsLanguage,
+		MergeLines:      cfg.MergeLines,
+	}
+	finish := func(res *ocr.Result, err error) {
+		if err != nil {
+			if errors.Is(err, ocr.ErrEnhancedNotInstalled) || errors.Is(err, ocr.ErrNoWindowsLanguages) {
+				p.ShowOCRWindowForImage(rgba)
+				return
+			}
+			if !p.headless() {
+				p.notifyRich(purekit.Notification{
+					Title: i18n.S("文字识别失败", "OCR Failed"),
+					Body:  err.Error(),
+					Kind:  purekit.NotifyError,
+					Icon:  pureui.IconScanText,
+				})
+			}
+			return
+		}
+		if res == nil || strings.TrimSpace(res.Text) == "" {
+			if !p.headless() {
+				p.notifyRich(purekit.Notification{
+					Title: i18n.S("文字识别", "Text Recognition"),
+					Body:  i18n.S("未在选区中检测到文字", "No text detected in selected region"),
+					Kind:  purekit.NotifyInfo,
+					Icon:  pureui.IconScanText,
+				})
+			}
+			return
+		}
+		_ = p.copyPinText(res.Text)
+		if !p.headless() {
+			p.notifyRich(purekit.Notification{
+				Title: i18n.S("已复制识别文字", "OCR Text Copied"),
+				Body:  truncatePreview(res.Text, 120),
+				Kind:  purekit.NotifySuccess,
+				Icon:  pureui.IconScanText,
+			})
+		}
+	}
+	if p.headless() {
+		res, err := p.ocrSvc.Recognize(context.Background(), rgba, opts)
+		finish(res, err)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := p.ocrSvc.Recognize(ctx, rgba, opts)
+		mygo.RunOnMain(func() { finish(res, err) })
+	}()
+}
+
+func (p *Plugin) handleImageOCR(ctx context.Context, raw any) (any, error) {
+	req, ok := raw.(purekit.ImageOCRRequest)
+	if !ok {
+		return nil, fmt.Errorf("pureshot: unexpected %s request %T", purekit.CapImageOCR, raw)
+	}
+	if req.Image == nil {
+		return nil, fmt.Errorf("pureshot: empty ocr image")
+	}
+	switch req.Action {
+	case "", "recognize":
+		if p.ocrSvc == nil {
+			return nil, fmt.Errorf("pureshot: ocr service unavailable")
+		}
+		cfg := p.Config().OCR
+		mode := strings.TrimSpace(req.Engine)
+		if mode == "" {
+			mode = cfg.Engine
+		}
+		res, err := p.ocrSvc.Recognize(ctx, req.Image, ocr.Options{
+			EngineMode:      mode,
+			WindowsLanguage: cfg.WindowsLanguage,
+			MergeLines:      cfg.MergeLines,
+		})
+		if err != nil {
+			return nil, err
+		}
+		lines := make([]purekit.OCRLine, 0, len(res.Lines))
+		for _, ln := range res.Lines {
+			lines = append(lines, purekit.OCRLine{
+				Text:       ln.Text,
+				X:          ln.Box.X,
+				Y:          ln.Box.Y,
+				W:          ln.Box.W,
+				H:          ln.Box.H,
+				Confidence: ln.Confidence,
+			})
+		}
+		return purekit.ImageOCRResponse{
+			Text:      res.Text,
+			Lines:     lines,
+			EngineID:  res.EngineID,
+			Language:  res.Language,
+			ElapsedMs: res.ElapsedMs,
+		}, nil
+	case "show_window":
+		if p.headless() {
+			p.ShowOCRWindowForImage(req.Image)
+			return purekit.ImageOCRResponse{}, nil
+		}
+		mygo.RunOnMain(func() { p.ShowOCRWindowForImage(req.Image) })
+		return purekit.ImageOCRResponse{}, nil
+	default:
+		return nil, fmt.Errorf("pureshot: unknown %s action %q", purekit.CapImageOCR, req.Action)
+	}
+}
+
 func (p *Plugin) HasOpenWindows() bool {
-	return p.overlay != nil || p.scrollSess != nil || len(p.pins) > 0
+	return p.overlay != nil || p.scrollSess != nil || p.ocrWin != nil || len(p.pins) > 0
 }
 
 func (p *Plugin) ShouldStayInTray() bool { return true }
@@ -464,12 +645,13 @@ func (p *Plugin) IsBusyForGlobalHooks() bool {
 }
 
 func (p *Plugin) Features() []purekit.Feature {
-	var rKey, mKey, sKey, pKey, tKey string
+	var rKey, mKey, sKey, oKey, pKey, tKey string
 	if p.host != nil {
 		hk := p.host.HostConfig().Hotkeys
 		rKey = hk.CaptureRegion
 		mKey = hk.CaptureMonitor
 		sKey = hk.CaptureScroll
+		oKey = hk.CaptureOCR
 		pKey = hk.PinClipboard
 		tKey = hk.TogglePins
 	}
@@ -516,6 +698,21 @@ func (p *Plugin) Features() []purekit.Feature {
 			Icon:     pureui.IconScrollLong,
 			Run: func(_ context.Context, _ purekit.ActionInput) error {
 				p.StartScrollCapture()
+				return nil
+			},
+		},
+		{
+			ID:       "pureshot.ocr",
+			PluginID: PluginID,
+			Title:    i18n.S("截图文字识别 (OCR)", "Capture & Extract Text (OCR)"),
+			Subtitle: i18n.S("框选屏幕区域并识别提取文字，支持合并断行与复制", "Select a screen region to recognize and copy text locally"),
+			Keywords: []string{"ocr", "text", "recognize", "scan", "文字识别", "提取文字", "识图", "pureshot"},
+			Command:  core.CmdCaptureOCR,
+			Shortcut: oKey,
+			Badge:    "PureShot",
+			Icon:     pureui.IconScanText,
+			Run: func(_ context.Context, _ purekit.ActionInput) error {
+				p.StartOCRCapture()
 				return nil
 			},
 		},
@@ -710,6 +907,27 @@ func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 			Callback: p.StartScrollCapture,
 		},
 		{
+			ID:             "pureshot.ocr",
+			Command:        core.CmdCaptureOCR,
+			Label:          i18n.S("截图文字识别 (OCR)", "Capture Text (OCR)"),
+			DefaultGesture: "",
+			CurrentGesture: func() string {
+				if p.host == nil {
+					return ""
+				}
+				return p.host.HostConfig().Hotkeys.CaptureOCR
+			},
+			SetGesture: func(g string) error {
+				if p.host == nil {
+					return nil
+				}
+				hc := p.host.HostConfig()
+				hc.Hotkeys.CaptureOCR = g
+				return p.host.SaveHostConfig(hc)
+			},
+			Callback: p.StartOCRCapture,
+		},
+		{
 			ID:             "pureshot.pin",
 			Command:        core.CmdPinClipboard,
 			Label:          i18n.S("贴图剪贴板", "Pin Clipboard"),
@@ -755,12 +973,13 @@ func (p *Plugin) Hotkeys() []purekit.HotkeySpec {
 }
 
 func (p *Plugin) TrayItems() []purekit.TrayItemSpec {
-	var rKey, mKey, sKey, pKey, tKey string
+	var rKey, mKey, sKey, oKey, pKey, tKey string
 	if p.host != nil {
 		hk := p.host.HostConfig().Hotkeys
 		rKey = hk.CaptureRegion
 		mKey = hk.CaptureMonitor
 		sKey = hk.CaptureScroll
+		oKey = hk.CaptureOCR
 		pKey = hk.PinClipboard
 		tKey = hk.TogglePins
 	}
@@ -801,6 +1020,15 @@ func (p *Plugin) TrayItems() []purekit.TrayItemSpec {
 			Accelerator: sKey,
 			Command:     core.CmdCaptureScroll,
 			OnClick:     p.StartScrollCapture,
+		},
+		{
+			ID:          "pureshot.ocr",
+			Section:     purekit.TraySectionPrimary,
+			Kind:        purekit.TrayItemAction,
+			Label:       i18n.S("截图文字识别 (OCR)", "Capture Text (OCR)"),
+			Accelerator: oKey,
+			Command:     core.CmdCaptureOCR,
+			OnClick:     p.StartOCRCapture,
 		},
 		{
 			ID:          "pureshot.pin",
@@ -855,6 +1083,7 @@ func (p *Plugin) CLICommands() []purekit.CLICommandSpec {
 		{Command: core.CmdCaptureRegion, Execute: func([]string) { p.StartRegionCapture() }},
 		{Command: core.CmdCaptureMonitor, Execute: func([]string) { p.CaptureWholeScreen() }},
 		{Command: core.CmdCaptureScroll, Execute: func([]string) { p.StartScrollCapture() }},
+		{Command: core.CmdCaptureOCR, Execute: func([]string) { p.StartOCRCapture() }},
 		{Command: core.CmdPinClipboard, Execute: func([]string) { p.PinClipboard() }},
 		{Command: core.CmdTogglePins, Execute: func([]string) { p.TogglePins() }},
 		{

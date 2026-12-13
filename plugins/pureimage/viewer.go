@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/i18n"
 	pureui "pureutils/pkg/purekit/ui"
@@ -34,6 +35,7 @@ type Callbacks struct {
 	OnCopyText        func(string)
 	OnCopyImage       func(png []byte)
 	OnOpenSettings    func()
+	OnNotify          func(purekit.Notification)
 	OnAllClosed       func()
 	KeepWindowOnClose func() bool
 	ShouldIgnoreSpace func() bool

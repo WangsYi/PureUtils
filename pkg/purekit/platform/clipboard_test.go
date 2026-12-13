@@ -11,8 +11,23 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
+
+	"pureutils/pkg/purekit/core"
 )
+
+func retryClipboardTestOp(fn func() error) error {
+	var err error
+	for i := 0; i < 4; i++ {
+		err = fn()
+		if err == nil || !strings.Contains(err.Error(), "OpenClipboard failed") {
+			return err
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return err
+}
 
 func TestClipboardTextRoundTripAndRelease(t *testing.T) {
 	mw, err := NewMessageWindow("clipboard-test")
@@ -21,17 +36,24 @@ func TestClipboardTextRoundTripAndRelease(t *testing.T) {
 	}
 	defer mw.Close()
 	cb := NewClipboard(mw.HWND)
-	if err := cb.WriteText("PureUtils clipboard test 你好"); err != nil {
+	if err := retryClipboardTestOp(func() error { return cb.WriteText("PureUtils clipboard test 你好") }); err != nil {
 		t.Fatalf("write text: %v", err)
 	}
-	content, err := cb.Read()
-	if err != nil {
+	var content *core.ClipboardContent
+	if err := retryClipboardTestOp(func() error {
+		var rerr error
+		content, rerr = cb.Read()
+		return rerr
+	}); err != nil {
 		t.Fatalf("read text: %v", err)
 	}
 	if content == nil || content.Text != "PureUtils clipboard test 你好" {
 		t.Fatalf("content = %+v", content)
 	}
-	if _, err := cb.Read(); err != nil {
+	if err := retryClipboardTestOp(func() error {
+		_, rerr := cb.Read()
+		return rerr
+	}); err != nil {
 		t.Fatalf("second read: %v", err)
 	}
 }
@@ -53,11 +75,15 @@ func TestClipboardImageRoundTrip(t *testing.T) {
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
-	if err := cb.WriteImagePNG(buf.Bytes()); err != nil {
+	if err := retryClipboardTestOp(func() error { return cb.WriteImagePNG(buf.Bytes()) }); err != nil {
 		t.Fatalf("write image: %v", err)
 	}
-	got, err := cb.ReadImagePNG()
-	if err != nil {
+	var got []byte
+	if err := retryClipboardTestOp(func() error {
+		var rerr error
+		got, rerr = cb.ReadImagePNG()
+		return rerr
+	}); err != nil {
 		t.Fatalf("read image: %v", err)
 	}
 	if len(got) == 0 {

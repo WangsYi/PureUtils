@@ -37,6 +37,12 @@ type Plugin struct {
 
 	session       *recordSession
 	sessionActive atomic.Bool
+
+	engDlMu       sync.Mutex
+	engDlActive   bool
+	engDlErr      string
+	engDlCancel   context.CancelFunc
+	engDlOnChange func()
 }
 
 // NewPlugin constructs an uninitialized PureRecord plugin instance.
@@ -115,6 +121,7 @@ func (p *Plugin) Stop() error {
 		}
 	}
 	engine.UnloadEngine()
+	p.CancelEngineDownload()
 	return nil
 }
 
@@ -131,6 +138,15 @@ func (p *Plugin) notify(title, body string) {
 	p.mu.RUnlock()
 	if h != nil {
 		h.Notify(title, body)
+	}
+}
+
+func (p *Plugin) notifyRich(n purekit.Notification) {
+	p.mu.RLock()
+	h := p.host
+	p.mu.RUnlock()
+	if h != nil {
+		purekit.NotifyRich(h, n)
 	}
 }
 

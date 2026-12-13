@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/i18n"
 	pureui "pureutils/pkg/purekit/ui"
@@ -30,6 +31,7 @@ type PlayerCallbacks struct {
 	PluginDir      string
 	OnPrefsChange  func(config.PureVideoConfig)
 	OnOpenSettings func()
+	OnNotify       func(purekit.Notification)
 	OnCopyText     func(string)
 	OnCopyImage    func(png []byte)
 	CanPin         func() bool

@@ -86,4 +86,8 @@ var (
 	IconChevronDown    = SVGStroke(`<polyline points="6 9 12 15 18 9"/>`)
 	IconChevronUp      = SVGStroke(`<polyline points="18 15 12 9 6 15"/>`)
 	IconAppWindow      = SVGStroke(`<rect x="2" y="4" width="20" height="16" rx="2"/><line x1="2" y1="9" x2="22" y2="9"/><circle cx="6" cy="6.5" r="0.6"/><circle cx="9" cy="6.5" r="0.6"/>`)
+	IconScanText       = SVGStroke(`<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8h8"/><path d="M7 12h10"/><path d="M7 16h6"/>`)
+	IconRefreshCw      = SVGStroke(`<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/>`)
+	IconCompass        = SVGStroke(`<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>`)
+	IconShield         = SVGStroke(`<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>`)
 )

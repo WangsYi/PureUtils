@@ -34,6 +34,9 @@ type Plugin struct {
 	cfg    config.PureVideoConfig
 	mpvMgr *MPVManager
 	player *Player
+
+	setupGuideMu sync.Mutex
+	setupGuideFn func()
 }
 
 // NewPlugin constructs an uninitialized PureVideo plugin instance.
@@ -76,6 +79,9 @@ func (p *Plugin) Init(host purekit.Host) error {
 		OnOpenSettings: func() {
 			host.OpenSettings(PluginID)
 		},
+		OnNotify: func(n purekit.Notification) {
+			purekit.NotifyRich(host, n)
+		},
 		OnCopyText: func(text string) {
 			if cb := host.Clipboard(); cb != nil {
 				_ = cb.WriteText(text, PluginID)
@@ -115,6 +121,8 @@ func (p *Plugin) Init(host purekit.Host) error {
 	p.mpvMgr = mgr
 	p.player = player
 	p.mu.Unlock()
+
+	mgr.AddOnChange(p.notifySetupGuideChange)
 
 	if bus := host.Bus(); bus != nil {
 		if err := bus.Register(purekit.CapVideoPreview, p.handleCapability); err != nil {

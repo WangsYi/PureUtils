@@ -132,6 +132,23 @@ func TestBusRegisterCallAndTypedContracts(t *testing.T) {
 	if aExts, err := CallArchiveSupportedExts(ctx, bus); err != nil || len(aExts) != 2 {
 		t.Fatalf("CallArchiveSupportedExts = %v err=%v", aExts, err)
 	}
+	if err := bus.Register(CapImageOCR, func(_ context.Context, raw any) (any, error) {
+		req := raw.(ImageOCRRequest)
+		if req.Action == "recognize" && req.Image != nil {
+			return ImageOCRResponse{
+				Text:     "hello ocr",
+				EngineID: "windows",
+				Lines:    []OCRLine{{Text: "hello ocr", X: 1, Y: 2, W: 10, H: 8}},
+			}, nil
+		}
+		return nil, errors.New("unknown ocr action")
+	}); err != nil {
+		t.Fatalf("Register image.ocr: %v", err)
+	}
+	ocrRes, err := CallImageOCRRecognize(ctx, bus, img, "windows")
+	if err != nil || ocrRes.Text != "hello ocr" || ocrRes.EngineID != "windows" || len(ocrRes.Lines) != 1 {
+		t.Fatalf("CallImageOCRRecognize = %+v err=%v", ocrRes, err)
+	}
 	listRes, err := CallClipboardHistoryListRecent(ctx, bus, 10)
 	if err != nil || len(listRes.Entries) != 1 || listRes.Entries[0].ID != 42 {
 		t.Fatalf("CallClipboardHistoryListRecent = %+v, err=%v", listRes, err)

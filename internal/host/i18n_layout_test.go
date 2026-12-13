@@ -17,6 +17,7 @@ import (
 	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
+	pureui "pureutils/pkg/purekit/ui"
 )
 
 func assertNonBlankFrame(t *testing.T, img *image.RGBA, shotName string) {
@@ -442,4 +443,180 @@ func TestTrayMenuBilingualMicaLayout(t *testing.T) {
 			checkLayoutBounds(t, st, float32(dipW), "", lang.forbidHan)
 		})
 	}
+}
+
+func runOnboardingLayoutChecks(t *testing.T, langPref string, lang i18n.Lang, forbidHan bool, suffix string) {
+	t.Helper()
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	a := testHostWithModules(t, CompiledModules(), nil, nil)
+	a.Start([]string{"--background"})
+	a.paths.Home = `%LOCALAPPDATA%\PureUtils`
+
+	i18n.SetPreference(langPref)
+	i18n.Set(lang)
+
+	ov := newOnboardingView(a)
+	defer ov.clearPluginListeners()
+
+	// Ensure deterministic ASCII save path values for English Han checks regardless of Windows user name.
+	for _, it := range ov.items {
+		if it.PathConfig == nil || it.PathConfig.Apply == nil {
+			continue
+		}
+		switch it.ID {
+		case "pureshot.save_folder":
+			_ = ov.applyPathValue(it, `D:\PureUtils\Shots`)
+			it.PathConfig.Default = `D:\PureUtils\Shots`
+			it.PathConfig.Placeholder = `D:\PureUtils\Shots`
+		case "purerecord.save_folder":
+			_ = ov.applyPathValue(it, `D:\PureUtils\Recordings`)
+			it.PathConfig.Default = `D:\PureUtils\Recordings`
+			it.PathConfig.Placeholder = `D:\PureUtils\Recordings`
+		}
+	}
+	ov.refreshItems()
+
+	for _, size := range []struct {
+		w, h int
+		tag  string
+	}{
+		{920, 650, "920"},
+		{740, 540, "740"},
+	} {
+		tt := ui.NewTester(ov.view, size.w, size.h)
+		for idx, st := range ov.steps {
+			ov.setStep(idx)
+			name := fmt.Sprintf("onboarding_%s_%s_%s", st.id, size.tag, suffix)
+			t.Run(name, func(t *testing.T) {
+				for _, vibrant := range []bool{true, false} {
+					tt.SetVibrancy(vibrant)
+					for _, dark := range []bool{true, false} {
+						tt.SetDark(dark)
+						tt.Advance(500 * time.Millisecond)
+						shotName := ""
+						if !vibrant {
+							if dark {
+								shotName = name
+							} else if size.tag == "920" {
+								shotName = fmt.Sprintf("onboarding_%s_%s_light_%s", st.id, size.tag, suffix)
+							}
+						}
+						if forbidHan {
+							checkEnglishHostView(t, tt, float32(size.w), shotName)
+						} else {
+							checkLayoutBounds(t, tt, float32(size.w), shotName, false)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestEnglishOnboardingLayout(t *testing.T) {
+	runOnboardingLayoutChecks(t, i18n.PrefEN, i18n.LangEN, true, "en")
+}
+
+func TestChineseOnboardingLayout(t *testing.T) {
+	runOnboardingLayoutChecks(t, i18n.PrefZH, i18n.LangZH, false, "zh")
+}
+
+func runNotificationToastLayoutChecks(t *testing.T, langPref string, lang i18n.Lang, forbidHan bool, suffix string) {
+	t.Helper()
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	a := testHostWithModules(t, CompiledModules(), nil, nil)
+	a.Start([]string{"--background"})
+
+	i18n.SetPreference(langPref)
+	i18n.Set(lang)
+
+	cases := []struct {
+		tag   string
+		notif purekit.Notification
+	}{
+		{
+			tag: "screenshot_saved",
+			notif: purekit.Notification{
+				Title:    i18n.S("截图已保存", "Screenshot Saved"),
+				Body:     "PureShot_20261213_190000.png",
+				Kind:     purekit.NotifySuccess,
+				Icon:     pureui.IconCrop,
+				FilePath: `D:\PureUtils\Shots\PureShot_20261213_190000.png`,
+			},
+		},
+		{
+			tag: "recording_ready",
+			notif: purekit.Notification{
+				Title:    i18n.S("录屏已就绪", "Recording Ready"),
+				Body:     i18n.S("4.2 MB · PureRecord_20261213.mp4 · 已复制文件到剪贴板，去微信直接 Ctrl+V 发送", "4.2 MB · PureRecord_20261213.mp4 · Copied to clipboard for Ctrl+V in WeChat"),
+				Kind:     purekit.NotifySuccess,
+				Icon:     pureui.IconVideoRec,
+				FilePath: `D:\PureUtils\Recordings\PureRecord_20261213.mp4`,
+			},
+		},
+		{
+			tag: "update_available",
+			notif: purekit.Notification{
+				Title:       i18n.S("发现新版本 v1.9.4", "Update Available v1.9.4"),
+				Body:        i18n.S("可在「设置 → 高级」中查看更新说明并一键下载安装。", "View release notes and download from Settings -> Advanced."),
+				Kind:        purekit.NotifyInfo,
+				Icon:        pureui.IconDownload,
+				SettingsTab: "advanced",
+			},
+		},
+		{
+			tag: "error_notice",
+			notif: purekit.Notification{
+				Title: i18n.S("操作失败", "Action Failed"),
+				Body:  i18n.S("目标目录不可写或被占用，请检查保存路径权限后重试。", "Target folder is read-only or busy. Verify folder permissions and try again."),
+				Kind:  purekit.NotifyError,
+				Icon:  pureui.IconXCircle,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		item := a.notifs.buildToastItem(tc.notif)
+		tt := ui.NewTester(item.view, item.dipW, item.dipH)
+		name := fmt.Sprintf("toast_%s_%s", tc.tag, suffix)
+		t.Run(name, func(t *testing.T) {
+			for _, vibrant := range []bool{true, false} {
+				tt.SetVibrancy(vibrant)
+				for _, dark := range []bool{true, false} {
+					tt.SetDark(dark)
+					tt.Advance(500 * time.Millisecond)
+					shotName := ""
+					if !vibrant && dark {
+						shotName = name
+					}
+					if forbidHan {
+						checkEnglishHostView(t, tt, float32(item.dipW), shotName)
+					} else {
+						checkLayoutBounds(t, tt, float32(item.dipW), shotName, false)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestEnglishNotificationToastLayout(t *testing.T) {
+	runNotificationToastLayoutChecks(t, i18n.PrefEN, i18n.LangEN, true, "en")
+}
+
+func TestChineseNotificationToastLayout(t *testing.T) {
+	runNotificationToastLayoutChecks(t, i18n.PrefZH, i18n.LangZH, false, "zh")
 }

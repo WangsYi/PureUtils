@@ -1,0 +1,137 @@
+name: Build pureocr_engine.dll + PP-OCRv5 (Windows x64)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ocr:
+    name: Build pureocr_engine.dll and PP-OCRv5 Mobile FP16 bundle
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (MSVC x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build pureocr_engine.dll (static MNN + static CRT)
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo build --release --manifest-path tools/build-pureocr-engine/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Force tools/build-pureocr-engine/target/release/pureocr_engine.dll dist/pureocr_engine.dll
+          Copy-Item -Force tools/build-pureocr-engine/LICENSES-pureocr-engine.txt dist/LICENSES-pureocr-engine.txt
+
+      - name: Check DLL runtime imports (no VCRUNTIME/MSVCP/OpenCV)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            $dumpbin = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Filter "dumpbin.exe" -Recurse | Where-Object { $_.FullName -like "*\Hostx64\x64\dumpbin.exe" } | Select-Object -First 1
+            if ($dumpbin) {
+              $out = & $dumpbin.FullName /dependents dist/pureocr_engine.dll | Out-String
+              Write-Output $out
+              foreach ($bad in @('VCRUNTIME', 'MSVCP', 'opencv')) {
+                if ($out -match $bad) {
+                  throw "Unexpected runtime DLL dependency matching '$bad' in pureocr_engine.dll"
+                }
+              }
+            }
+          }
+
+      - name: Download & convert PP-OCRv5 Mobile models to FP16 MNN
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pip install MNN pyyaml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/build-pureocr-engine/prepare_models.py --out dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Windows Go FFI smoke test
+        shell: pwsh
+        run: |
+          go run tools/build-pureocr-engine/smoke_test.go -dir dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package 7z archive & SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          7z a -t7z -mx=9 dist/pureocr-engine-x64.7z `
+            ./dist/pureocr_engine.dll `
+            ./dist/PP-OCRv5_mobile_det_fp16.mnn `
+            ./dist/PP-OCRv5_mobile_rec_fp16.mnn `
+            ./dist/ppocr_keys_v5.txt `
+            ./dist/LICENSES-pureocr-engine.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Path dist/pureocr-engine-x64.7z -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  pureocr-engine-x64.7z" | Out-File -FilePath dist/SHA256SUMS.txt -Encoding ascii
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Upload pureocr-engine artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pureocr-engine-win64
+          path: |
+            dist/pureocr_engine.dll
+            dist/PP-OCRv5_mobile_det_fp16.mnn
+            dist/PP-OCRv5_mobile_rec_fp16.mnn
+            dist/ppocr_keys_v5.txt
+            dist/pureocr-engine-x64.7z
+            dist/SHA256SUMS.txt
+            dist/LICENSES-pureocr-engine.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish pureocr-engine pre-release asset
+    needs: [build-ocr]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download verified artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pureocr-engine-win64
+          path: dist
+
+      - name: Create or update pureocr-engine pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view pureocr-engine >/dev/null 2>&1; then
+            gh release upload pureocr-engine \
+              dist/pureocr-engine-x64.7z \
+              dist/SHA256SUMS.txt \
+              dist/LICENSES-pureocr-engine.txt \
+              --clobber
+          else
+            gh release create pureocr-engine \
+              dist/pureocr-engine-x64.7z \
+              dist/SHA256SUMS.txt \
+              dist/LICENSES-pureocr-engine.txt \
+              --target "${{ github.sha }}" \
+              --prerelease --latest=false \
+              --title "PureShot Enhanced OCR Engine (pureocr_engine.dll + PP-OCRv5 Mobile FP16)" \
+              --notes "Optional offline Windows x64 enhanced OCR engine bundling statically linked Alibaba MNN + ocr-rs + PP-OCRv5 Mobile FP16 models. Marked prerelease so in-app auto-updater ignores it. See LICENSES-pureocr-engine.txt for Apache-2.0 license notices."
+          fi

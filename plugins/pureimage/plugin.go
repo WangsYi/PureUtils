@@ -92,6 +92,9 @@ func (p *Plugin) Init(host purekit.Host) error {
 		OnOpenSettings: func() {
 			host.OpenSettings(PluginID)
 		},
+		OnNotify: func(n purekit.Notification) {
+			purekit.NotifyRich(host, n)
+		},
 		OnAllClosed: func() {
 			host.NotifyWindowClosed()
 		},

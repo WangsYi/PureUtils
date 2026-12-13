@@ -13,8 +13,10 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
+	pureui "pureutils/pkg/purekit/ui"
 )
 
 func (v *Viewer) buildContextMenu(m *ui.Menu) {
@@ -572,7 +574,9 @@ func (v *Viewer) saveAs() {
 		base += "_edited"
 	}
 	defName := base + ".png"
-	if v.path != "" {
+	if saveDir := strings.TrimSpace(v.prefs.SaveFolder); saveDir != "" {
+		defName = filepath.Join(saveDir, defName)
+	} else if v.path != "" {
 		defName = filepath.Join(filepath.Dir(v.path), defName)
 	}
 	target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
@@ -590,12 +594,22 @@ func (v *Viewer) saveAs() {
 	if filepath.Ext(target) == "" {
 		target += ".png"
 	}
+	_ = os.MkdirAll(filepath.Dir(target), 0o755)
 	v.resolveFullImage(func(img image.Image) {
 		if err := saveImageToFile(target, img); err != nil {
 			v.showToast(tr(v.prefs.Language, "saveFailed") + ": " + err.Error())
 			return
 		}
 		v.showToast(tr(v.prefs.Language, "saved") + ": " + filepath.Base(target))
+		if v.cb.OnNotify != nil {
+			v.cb.OnNotify(purekit.Notification{
+				Title:    i18n.S("图片已保存", "Image Saved"),
+				Body:     filepath.Base(target),
+				Kind:     purekit.NotifySuccess,
+				Icon:     pureui.IconImage,
+				FilePath: target,
+			})
+		}
 	})
 }
 

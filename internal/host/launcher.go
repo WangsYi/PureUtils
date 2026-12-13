@@ -488,6 +488,20 @@ func (a *App) hostFeatures() []purekit.Feature {
 			},
 		},
 		{
+			ID:       "host.onboarding",
+			PluginID: "host",
+			Title:    i18n.S("首次使用引导", "Open Setup Guide"),
+			Subtitle: i18n.S("检查管理员权限、USN 服务、可选组件下载与右键关联", "Review privileges, background services, optional engines, and shell setup"),
+			Keywords: []string{"onboarding", "setup", "guide", "wizard", "first", "引导", "向导", "初始化", "组件"},
+			Command:  core.CmdShowOnboarding,
+			Badge:    "PureUtils",
+			Icon:     pureui.IconCompass,
+			Run: func(_ context.Context, _ purekit.ActionInput) error {
+				a.ExecuteCommand(core.CmdShowOnboarding)
+				return nil
+			},
+		},
+		{
 			ID:       "host.check_update",
 			PluginID: "host",
 			Title:    i18n.S("检查软件更新", "Check for Updates"),

@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/clipboard"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
@@ -1164,9 +1165,15 @@ func (s *recordSession) completeRawFile(ctx context.Context, rawPath string, rem
 	if s.plugin != nil && !s.plugin.headless() {
 		body := fmt.Sprintf("%.1f MB · %s", float64(res.SizeBytes)/(1024*1024), filepath.Base(res.OutputPath))
 		if res.CopiedToClipboard {
-			body += i18n.S("\n已复制文件到剪贴板，去微信直接 Ctrl+V 发送", "\nCopied file to clipboard — paste in WeChat with Ctrl+V")
+			body += i18n.S(" · 已复制文件到剪贴板，去微信直接 Ctrl+V 发送", " · Copied to clipboard — Ctrl+V in WeChat")
 		}
-		s.plugin.notify(i18n.S("录屏已就绪", "Recording Ready"), body)
+		s.plugin.notifyRich(purekit.Notification{
+			Title:    i18n.S("录屏已就绪", "Recording Ready"),
+			Body:     body,
+			Kind:     purekit.NotifySuccess,
+			Icon:     pureui.IconVideoRec,
+			FilePath: res.OutputPath,
+		})
 	}
 	return res, nil
 }

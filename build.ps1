@@ -187,7 +187,7 @@ try {
             $env:PUREUTILS_EN_SHOT_DIR = $enDir
             $env:PUREUTILS_ZH_SHOT_DIR = $zhDir
 
-            Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './internal/host', '-run', '^(TestI18nAudit|TestEnglishSettingsLayout|TestChineseSettingsLayout|TestSettingsLiveLanguageSwitch|TestEnglishLauncherLayout|TestChineseLauncherLayout|TestSettingsWindowUnifiedTabsAndPersistence|TestLauncherHeadlessUIInteraction)$')
+            Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './internal/host', '-run', '^(TestI18nAudit|TestNoSystemNotifications|TestNotificationCenterLifecycleAndActions|TestEnglishSettingsLayout|TestChineseSettingsLayout|TestSettingsLiveLanguageSwitch|TestEnglishLauncherLayout|TestChineseLauncherLayout|TestEnglishOnboardingLayout|TestChineseOnboardingLayout|TestEnglishNotificationToastLayout|TestChineseNotificationToastLayout|TestOnboardingLifecycleAndProviders|TestSettingsWindowUnifiedTabsAndPersistence|TestLauncherHeadlessUIInteraction)$')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './pkg/purekit/ui')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/pureclip', '-run', '^(TestEnglishPureClipLayout|TestChinesePureClipLayout|TestPureClipHistoryViewBusAndSettingsTab)$')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/pureshot', '-run', '^(TestEnglishPureShotLayout|TestChinesePureShotLayout|TestPureShotSettingsTabPersistence)$')

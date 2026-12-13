@@ -1,6 +1,8 @@
 package pureshot
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
 	pureui "pureutils/pkg/purekit/ui"
+	"pureutils/plugins/pureshot/ocr"
 )
 
 type settingsTabView struct {
@@ -31,6 +34,19 @@ type settingsTabView struct {
 	scrollMaxHeight  float64
 	scrollNotches    float64
 	scrollDelayMs    float64
+	ocrEngineIdx     int
+	ocrActionIdx     int
+	ocrWinLangLabel  string
+	ocrLangProbing   bool
+	ocrLangs         []ocr.LanguageInfo
+	ocrDownloading   bool
+	ocrDlDownloaded  int64
+	ocrDlTotal       int64
+	ocrDlSource      string
+	ocrDlStage       string
+	ocrDlCancel      context.CancelFunc
+	ocrMsg           string
+	ocrMsgIsErr      bool
 	status           string
 }
 
@@ -63,6 +79,9 @@ func (v *settingsTabView) syncControls() {
 	v.scrollMaxHeight = float64(v.draft.Scroll.MaxHeightPx)
 	v.scrollNotches = float64(v.draft.Scroll.StepNotches)
 	v.scrollDelayMs = float64(v.draft.Scroll.StepDelayMs)
+	v.ocrEngineIdx = ocrEngineIndex(v.draft.OCR.Engine)
+	v.ocrActionIdx = ocrActionIndex(v.draft.OCR.AfterRecognize)
+	v.ocrWinLangLabel = v.ocrLangOptionLabel(v.draft.OCR.WindowsLanguage)
 }
 
 func (v *settingsTabView) candidate() config.PureShotConfig {
@@ -76,6 +95,8 @@ func (v *settingsTabView) candidate() config.PureShotConfig {
 	cand.Scroll.MaxHeightPx = int(v.scrollMaxHeight)
 	cand.Scroll.StepNotches = int(v.scrollNotches)
 	cand.Scroll.StepDelayMs = int(v.scrollDelayMs)
+	cand.OCR.Engine = ocrEngineFromIndex(v.ocrEngineIdx)
+	cand.OCR.AfterRecognize = ocrActionFromIndex(v.ocrActionIdx)
 	cand.Normalize()
 	return cand
 }
@@ -210,6 +231,8 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 		})
 	})
 
+	v.renderOCRCard(c, pal)
+
 	pureui.SettingCardTip(c, i18n.S("悬浮贴图设置", "Floating Pin Settings"), i18n.S("支持滚轮缩放及 Alt+滚轮微调单个贴图透明度", "Scroll to zoom pins; Alt+Scroll to adjust opacity"), pal, func() {
 		pureui.SettingRow(c, i18n.S("新贴图默认置顶", "Always on Top by Default"), "", pal, func() {
 			ui.Switch(c, &v.draft.Pins.AlwaysOnTop).Label(i18n.S("开关：新贴图默认置顶", "Toggle: Pins always on top"))
@@ -299,6 +322,318 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			ui.Text(c, v.status).FontSize(11.5).TextColor(pal.TextMuted)
 		}
 	})
+}
+
+func (v *settingsTabView) renderOCRCard(c *ui.Context, pal pureui.Palette) {
+	svc := v.plugin.OCRService()
+	if svc != nil && !v.headless() {
+		langs, checked, probing := svc.CachedWindowsLanguages()
+		v.ocrLangs = langs
+		v.ocrLangProbing = probing
+		if !checked && !probing {
+			v.ocrLangProbing = true
+			svc.ProbeWindowsLanguagesAsync(func(found []ocr.LanguageInfo) {
+				mygo.RunOnMain(func() {
+					v.ocrLangs = found
+					v.ocrLangProbing = false
+					c.Invalidate()
+				})
+			})
+		}
+	}
+
+	pureui.SettingCardTip(c,
+		i18n.S("文字识别 (OCR)", "Text Recognition (OCR)"),
+		i18n.S("默认零体积调用 Windows 原生离线识别；可按需下载 PP-OCRv5 增强引擎提升中英混排与代码识别精度", "Uses built-in offline Windows OCR by default with zero bloat; optionally download PP-OCRv5 for higher accuracy"),
+		pal, func() {
+			pureui.SettingBlockTip(c,
+				i18n.S("识别引擎", "OCR Engine"),
+				i18n.S("「自动」会在已下载 PP-OCRv5 时优先使用增强引擎，否则零等待使用 Windows 原生识别", "Auto prefers PP-OCRv5 when downloaded and otherwise uses Windows native OCR"),
+				pal, func() {
+					seg := ui.Segmented(c, &v.ocrEngineIdx,
+						i18n.S("自动", "Auto"),
+						i18n.S("Windows 原生", "Windows"),
+						"PP-OCRv5").Label(i18n.S("OCR 识别引擎", "OCR engine"))
+					seg.Border(0, ui.Transparent)
+					if seg.Changed() {
+						v.draft.OCR.Engine = ocrEngineFromIndex(v.ocrEngineIdx)
+					}
+				})
+
+			ui.Divider(c)
+			pureui.SettingBlock(c, i18n.S("识别完成后操作", "After Recognition"), "", pal, func() {
+				seg := ui.Segmented(c, &v.ocrActionIdx,
+					i18n.S("打开结果窗口", "Result Window"),
+					i18n.S("直接复制文本", "Copy Directly")).Label(i18n.S("识别完成后操作", "After OCR action"))
+				seg.Border(0, ui.Transparent)
+				if seg.Changed() {
+					v.draft.OCR.AfterRecognize = ocrActionFromIndex(v.ocrActionIdx)
+				}
+			})
+
+			ui.Divider(c)
+			pureui.SettingRowTip(c,
+				i18n.S("默认合并视觉断行", "Merge Visual Line Breaks"),
+				i18n.S("将同一段落内的自动换行拼接为连续句子", "Merge soft-wrapped lines inside the same paragraph"),
+				pal, func() {
+					ui.Switch(c, &v.draft.OCR.MergeLines).Label(i18n.S("开关：合并视觉断行", "Toggle: Merge OCR lines"))
+				})
+
+			ui.Divider(c)
+			v.ocrWinLangLabel = v.ocrLangOptionLabel(v.draft.OCR.WindowsLanguage)
+			opts, tagByLabel := v.ocrLangOptions()
+			pureui.SettingRowTip(c,
+				i18n.S("Windows OCR 语言", "Windows OCR Language"),
+				i18n.S("仅作用于 Windows 原生引擎；若系统未安装中文语言包，可下载 PP-OCRv5 增强引擎", "Applies to Windows native OCR; download PP-OCRv5 if a Windows language pack is missing"),
+				pal, func() {
+					sel := ui.Select(c, &v.ocrWinLangLabel, opts).Width(200).Label(i18n.S("Windows OCR 语言", "Windows OCR language"))
+					if sel.Changed() {
+						if tag, ok := tagByLabel[v.ocrWinLangLabel]; ok {
+							v.draft.OCR.WindowsLanguage = tag
+						}
+					}
+				})
+
+			ui.Divider(c)
+			installed := svc != nil && svc.EnhancedAvailable()
+			var engineDesc string
+			if installed {
+				st := svc.Snapshot()
+				engineDesc = i18n.F("%s · 本地离线就绪 (%.1f MB)", "%s · Ready offline (%.1f MB)",
+					st.EnhancedModel, float64(st.EnhancedDiskBytes)/(1024*1024))
+			} else if v.ocrDownloading {
+				engineDesc = formatOCRDownloadProgress(v.ocrDlStage, v.ocrDlSource, v.ocrDlDownloaded, v.ocrDlTotal)
+			} else {
+				engineDesc = i18n.S("未安装（可选下载约 13 MB，仅在需要更高精度时获取）",
+					"Not installed (optional ~13 MB download for higher CJK & code accuracy)")
+			}
+
+			pureui.SettingRowTip(c,
+				i18n.S("PP-OCRv5 增强引擎", "PP-OCRv5 Enhanced Engine"),
+				engineDesc, pal, func() {
+					switch {
+					case installed:
+						pureui.PillBadge(c, i18n.S("已就绪", "Ready"), pal.Success, pal.SuccessSoft)
+						ui.Button(c, i18n.S("卸载", "Remove")).OnClick(v.uninstallOCREngine).Border(0, ui.Transparent)
+					case v.ocrDownloading:
+						pureui.PillBadge(c, i18n.S("下载中", "Downloading"), pal.Accent, pal.AccentSoft)
+						ui.Button(c, i18n.S("取消", "Cancel")).OnClick(v.cancelOCRDownload).Border(0, ui.Transparent)
+					default:
+						ui.Button(c, i18n.S("下载增强引擎", "Download Engine")).OnClick(v.downloadOCREngine).Border(0, ui.Transparent)
+						ui.Button(c, i18n.S("导入本地包", "Import .7z")).OnClick(v.importOCREngineLocal).Border(0, ui.Transparent)
+					}
+				})
+
+			if v.ocrMsg != "" {
+				msgCol := pal.TextMuted
+				if v.ocrMsgIsErr {
+					msgCol = pal.Danger
+				}
+				ui.Text(c, v.ocrMsg).FontSize(11).LineHeight(1.4).TextColor(msgCol)
+			}
+		})
+}
+
+func (v *settingsTabView) invalidateSettings() {
+	if inv, ok := v.host.(purekit.SettingsInvalidator); ok && v.host != nil && !v.headless() {
+		inv.InvalidateSettings()
+	}
+}
+
+func (v *settingsTabView) downloadOCREngine() {
+	svc := v.plugin.OCRService()
+	if v.headless() || v.host == nil || svc == nil || svc.Manager() == nil || v.ocrDownloading {
+		return
+	}
+	v.ocrDownloading = true
+	v.ocrDlDownloaded = 0
+	v.ocrDlTotal = 0
+	v.ocrDlSource = ""
+	v.ocrDlStage = ""
+	v.ocrMsgIsErr = false
+	v.ocrMsg = i18n.S("正在通过镜像加速源下载 pureocr-engine…", "Downloading pureocr-engine via mirror…")
+	source := "auto"
+	if s := strings.TrimSpace(v.host.HostConfig().Update.DownloadSource); s != "" {
+		source = s
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	v.ocrDlCancel = cancel
+
+	go func() {
+		var lastTick time.Time
+		var lastStage, lastSource string
+		err := svc.Manager().DownloadWithProgress(ctx, source, "", func(pr ocr.DownloadProgress) {
+			now := time.Now()
+			changedStage := pr.Stage != lastStage || pr.SourceLabel != lastSource
+			if !changedStage && pr.Total > 0 && pr.Downloaded < pr.Total && now.Sub(lastTick) < 150*time.Millisecond {
+				return
+			}
+			lastTick = now
+			lastStage = pr.Stage
+			lastSource = pr.SourceLabel
+			mygo.RunOnMain(func() {
+				v.ocrDlDownloaded = pr.Downloaded
+				v.ocrDlTotal = pr.Total
+				v.ocrDlSource = pr.SourceLabel
+				v.ocrDlStage = pr.Stage
+				if v.ocrDownloading {
+					v.ocrMsg = formatOCRDownloadProgress(v.ocrDlStage, v.ocrDlSource, v.ocrDlDownloaded, v.ocrDlTotal)
+				}
+				v.invalidateSettings()
+			})
+		})
+		mygo.RunOnMain(func() {
+			cancel()
+			v.ocrDlCancel = nil
+			v.ocrDownloading = false
+			if err != nil {
+				v.ocrMsgIsErr = !errors.Is(err, context.Canceled)
+				v.ocrMsg = formatOCRDownloadError(err)
+				v.invalidateSettings()
+				return
+			}
+			v.ocrMsgIsErr = false
+			v.ocrMsg = i18n.S("PP-OCRv5 增强引擎已安装就绪", "PP-OCRv5 enhanced engine downloaded and ready")
+			v.invalidateSettings()
+		})
+	}()
+}
+
+func (v *settingsTabView) importOCREngineLocal() {
+	svc := v.plugin.OCRService()
+	if v.headless() || v.host == nil || svc == nil || svc.Manager() == nil || v.ocrDownloading {
+		return
+	}
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Title: i18n.S("选择本地 PP-OCRv5 引擎包 (.7z)", "Select Local PP-OCRv5 Engine Bundle (.7z)"),
+			Filters: []mygo.FileFilter{
+				{Name: i18n.S("PP-OCRv5 组件包 (*.7z)", "PP-OCRv5 Bundle (*.7z)"), Extensions: []string{"7z"}},
+				{Name: i18n.S("所有文件", "All Files"), Extensions: []string{"*"}},
+			},
+		})
+		if err != nil {
+			mygo.RunOnMain(func() {
+				v.ocrMsgIsErr = true
+				v.ocrMsg = i18n.S("选择文件失败：", "Failed to open file: ") + err.Error()
+				v.invalidateSettings()
+			})
+			return
+		}
+		if len(paths) == 0 {
+			return
+		}
+		impErr := svc.Manager().ImportLocal(paths[0])
+		mygo.RunOnMain(func() {
+			if impErr != nil {
+				v.ocrMsgIsErr = true
+				v.ocrMsg = i18n.S("导入失败：", "Import failed: ") + impErr.Error()
+			} else {
+				v.ocrMsgIsErr = false
+				v.ocrMsg = i18n.S("PP-OCRv5 增强引擎已安装就绪", "PP-OCRv5 enhanced engine imported and ready")
+			}
+			v.invalidateSettings()
+		})
+	}()
+}
+
+func (v *settingsTabView) cancelOCRDownload() {
+	if v.ocrDlCancel != nil {
+		v.ocrDlCancel()
+		v.ocrDlCancel = nil
+	}
+}
+
+func (v *settingsTabView) uninstallOCREngine() {
+	svc := v.plugin.OCRService()
+	if svc == nil || svc.Manager() == nil {
+		return
+	}
+	if err := svc.Manager().Uninstall(); err != nil {
+		v.ocrMsgIsErr = true
+		v.ocrMsg = i18n.S("卸载失败: ", "Remove failed: ") + err.Error()
+		v.invalidateSettings()
+		return
+	}
+	v.ocrMsgIsErr = false
+	v.ocrMsg = i18n.S("已移除 PP-OCRv5 增强引擎", "PP-OCRv5 enhanced engine removed")
+	v.invalidateSettings()
+}
+
+func (v *settingsTabView) ocrLangOptionLabel(tag string) string {
+	t := strings.TrimSpace(tag)
+	if t == "" {
+		return i18n.S("自动 (系统语言)", "Auto (System Profile)")
+	}
+	if i18n.IsZH() {
+		for _, l := range v.ocrLangs {
+			if strings.EqualFold(l.Tag, t) && l.DisplayName != "" {
+				return fmt.Sprintf("%s · %s", l.Tag, l.DisplayName)
+			}
+		}
+	}
+	return t
+}
+
+func (v *settingsTabView) ocrLangOptions() ([]string, map[string]string) {
+	autoLabel := v.ocrLangOptionLabel("")
+	opts := []string{autoLabel}
+	mapping := map[string]string{autoLabel: ""}
+	seen := map[string]bool{"": true}
+
+	if cur := strings.TrimSpace(v.draft.OCR.WindowsLanguage); cur != "" {
+		lbl := v.ocrLangOptionLabel(cur)
+		opts = append(opts, lbl)
+		mapping[lbl] = cur
+		seen[strings.ToLower(cur)] = true
+	}
+	for _, l := range v.ocrLangs {
+		low := strings.ToLower(strings.TrimSpace(l.Tag))
+		if low == "" || seen[low] {
+			continue
+		}
+		seen[low] = true
+		lbl := v.ocrLangOptionLabel(l.Tag)
+		opts = append(opts, lbl)
+		mapping[lbl] = l.Tag
+	}
+	return opts, mapping
+}
+
+func ocrEngineIndex(engine string) int {
+	switch engine {
+	case config.OCREngineWindows:
+		return 1
+	case config.OCREngineEnhanced:
+		return 2
+	default:
+		return 0
+	}
+}
+
+func ocrEngineFromIndex(idx int) string {
+	switch idx {
+	case 1:
+		return config.OCREngineWindows
+	case 2:
+		return config.OCREngineEnhanced
+	default:
+		return config.OCREngineAuto
+	}
+}
+
+func ocrActionIndex(action string) int {
+	if action == config.OCRActionCopy {
+		return 1
+	}
+	return 0
+}
+
+func ocrActionFromIndex(idx int) string {
+	if idx == 1 {
+		return config.OCRActionCopy
+	}
+	return config.OCRActionWindow
 }
 
 func captureActionIndex(action string) int {

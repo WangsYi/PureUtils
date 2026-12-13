@@ -1,6 +1,8 @@
 package pureimage
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
@@ -102,6 +104,42 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 		ui.Divider(c)
 		pureui.SettingRowTip(c, i18n.S("显示图片详细信息", "Show Image Details HUD"), i18n.S("在看图窗口左上角常驻显示尺寸、拍摄参数与 EXIF 信息", "Always display resolution, camera settings, and EXIF info in the top-left overlay"), pal, func() {
 			ui.Switch(c, &v.draft.ShowDetails).Label(i18n.S("开关：显示图片详细信息", "Toggle: Show details"))
+		})
+		ui.Divider(c)
+		ui.Column(c).Gap(6).Children(func() {
+			ui.Text(c, i18n.S("图片另存为默认目录（留空则使用图片所在目录）", "Default Save-As Folder (blank = image folder)")).FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Row(c).Gap(8).Children(func() {
+				ui.TextInput(c, &v.draft.SaveFolder).
+					Placeholder(i18n.S("留空：默认保存至当前图片所在目录", "Leave empty: save beside active image")).
+					Grow(1).MinWidth(0).
+					Label(i18n.S("图片另存为默认目录", "Default Save-As Folder")).
+					Border(0, ui.Transparent).FocusRing(false)
+				ui.Button(c, i18n.S("浏览…", "Browse…")).Shrink(0).OnClick(func() {
+					if v.headless() {
+						return
+					}
+					go func() {
+						paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+							Title:       i18n.S("选择图片另存为默认目录", "Select Default Save-As Folder"),
+							Directory:   true,
+							DefaultPath: strings.TrimSpace(v.draft.SaveFolder),
+						})
+						mygo.RunOnMain(func() {
+							if err != nil {
+								v.status = i18n.S("选择目录失败: ", "Failed to select folder: ") + err.Error()
+							} else if len(paths) > 0 {
+								v.draft.SaveFolder = paths[0]
+								v.status = i18n.S("已选择另存为目录", "Selected default save folder")
+							}
+						})
+					}()
+				}).Border(0, ui.Transparent)
+				if !v.headless() && strings.TrimSpace(v.draft.SaveFolder) != "" {
+					ui.Button(c, i18n.S("打开目录", "Open Folder")).Shrink(0).OnClick(func() {
+						_ = mygo.Shell.OpenPath(strings.TrimSpace(v.draft.SaveFolder))
+					}).Border(0, ui.Transparent)
+				}
+			})
 		})
 	})
 

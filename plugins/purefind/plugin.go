@@ -58,6 +58,11 @@ type Plugin struct {
 
 	idleMu    sync.Mutex
 	idleTimer *time.Timer
+
+	usnOpMu     sync.Mutex
+	usnOpBusy   bool
+	usnOpStatus string
+	usnOpErr    string
 }
 
 // NewPlugin constructs an uninitialized PureFind plugin instance.

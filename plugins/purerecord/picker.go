@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
@@ -115,7 +116,12 @@ func (a *Plugin) openPicker(mode pickerMode) {
 	windows := a.listCapturableTargetWindows()
 	capWG.Wait()
 	if err != nil {
-		a.notify(i18n.S("启动录屏取景失败", "Failed to Start Recorder Picker"), err.Error())
+		a.notifyRich(purekit.Notification{
+			Title: i18n.S("启动录屏取景失败", "Failed to Start Recorder Picker"),
+			Body:  err.Error(),
+			Kind:  purekit.NotifyError,
+			Icon:  pureui.IconVideoRec,
+		})
 		return
 	}
 

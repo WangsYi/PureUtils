@@ -2,6 +2,7 @@ package host
 
 import (
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -11,10 +12,64 @@ import (
 	"pureutils/pkg/purekit/platform"
 )
 
+var defaultTrayVerifyDelays = []time.Duration{
+	1 * time.Second,
+	2 * time.Second,
+	4 * time.Second,
+	8 * time.Second,
+	15 * time.Second,
+	25 * time.Second,
+}
+
 func (a *App) createTray() {
+	a.trayWanted.Store(true)
 	if a.headless || a.tray != nil {
 		return
 	}
+	a.ensureTaskbarWatcher()
+	if err := a.createTrayIcon(); err != nil && a.log != nil {
+		a.log.Errorf("托盘创建失败: %v", err)
+	}
+	a.scheduleTrayVerify(0)
+}
+
+func (a *App) ensureTaskbarWatcher() {
+	if a.headless || a.shuttingDown.Load() {
+		return
+	}
+	a.trayMu.Lock()
+	existing := a.trayWatcher
+	a.trayMu.Unlock()
+	if existing != nil {
+		return
+	}
+	watcher, err := platform.WatchTaskbarCreated(func() {
+		if a.shuttingDown.Load() || !a.trayWanted.Load() {
+			return
+		}
+		if a.log != nil {
+			a.log.Infof("检测到任务栏重建，校验托盘图标状态")
+		}
+		a.scheduleTrayVerify(1500 * time.Millisecond)
+	})
+	if err != nil {
+		if a.log != nil {
+			a.log.Warnf("监听任务栏重建消息失败: %v", err)
+		}
+		return
+	}
+	a.trayMu.Lock()
+	if a.shuttingDown.Load() || a.trayWatcher != nil {
+		a.trayMu.Unlock()
+		watcher.Close()
+		return
+	}
+	a.trayWatcher = watcher
+	a.trayMu.Unlock()
+}
+
+func (a *App) createTrayIcon() error {
+	platform.AllowTaskbarMessages()
 	trayID := mygo.App.Name()
 	if trayID == "" {
 		trayID = "PureUtils"
@@ -25,10 +80,7 @@ func (a *App) createTray() {
 		ToolTip: trayID,
 	})
 	if err != nil {
-		if a.log != nil {
-			a.log.Errorf("托盘创建失败: %v", err)
-		}
-		return
+		return err
 	}
 	tray.OnClick(func() {
 		a.handleTrayClick()
@@ -43,6 +95,166 @@ func (a *App) createTray() {
 	}
 	a.tray = tray
 	a.updateTrayStatus()
+	platform.AllowTaskbarMessages()
+	return nil
+}
+
+func (a *App) recreateTray() error {
+	if a.headless || a.shuttingDown.Load() {
+		return nil
+	}
+	if a.tray != nil {
+		a.tray.Destroy()
+		a.tray = nil
+	}
+	return a.createTrayIcon()
+}
+
+func (a *App) trayVerifyScheduleLocked() []time.Duration {
+	if len(a.trayVerifyDelays) > 0 {
+		return a.trayVerifyDelays
+	}
+	return defaultTrayVerifyDelays
+}
+
+func (a *App) isTrayVerifyActive(gen uint64) bool {
+	a.trayMu.Lock()
+	active := !a.shuttingDown.Load() && a.trayWanted.Load() && a.trayVerifyGen == gen
+	a.trayMu.Unlock()
+	return active
+}
+
+func (a *App) scheduleTrayVerify(initialDelay time.Duration) {
+	if a.shuttingDown.Load() || !a.trayWanted.Load() {
+		return
+	}
+	if a.headless && a.trayShellReadyFn == nil && a.trayHealthyFn == nil && a.trayRecreateFn == nil {
+		return
+	}
+	a.trayMu.Lock()
+	if a.shuttingDown.Load() || !a.trayWanted.Load() {
+		a.trayMu.Unlock()
+		return
+	}
+	a.trayVerifyGen++
+	gen := a.trayVerifyGen
+	if a.trayVerifyTimer != nil {
+		a.trayVerifyTimer.Stop()
+		a.trayVerifyTimer = nil
+	}
+	delays := a.trayVerifyScheduleLocked()
+	delay := initialDelay
+	if delay <= 0 {
+		delay = delays[0]
+	}
+	a.trayVerifyTimer = time.AfterFunc(delay, func() {
+		a.runTrayVerifyStep(gen, 0, 0)
+	})
+	a.trayMu.Unlock()
+}
+
+func (a *App) scheduleNextTrayVerify(gen uint64, nextStep, attempts int) {
+	a.trayMu.Lock()
+	defer a.trayMu.Unlock()
+	if a.shuttingDown.Load() || !a.trayWanted.Load() || a.trayVerifyGen != gen {
+		return
+	}
+	delays := a.trayVerifyScheduleLocked()
+	if nextStep >= len(delays) {
+		return
+	}
+	a.trayVerifyTimer = time.AfterFunc(delays[nextStep], func() {
+		a.runTrayVerifyStep(gen, nextStep, attempts)
+	})
+}
+
+func (a *App) checkTrayHealthy(healthyFn func() bool) bool {
+	if healthyFn != nil {
+		return healthyFn()
+	}
+	if a.headless {
+		return a.tray != nil
+	}
+	var ok bool
+	mygo.RunOnMain(func() {
+		if a.shuttingDown.Load() || a.tray == nil {
+			return
+		}
+		b := a.tray.Bounds()
+		ok = b.Width > 0 && b.Height > 0
+	})
+	return ok
+}
+
+func (a *App) runTrayVerifyStep(gen uint64, step, attempts int) {
+	a.trayMu.Lock()
+	if a.shuttingDown.Load() || !a.trayWanted.Load() || a.trayVerifyGen != gen {
+		a.trayMu.Unlock()
+		return
+	}
+	shellReadyFn := a.trayShellReadyFn
+	healthyFn := a.trayHealthyFn
+	recreateFn := a.trayRecreateFn
+	delays := a.trayVerifyScheduleLocked()
+	a.trayMu.Unlock()
+
+	shellReady := true
+	if shellReadyFn != nil {
+		shellReady = shellReadyFn()
+	} else if !a.headless {
+		shellReady = platform.ShellTrayWindow() != 0
+	}
+	if !shellReady {
+		if step+1 < len(delays) {
+			a.scheduleNextTrayVerify(gen, step+1, attempts)
+		}
+		return
+	}
+
+	if a.checkTrayHealthy(healthyFn) {
+		if attempts > 0 && a.log != nil {
+			a.log.Infof("托盘图标已恢复显示")
+		}
+		return
+	}
+
+	nextAttempts := attempts + 1
+	if a.log != nil {
+		a.log.Warnf("检测到托盘图标未注册到任务栏，正在重新创建 (第 %d 次)", nextAttempts)
+	}
+	var recreateErr error
+	if recreateFn != nil {
+		recreateErr = recreateFn()
+	} else if !a.headless {
+		mygo.RunOnMain(func() {
+			if !a.isTrayVerifyActive(gen) {
+				return
+			}
+			recreateErr = a.recreateTray()
+		})
+	}
+	if recreateErr != nil && a.log != nil {
+		a.log.Warnf("重新创建托盘图标失败 (第 %d 次): %v", nextAttempts, recreateErr)
+	}
+
+	if step+1 < len(delays) {
+		a.scheduleNextTrayVerify(gen, step+1, nextAttempts)
+	}
+}
+
+func (a *App) stopTrayRecovery() {
+	a.trayMu.Lock()
+	a.trayVerifyGen++
+	if a.trayVerifyTimer != nil {
+		a.trayVerifyTimer.Stop()
+		a.trayVerifyTimer = nil
+	}
+	watcher := a.trayWatcher
+	a.trayWatcher = nil
+	a.trayMu.Unlock()
+	if watcher != nil {
+		watcher.Close()
+	}
 }
 
 func (a *App) buildTrayEntries() []trayMenuEntry {
@@ -113,6 +325,10 @@ func (a *App) buildTrayEntries() []trayMenuEntry {
 	appendGroup(toggles)
 	appendGroup([]trayMenuEntry{
 		updateEntry,
+		{
+			Label:   i18n.S("使用引导", "Setup Guide"),
+			OnClick: func() { a.ExecuteCommand(core.CmdShowOnboarding) },
+		},
 		{
 			Label:   i18n.S("设置", "Settings"),
 			OnClick: func() { a.ExecuteCommand(core.CmdShowSettings) },

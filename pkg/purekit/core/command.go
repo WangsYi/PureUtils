@@ -15,6 +15,7 @@ const (
 	CmdCaptureRegion         Command = "capture-region"
 	CmdCaptureMonitor        Command = "capture-monitor"
 	CmdCaptureScroll         Command = "capture-scroll"
+	CmdCaptureOCR            Command = "capture-ocr"
 	CmdRecordRegion          Command = "record-region"
 	CmdRecordWindow          Command = "record-window"
 	CmdRecordScreen          Command = "record-screen"
@@ -25,6 +26,7 @@ const (
 	CmdPinsClickable         Command = "pins-clickable"
 	CmdTogglePinsPassthrough Command = "toggle-pins-passthrough"
 	CmdShowSettings          Command = "show-settings"
+	CmdShowOnboarding        Command = "show-onboarding"
 	CmdOpenLauncher          Command = "open-launcher"
 	CmdToggleMonitoring      Command = "toggle-monitoring"
 	CmdOpenViewer            Command = "open-viewer"
@@ -60,6 +62,7 @@ var Verbs = []Verb{
 	{"--capture", CmdCaptureRegion, "Start region capture overlay"},
 	{"--capture-monitor", CmdCaptureMonitor, "Capture full monitor under cursor and copy"},
 	{"--capture-scroll", CmdCaptureScroll, "Start scrolling screenshot capture"},
+	{"--capture-ocr", CmdCaptureOCR, "Select a screen region and extract text via OCR"},
 	{"--record-region", CmdRecordRegion, "Select a region to record video or WeChat GIF"},
 	{"--record-window", CmdRecordWindow, "Select an application window to record"},
 	{"--record-screen", CmdRecordScreen, "Record active monitor under cursor"},
@@ -69,6 +72,7 @@ var Verbs = []Verb{
 	{"--toggle-pins", CmdTogglePins, "Show or hide all floating pins"},
 	{"--launcher", CmdOpenLauncher, "Open quick launcher"},
 	{"--settings", CmdShowSettings, "Open settings window"},
+	{"--onboarding", CmdShowOnboarding, "Open first-run setup guide and optional component wizard"},
 	{"--toggle-monitoring", CmdToggleMonitoring, "Pause or resume clipboard monitoring"},
 	{"--view", CmdOpenViewer, "Open PureImage viewer (optional image or folder path)"},
 	{"--video", CmdOpenVideo, "Open PureVideo player (optional video or folder path)"},
@@ -100,6 +104,8 @@ func (v Verb) LocalizedDescription() string {
 		return i18n.S("截取光标所在显示器整屏并复制", "Capture full monitor under cursor and copy")
 	case CmdCaptureScroll:
 		return i18n.S("进入滚动长截图模式", "Start scrolling screenshot capture")
+	case CmdCaptureOCR:
+		return i18n.S("框选屏幕区域并识别提取文字 (OCR)", "Select a screen region and extract text via OCR")
 	case CmdRecordRegion:
 		return i18n.S("框选屏幕区域录屏并自动转换为微信格式", "Select region to record video or WeChat GIF")
 	case CmdRecordWindow:
@@ -118,6 +124,8 @@ func (v Verb) LocalizedDescription() string {
 		return i18n.S("打开快捷启动器", "Open quick launcher")
 	case CmdShowSettings:
 		return i18n.S("打开设置窗口", "Open settings window")
+	case CmdShowOnboarding:
+		return i18n.S("打开首次启动引导与组件配置向导", "Open first-run setup guide and optional component wizard")
 	case CmdToggleMonitoring:
 		return i18n.S("暂停/恢复剪贴板监听", "Pause or resume clipboard monitoring")
 	case CmdOpenViewer:

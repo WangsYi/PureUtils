@@ -18,8 +18,10 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
+	pureui "pureutils/pkg/purekit/ui"
 )
 
 type videoMenuKind int
@@ -1223,7 +1225,11 @@ func (p *Player) SaveScreenshot() {
 		base = "screenshot"
 	}
 	ts := strings.ReplaceAll(FormatDuration(p.pos), ":", "")
-	defPath := filepath.Join(filepath.Dir(p.path), fmt.Sprintf("%s_%s.png", base, ts))
+	saveDir := strings.TrimSpace(p.prefs.ScreenshotFolder)
+	if saveDir == "" {
+		saveDir = filepath.Dir(p.path)
+	}
+	defPath := filepath.Join(saveDir, fmt.Sprintf("%s_%s.png", base, ts))
 	go func() {
 		target, dlgErr := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      p.win,
@@ -1240,12 +1246,22 @@ func (p *Player) SaveScreenshot() {
 		if filepath.Ext(target) == "" {
 			target += ".png"
 		}
+		_ = os.MkdirAll(filepath.Dir(target), 0o755)
 		mygo.RunOnMain(func() {
 			if saveErr := saveVideoFrameToFile(target, img); saveErr != nil {
 				p.showToast(i18n.F("保存截图失败: %s", "Failed to save screenshot: %s", saveErr.Error()), 2200*time.Millisecond)
 				return
 			}
 			p.showToast(i18n.F("已保存截图: %s", "Saved screenshot: %s", filepath.Base(target)), 1800*time.Millisecond)
+			if p.cb.OnNotify != nil {
+				p.cb.OnNotify(purekit.Notification{
+					Title:    i18n.S("视频截图已保存", "Video Screenshot Saved"),
+					Body:     filepath.Base(target),
+					Kind:     purekit.NotifySuccess,
+					Icon:     pureui.IconFilm,
+					FilePath: target,
+				})
+			}
 		})
 	}()
 }

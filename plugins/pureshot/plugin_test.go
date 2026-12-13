@@ -25,6 +25,7 @@ import (
 	"pureutils/pkg/purekit/storage"
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/pureshot/annotate"
+	"pureutils/plugins/pureshot/ocr"
 )
 
 type fakeClipboardIO struct {
@@ -304,17 +305,20 @@ func TestPureShotTrayCheckboxesAndCapImagePin(t *testing.T) {
 
 	// 0 pins: both toggle checkboxes disabled & unchecked
 	items := p.TrayItems()
-	if len(items) != 6 {
-		t.Fatalf("expected 6 tray items, got %d", len(items))
+	if len(items) != 7 {
+		t.Fatalf("expected 7 tray items, got %d", len(items))
 	}
 	if items[2].ID != "pureshot.scroll" {
 		t.Fatalf("unexpected scroll tray item: %+v", items[2])
 	}
-	if items[4].Label != "显示贴图" || !items[4].Disabled || items[4].Checked {
-		t.Fatalf("unexpected show_pins with 0 pins: %+v", items[4])
+	if items[3].ID != "pureshot.ocr" || items[3].Command != core.CmdCaptureOCR {
+		t.Fatalf("unexpected ocr tray item: %+v", items[3])
 	}
-	if items[5].Label != "贴图鼠标穿透" || !items[5].Disabled || items[5].Checked {
-		t.Fatalf("unexpected passthrough_pins with 0 pins: %+v", items[5])
+	if items[5].Label != "显示贴图" || !items[5].Disabled || items[5].Checked {
+		t.Fatalf("unexpected show_pins with 0 pins: %+v", items[5])
+	}
+	if items[6].Label != "贴图鼠标穿透" || !items[6].Disabled || items[6].Checked {
+		t.Fatalf("unexpected passthrough_pins with 0 pins: %+v", items[6])
 	}
 
 	// Pin text & image via Bus
@@ -326,23 +330,23 @@ func TestPureShotTrayCheckboxesAndCapImagePin(t *testing.T) {
 	}
 
 	items = p.TrayItems()
-	if items[4].Label != "显示贴图 (2)" || items[4].Disabled || !items[4].Checked {
-		t.Fatalf("unexpected show_pins with 2 pins: %+v", items[4])
+	if items[5].Label != "显示贴图 (2)" || items[5].Disabled || !items[5].Checked {
+		t.Fatalf("unexpected show_pins with 2 pins: %+v", items[5])
 	}
-	if items[5].Disabled || items[5].Checked {
-		t.Fatalf("unexpected passthrough_pins with 2 interactive pins: %+v", items[5])
+	if items[6].Disabled || items[6].Checked {
+		t.Fatalf("unexpected passthrough_pins with 2 interactive pins: %+v", items[6])
 	}
 
 	p.SetPinsPassthrough(true)
 	items = p.TrayItems()
-	if !items[5].Checked {
-		t.Fatalf("expected passthrough checkbox checked: %+v", items[5])
+	if !items[6].Checked {
+		t.Fatalf("expected passthrough checkbox checked: %+v", items[6])
 	}
 
 	p.TogglePins()
 	items = p.TrayItems()
-	if items[4].Checked {
-		t.Fatalf("expected show_pins unchecked after TogglePins: %+v", items[4])
+	if items[5].Checked {
+		t.Fatalf("expected show_pins unchecked after TogglePins: %+v", items[5])
 	}
 }
 
@@ -364,13 +368,16 @@ func TestPureShotSettingsTabPersistence(t *testing.T) {
 		ui.Column(c).Fill().Background(pal.Bg).Padding(16).Gap(12).Children(func() {
 			sv.Render(c, pal)
 		})
-	}, 720, 1800)
+	}, 720, 2400)
 	st.Frame()
-	if !st.HasText("默认操作与文件保存") || !st.HasText("滚动长截图") || !st.HasText("悬浮贴图设置") {
+	if !st.HasText("默认操作与文件保存") || !st.HasText("滚动长截图") || !st.HasText("文字识别 (OCR)") || !st.HasText("悬浮贴图设置") {
 		t.Fatalf("PureShot settings tab missing cards: %v", st.Texts())
 	}
 	if err := st.Click("保存到文件"); err != nil {
 		t.Fatalf("click default action segment: %v", err)
+	}
+	if err := st.Click("直接复制文本"); err != nil {
+		t.Fatalf("click ocr action segment: %v", err)
 	}
 	st.Frame()
 	if !sv.Dirty() {
@@ -380,8 +387,8 @@ func TestPureShotSettingsTabPersistence(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 	loaded := config.LoadPureShot(h.Config(PluginID))
-	if loaded.Capture.DefaultAction != config.CaptureActionSave {
-		t.Fatalf("DefaultAction = %q, want %q", loaded.Capture.DefaultAction, config.CaptureActionSave)
+	if loaded.Capture.DefaultAction != config.CaptureActionSave || loaded.OCR.AfterRecognize != config.OCRActionCopy {
+		t.Fatalf("DefaultAction=%q OCR.AfterRecognize=%q", loaded.Capture.DefaultAction, loaded.OCR.AfterRecognize)
 	}
 	sv.ResetDefaults()
 	if !sv.Dirty() {
@@ -939,4 +946,120 @@ func TestScrollSessionCloseReleasesBuffersSafely(t *testing.T) {
 		t.Fatalf("expected zero StepResult after closeWindow, got %+v", res)
 	}
 	sess.finish("copy")
+}
+
+type fakeOCRBackend struct {
+	id        string
+	label     string
+	available bool
+	lines     []ocr.Line
+	err       error
+}
+
+func (f *fakeOCRBackend) ID() string      { return f.id }
+func (f *fakeOCRBackend) Label() string   { return f.label }
+func (f *fakeOCRBackend) Available() bool { return f.available }
+func (f *fakeOCRBackend) Recognize(_ context.Context, _ *image.RGBA, _ ocr.Options) (*ocr.Result, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &ocr.Result{
+		EngineID:    f.id,
+		EngineLabel: f.label,
+		Language:    "zh-Hans-CN",
+		Lines:       f.lines,
+		ElapsedMs:   12,
+	}, nil
+}
+
+func TestHeadlessOCRWiringBusAndActions(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	// 1. Verify pureshot.ocr Feature, TrayItem, HotkeySpec, CLI Command wiring.
+	foundFeature, foundTray, foundHotkey, foundCLI := false, false, false, false
+	for _, f := range p.Features() {
+		if f.ID == "pureshot.ocr" && f.Command == core.CmdCaptureOCR {
+			foundFeature = true
+		}
+	}
+	for _, ti := range p.TrayItems() {
+		if ti.ID == "pureshot.ocr" && ti.Command == core.CmdCaptureOCR {
+			foundTray = true
+		}
+	}
+	for _, hk := range p.Hotkeys() {
+		if hk.ID == "pureshot.ocr" && hk.Command == core.CmdCaptureOCR {
+			foundHotkey = true
+		}
+	}
+	for _, cmd := range p.CLICommands() {
+		if cmd.Command == core.CmdCaptureOCR {
+			foundCLI = true
+		}
+	}
+	if !foundFeature || !foundTray || !foundHotkey || !foundCLI {
+		t.Fatalf("ocr wiring incomplete: feature=%v tray=%v hotkey=%v cli=%v", foundFeature, foundTray, foundHotkey, foundCLI)
+	}
+
+	winStub := &fakeOCRBackend{
+		id:        ocr.EngineWindows,
+		label:     "Windows OCR",
+		available: true,
+		lines: []ocr.Line{
+			{Text: "First Line", Box: ocr.Box{X: 10, Y: 10, W: 90, H: 18}},
+			{Text: "Second Line", Box: ocr.Box{X: 10, Y: 34, W: 96, H: 18}},
+		},
+	}
+	enhStub := &fakeOCRBackend{
+		id:        ocr.EngineEnhanced,
+		label:     ocr.NativeModelName,
+		available: false,
+	}
+	p.ocrSvc = ocr.NewServiceWithBackends(t.TempDir(), winStub, enhStub)
+
+	img := image.NewRGBA(image.Rect(0, 0, 120, 64))
+
+	// 2. CapImageOCR Bus recognize call.
+	busRes, err := purekit.CallImageOCRRecognize(context.Background(), h.bus, img, config.OCREngineAuto)
+	if err != nil {
+		t.Fatalf("CallImageOCRRecognize: %v", err)
+	}
+	if busRes.EngineID != ocr.EngineWindows || busRes.Text != "First Line\nSecond Line" || len(busRes.Lines) != 2 {
+		t.Fatalf("unexpected CallImageOCRRecognize result: %+v", busRes)
+	}
+
+	// 3. StartOCRForImage in window mode opens headless ocrWin and sets recognized text.
+	p.StartOCRForImage(img)
+	if p.ocrWin == nil || !p.HasOpenWindows() {
+		t.Fatal("expected active headless ocrWin")
+	}
+	if p.ocrWin.text != "First Line\nSecond Line" {
+		t.Fatalf("ocrWin.text = %q", p.ocrWin.text)
+	}
+	p.ocrWin.toggleMergeLines()
+	if p.ocrWin.text != "First Line Second Line" {
+		t.Fatalf("ocrWin merged text = %q", p.ocrWin.text)
+	}
+	p.ocrWin.closeWindow()
+	if p.HasOpenWindows() {
+		t.Fatal("expected HasOpenWindows()=false after ocrWin closeWindow")
+	}
+
+	// 4. StartOCRForImage in copy mode copies directly to clipboard.
+	cfg := p.Config()
+	cfg.OCR.AfterRecognize = config.OCRActionCopy
+	cfg.OCR.MergeLines = false
+	if err := p.ApplyConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	p.StartOCRForImage(img)
+	copied, err := h.io.Read()
+	if err != nil || copied == nil || copied.Text != "First Line\nSecond Line" {
+		t.Fatalf("clipboard copy mode got %+v, err=%v", copied, err)
+	}
 }

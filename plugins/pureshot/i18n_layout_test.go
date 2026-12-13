@@ -16,6 +16,7 @@ import (
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
 	"pureutils/plugins/pureshot/annotate"
+	"pureutils/plugins/pureshot/ocr"
 )
 
 func assertNonBlankFrame(t *testing.T, img *image.RGBA, shotName string) {
@@ -222,6 +223,52 @@ func TestEnglishPureShotLayout(t *testing.T) {
 			checkEnglishShotView(t, st, scrollHUDWidthDIP, shot)
 		}
 	}
+
+	ocrWin := newLayoutOCRWindow(p, false)
+	ot := ui.NewTester(ocrWin.view, ocrWindowWidth, ocrWindowHeight)
+	for _, vibrant := range []bool{true, false} {
+		ot.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			ot.SetDark(dark)
+			ot.Advance(500 * time.Millisecond)
+			shot := ""
+			if !vibrant && dark {
+				shot = "pureshot_ocr_window"
+			}
+			checkEnglishShotView(t, ot, ocrWindowWidth, shot)
+		}
+	}
+}
+
+func newLayoutOCRWindow(p *Plugin, zh bool) *ocrWindow {
+	preview := makeShowcaseDesktopFrame(440, 260)
+	text := "PureUtils Snapshot OCR\nLocal WinRT & PP-OCRv5 extraction"
+	lines := []ocr.Line{
+		{Text: "PureUtils Snapshot OCR", Box: ocr.Box{X: 24, Y: 28, W: 280, H: 28}},
+		{Text: "Local WinRT & PP-OCRv5 extraction", Box: ocr.Box{X: 24, Y: 68, W: 360, H: 26}},
+	}
+	if zh {
+		text = "PureUtils 截图文字识别\n本地离线 WinRT 与 PP-OCRv5 双引擎"
+		lines = []ocr.Line{
+			{Text: "PureUtils 截图文字识别", Box: ocr.Box{X: 24, Y: 28, W: 280, H: 28}},
+			{Text: "本地离线 WinRT 与 PP-OCRv5 双引擎", Box: ocr.Box{X: 24, Y: 68, W: 360, H: 26}},
+		}
+	}
+	return &ocrWindow{
+		plugin:        p,
+		img:           preview,
+		previewBitmap: ui.NewBitmap(preview),
+		showPreview:   true,
+		engineMode:    ocr.EngineWindows,
+		text:          text,
+		result: &ocr.Result{
+			EngineID:    ocr.EngineWindows,
+			EngineLabel: "Windows OCR",
+			ElapsedMs:   42,
+			Lines:       lines,
+			Text:        text,
+		},
+	}
 }
 
 func newLayoutScrollSession(p *Plugin) *scrollSession {
@@ -303,6 +350,21 @@ func TestChinesePureShotLayout(t *testing.T) {
 				shot = "pureshot_scroll_hud_zh"
 			}
 			checkLayoutBounds(t, st, scrollHUDWidthDIP, shot, false)
+		}
+	}
+
+	ocrWin := newLayoutOCRWindow(p, true)
+	ot := ui.NewTester(ocrWin.view, ocrWindowWidth, ocrWindowHeight)
+	for _, vibrant := range []bool{true, false} {
+		ot.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			ot.SetDark(dark)
+			ot.Advance(500 * time.Millisecond)
+			shot := ""
+			if !vibrant && dark {
+				shot = "pureshot_ocr_window_zh"
+			}
+			checkLayoutBounds(t, ot, ocrWindowWidth, shot, false)
 		}
 	}
 }

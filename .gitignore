@@ -9,6 +9,10 @@ artifacts/
 libs/mpv/
 libs/codecs/
 libs/recorder/
+libs/ocr/
+tools/build-pureocr-engine/target/
+tools/build-pureocr-engine/build/
+tools/build-pureocr-engine/dist/
 
 # Local runtime data & caches
 .tmp-*
@@ -33,6 +37,8 @@ TestResults/
 *.user
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
 
 # Local handoff notes
 HANDOFF.md

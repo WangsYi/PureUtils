@@ -531,7 +531,9 @@ func newExtractDialog(a *Plugin, archives, paths []string, baseDir, pw string) *
 			d.overIdx = i
 		}
 	}
-	if len(archives) > 0 {
+	if defDir := strings.TrimSpace(s.DefaultExtractFolder); defDir != "" {
+		d.dest = defDir
+	} else if len(archives) > 0 {
 		d.dest = filepath.Dir(archives[0])
 	}
 	return d

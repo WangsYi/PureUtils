@@ -683,6 +683,18 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 		pureui.SettingRowTip(c, i18n.S("记录详细日志", "Verbose Logging"), i18n.S("写入更多调试上下文到每日日志文件以便排查问题", "Write detailed diagnostic context to daily log files"), pal, func() {
 			ui.Switch(c, &h.hostDraft.Advanced.VerboseLogging).Label(i18n.S("开关：记录详细日志", "Toggle: Verbose Logging"))
 		})
+		ui.Divider(c)
+		pureui.SettingRowTip(
+			c,
+			i18n.S("首次使用引导", "Setup Guide"),
+			i18n.S("重新打开首次使用向导，查看系统权限、可选组件下载状态以及右键/文件关联配置", "Reopen the guided setup wizard to review privileges, optional engines, and Explorer integration"),
+			pal,
+			func() {
+				ui.Button(c, i18n.S("打开使用引导", "Open Setup Guide")).OnClick(func() {
+					h.app.ShowOnboarding()
+				}).Border(0, ui.Transparent)
+			},
+		)
 	})
 
 	pureui.SettingCard(c, i18n.S("存储与维护", "Storage & Data"), i18n.S("数据目录：", "Data directory: ")+h.app.Paths().Home, pal, func() {

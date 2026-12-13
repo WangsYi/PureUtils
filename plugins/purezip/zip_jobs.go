@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/i18n"
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/purezip/archive"
@@ -529,8 +530,14 @@ func (j *zipJob) finish(summary string, err error) {
 	default:
 		j.closeWindow()
 		if summary != "" && !j.shown && !j.silent {
-			// Quick jobs finish before the window shows; confirm with a toast-like notification.
-			a.notify("PureZip "+zipJobDoneTitle(j.verb), summary)
+			// Quick jobs finish before the window shows; confirm with an interactive toast.
+			a.notifyRich(purekit.Notification{
+				Title:    "PureZip " + zipJobDoneTitle(j.verb),
+				Body:     summary,
+				Kind:     purekit.NotifySuccess,
+				Icon:     pureui.IconPackage,
+				FilePath: j.target,
+			})
 		}
 	}
 }

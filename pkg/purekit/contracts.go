@@ -26,6 +26,8 @@ const (
 	// CapArchiveOpen is registered by PureZip to open archives and advertise
 	// supported archive extensions.
 	CapArchiveOpen = "archive.open"
+	// CapImageOCR is registered by PureShot to recognize text from images.
+	CapImageOCR = "image.ocr"
 )
 
 // ClipboardHistoryRequest is the typed request envelope for CapClipboardHistory.
@@ -254,4 +256,47 @@ func CallArchiveSupportedExts(ctx context.Context, b *Bus) ([]string, error) {
 		return nil, fmt.Errorf("purekit: unexpected %s response type %T", CapArchiveOpen, raw)
 	}
 	return res.Extensions, nil
+}
+
+// ImageOCRRequest is the typed request envelope for CapImageOCR.
+type ImageOCRRequest struct {
+	Action string      `json:"action"` // "recognize" | "show_window"
+	Image  image.Image `json:"-"`
+	Engine string      `json:"engine,omitempty"` // ""|"auto"|"windows"|"enhanced"
+}
+
+// OCRLine describes one recognized line of text and its image-space bounds.
+type OCRLine struct {
+	Text       string  `json:"text"`
+	X          float32 `json:"x"`
+	Y          float32 `json:"y"`
+	W          float32 `json:"w"`
+	H          float32 `json:"h"`
+	Confidence float32 `json:"confidence,omitempty"`
+}
+
+// ImageOCRResponse is returned by CapImageOCR handlers.
+type ImageOCRResponse struct {
+	Text      string    `json:"text"`
+	Lines     []OCRLine `json:"lines,omitempty"`
+	EngineID  string    `json:"engineId,omitempty"`
+	Language  string    `json:"language,omitempty"`
+	ElapsedMs int64     `json:"elapsedMs,omitempty"`
+}
+
+// CallImageOCRRecognize asks PureShot (or another provider) to run OCR on img.
+func CallImageOCRRecognize(ctx context.Context, b *Bus, img image.Image, engine string) (ImageOCRResponse, error) {
+	raw, err := b.Call(ctx, CapImageOCR, ImageOCRRequest{
+		Action: "recognize",
+		Image:  img,
+		Engine: engine,
+	})
+	if err != nil {
+		return ImageOCRResponse{}, err
+	}
+	res, ok := raw.(ImageOCRResponse)
+	if !ok {
+		return ImageOCRResponse{}, fmt.Errorf("purekit: unexpected %s response type %T", CapImageOCR, raw)
+	}
+	return res, nil
 }

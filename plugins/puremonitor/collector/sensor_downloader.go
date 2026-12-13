@@ -129,10 +129,12 @@ type SensorExtManager struct {
 	driverCheckFn  func() bool
 	installFn      func(ctx context.Context, setupPath string) error
 
-	mu       sync.RWMutex
-	progress SensorDownloadProgress
-	cancel   context.CancelFunc
-	onChange func()
+	mu             sync.RWMutex
+	progress       SensorDownloadProgress
+	cancel         context.CancelFunc
+	onChange       func()
+	extraOnChange  map[int]func()
+	nextListenerID int
 }
 
 // NewSensorExtManager manages optional PawnIO sensor files under pluginDir/sensors.
@@ -154,6 +156,45 @@ func (m *SensorExtManager) SetOnChange(fn func()) {
 	m.mu.Lock()
 	m.onChange = fn
 	m.mu.Unlock()
+}
+
+// AddOnChange registers an additional listener fired whenever download progress changes.
+func (m *SensorExtManager) AddOnChange(fn func()) func() {
+	if fn == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.extraOnChange == nil {
+		m.extraOnChange = map[int]func(){}
+	}
+	m.nextListenerID++
+	id := m.nextListenerID
+	m.extraOnChange[id] = fn
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.extraOnChange, id)
+		m.mu.Unlock()
+	}
+}
+
+func (m *SensorExtManager) snapshotCallbacksLocked() []func() {
+	cbs := make([]func(), 0, 1+len(m.extraOnChange))
+	if m.onChange != nil {
+		cbs = append(cbs, m.onChange)
+	}
+	for _, fn := range m.extraOnChange {
+		if fn != nil {
+			cbs = append(cbs, fn)
+		}
+	}
+	return cbs
+}
+
+func callSensorCallbacks(cbs []func()) {
+	for _, fn := range cbs {
+		fn()
+	}
 }
 
 // SensorDir returns the local managed folder for PawnIO setup & module binaries.
@@ -280,11 +321,9 @@ func (m *SensorExtManager) Progress() SensorDownloadProgress {
 func (m *SensorExtManager) updateProgress(fn func(*SensorDownloadProgress)) {
 	m.mu.Lock()
 	fn(&m.progress)
-	cb := m.onChange
+	cbs := m.snapshotCallbacksLocked()
 	m.mu.Unlock()
-	if cb != nil {
-		cb()
-	}
+	callSensorCallbacks(cbs)
 }
 
 type installStageError struct {
@@ -304,11 +343,9 @@ func (m *SensorExtManager) startOperation(initProg SensorDownloadProgress, task 
 	m.cancel = cancel
 	initProg.Active = true
 	m.progress = initProg
-	cb := m.onChange
+	cbs := m.snapshotCallbacksLocked()
 	m.mu.Unlock()
-	if cb != nil {
-		cb()
-	}
+	callSensorCallbacks(cbs)
 
 	go func() {
 		okStage, err := task(ctx)
@@ -338,11 +375,9 @@ func (m *SensorExtManager) startOperation(initProg SensorDownloadProgress, task 
 			m.progress.Stage = okStage
 			m.progress.Completed = true
 		}
-		cb := m.onChange
+		cbs := m.snapshotCallbacksLocked()
 		m.mu.Unlock()
-		if cb != nil {
-			cb()
-		}
+		callSensorCallbacks(cbs)
 	}()
 }
 

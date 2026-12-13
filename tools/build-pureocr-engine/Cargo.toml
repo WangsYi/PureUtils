@@ -1,0 +1,22 @@
+[package]
+name = "pureocr_engine"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+name = "pureocr_engine"
+crate-type = ["cdylib"]
+
+[dependencies]
+ocr-rs = "2.4.1"
+image = { version = "0.25", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

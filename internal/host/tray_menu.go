@@ -113,6 +113,12 @@ func (a *App) handleDisplayChange() {
 			a.log.Infof("检测到显示器分辨率或缩放变化，重置托盘菜单")
 		}
 		a.closeTrayMenu()
+		if a.notifs != nil {
+			a.notifs.Reposition()
+		}
+		if a.trayWanted.Load() {
+			a.scheduleTrayVerify(1500 * time.Millisecond)
+		}
 	})
 }
 

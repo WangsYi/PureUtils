@@ -355,6 +355,42 @@ func (v *settingsTabView) renderPlaybackCard(c *ui.Context, pal pureui.Palette) 
 		pureui.SettingRow(c, i18n.S("降序排列", "Descending Order"), "", pal, func() {
 			ui.Switch(c, &v.draft.SortDesc).Label(i18n.S("开关：降序排列", "Toggle: Descending Order"))
 		})
+		ui.Divider(c)
+		ui.Column(c).Gap(6).Children(func() {
+			ui.Text(c, i18n.S("视频截图默认目录（留空则使用视频所在目录）", "Default Screenshot Folder (blank = video folder)")).FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Row(c).Gap(8).Children(func() {
+				ui.TextInput(c, &v.draft.ScreenshotFolder).
+					Placeholder(i18n.S("留空：保存至当前视频所在目录", "Leave empty: save beside active video")).
+					Grow(1).MinWidth(0).
+					Label(i18n.S("视频截图默认目录", "Video Screenshot Folder")).
+					Border(0, ui.Transparent).FocusRing(false)
+				ui.Button(c, i18n.S("浏览…", "Browse…")).Shrink(0).OnClick(func() {
+					if v.headless() {
+						return
+					}
+					go func() {
+						paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+							Title:       i18n.S("选择视频截图默认目录", "Select Video Screenshot Folder"),
+							Directory:   true,
+							DefaultPath: strings.TrimSpace(v.draft.ScreenshotFolder),
+						})
+						mygo.RunOnMain(func() {
+							if err != nil {
+								v.status = i18n.S("选择目录失败: ", "Failed to select folder: ") + err.Error()
+							} else if len(paths) > 0 {
+								v.draft.ScreenshotFolder = paths[0]
+								v.status = i18n.S("已选择截图保存目录", "Selected screenshot folder")
+							}
+						})
+					}()
+				}).Border(0, ui.Transparent)
+				if !v.headless() && strings.TrimSpace(v.draft.ScreenshotFolder) != "" {
+					ui.Button(c, i18n.S("打开目录", "Open Folder")).Shrink(0).OnClick(func() {
+						_ = mygo.Shell.OpenPath(strings.TrimSpace(v.draft.ScreenshotFolder))
+					}).Border(0, ui.Transparent)
+				}
+			})
+		})
 	})
 }
 

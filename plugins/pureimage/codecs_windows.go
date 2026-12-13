@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -533,11 +534,27 @@ type CodecsManager struct {
 	probeFn        func(string) (uint32, uint32, error)
 }
 
+func newFastFailoverHTTPClient() *http.Client {
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          16,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 12 * time.Second,
+	}
+	return &http.Client{
+		Timeout:   0,
+		Transport: tr,
+	}
+}
+
 // NewCodecsManager creates a manager targeting outDir/pureimage_codecs.dll.
 func NewCodecsManager(outDir string) *CodecsManager {
 	return &CodecsManager{
 		targetDir:     strings.TrimSpace(outDir),
-		httpClient:    &http.Client{Timeout: 0},
+		httpClient:    newFastFailoverHTTPClient(),
 		releaseAPIURL: defaultCodecsAPI,
 		probeFn:       ProbeCodecs,
 	}
@@ -560,7 +577,7 @@ func (m *CodecsManager) Download(ctx context.Context, source, customURL string) 
 	if err := os.MkdirAll(m.targetDir, 0o755); err != nil {
 		return err
 	}
-	rawGH := m.resolveAssetURL(ctx)
+	rawGH := m.resolveAssetURL(ctx, source)
 	cands := buildCodecsMirrorCandidates(source, customURL, rawGH, m.mirrorPrefixes)
 
 	tmpDir, err := os.MkdirTemp(m.targetDir, "codecs-dl-*")
@@ -612,17 +629,19 @@ func (m *CodecsManager) Download(ctx context.Context, source, customURL string) 
 	return errors.New("all pureimage-codecs download sources failed")
 }
 
-func (m *CodecsManager) resolveAssetURL(ctx context.Context) string {
+func (m *CodecsManager) resolveAssetURL(ctx context.Context, source string) string {
 	fallback := strings.TrimSpace(m.fallbackURL)
 	if fallback == "" {
 		fallback = fmt.Sprintf("https://github.com/WangsYi/PureUtils/releases/download/%s/%s", defaultCodecsTag, defaultCodecsAsset)
 	}
-	if strings.TrimSpace(m.releaseAPIURL) == "" {
+	apiURL := strings.TrimSpace(m.releaseAPIURL)
+	// Skip blocked direct api.github.com queries under mirror/auto modes when using default fixed tag URLs.
+	if apiURL == "" || (apiURL == defaultCodecsAPI && strings.ToLower(strings.TrimSpace(source)) != "github") {
 		return fallback
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, m.releaseAPIURL, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return fallback
 	}
@@ -655,48 +674,65 @@ func (m *CodecsManager) resolveAssetURL(ctx context.Context) string {
 
 func buildCodecsMirrorCandidates(source, customURL, rawGH string, overrides map[string]string) []string {
 	ghProxy := "https://gh-proxy.org/"
+	ghProxyHK := "https://hk.gh-proxy.org/"
 	ghFast := "https://ghfast.top/"
 	if overrides != nil {
+		ghProxyHK = ""
 		if v, ok := overrides["ghproxy"]; ok {
 			ghProxy = v
+		}
+		if v, ok := overrides["ghproxy_hk"]; ok {
+			ghProxyHK = v
 		}
 		if v, ok := overrides["ghfast"]; ok {
 			ghFast = v
 		}
 	}
 	var out []string
+	seen := make(map[string]bool, 6)
+	appendUnique := func(u string) {
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
 	if custom := strings.TrimSpace(customURL); custom != "" {
 		if strings.Contains(custom, "{url}") {
-			out = append(out, strings.ReplaceAll(custom, "{url}", rawGH))
+			appendUnique(strings.ReplaceAll(custom, "{url}", rawGH))
 		} else if strings.HasSuffix(strings.ToLower(custom), ".7z") {
-			out = append(out, custom)
+			appendUnique(custom)
 		} else {
-			out = append(out, strings.TrimRight(custom, "/")+"/"+rawGH)
+			appendUnique(strings.TrimRight(custom, "/") + "/" + rawGH)
 		}
 	}
 	var order []string
 	switch strings.ToLower(strings.TrimSpace(source)) {
 	case "ghproxy":
-		order = []string{"ghproxy", "ghfast", "github"}
+		order = []string{"ghproxy", "ghproxy_hk", "ghfast", "github"}
 	case "ghfast":
-		order = []string{"ghfast", "ghproxy", "github"}
+		order = []string{"ghfast", "ghproxy", "ghproxy_hk", "github"}
 	case "github":
-		order = []string{"github", "ghproxy", "ghfast"}
+		order = []string{"github", "ghproxy", "ghproxy_hk", "ghfast"}
 	default:
-		order = []string{"ghproxy", "ghfast", "github"}
+		order = []string{"ghproxy", "ghproxy_hk", "ghfast", "github"}
 	}
 	for _, id := range order {
 		switch id {
 		case "ghproxy":
 			if ghProxy != "" {
-				out = append(out, ghProxy+rawGH)
+				appendUnique(ghProxy + rawGH)
+			}
+		case "ghproxy_hk":
+			if ghProxyHK != "" {
+				appendUnique(ghProxyHK + rawGH)
 			}
 		case "ghfast":
 			if ghFast != "" {
-				out = append(out, ghFast+rawGH)
+				appendUnique(ghFast + rawGH)
 			}
 		case "github":
-			out = append(out, rawGH)
+			appendUnique(rawGH)
 		}
 	}
 	return out

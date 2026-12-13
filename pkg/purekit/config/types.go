@@ -26,6 +26,14 @@ const (
 
 	UpdateChannelStable = "stable"
 	UpdateChannelBeta   = "beta"
+
+	OCREngineAuto     = "auto"
+	OCREngineWindows  = "windows"
+	OCREngineEnhanced = "enhanced"
+	OCRActionWindow   = "window"
+	OCRActionCopy     = "copy"
+
+	CurrentOnboardingVersion = 1
 )
 
 // DefaultUpdateChannel returns UpdateChannelBeta when running a prerelease build,
@@ -42,6 +50,7 @@ type HotkeyConfig struct {
 	CaptureRegion   string            `json:"captureRegion"`
 	CaptureMonitor  string            `json:"captureMonitor"`
 	CaptureScroll   string            `json:"captureScroll,omitempty"`
+	CaptureOCR      string            `json:"captureOcr,omitempty"`
 	RecordRegion    string            `json:"recordRegion,omitempty"`
 	RecordWindow    string            `json:"recordWindow,omitempty"`
 	RecordScreen    string            `json:"recordScreen,omitempty"`
@@ -73,6 +82,7 @@ type AdvancedConfig struct {
 	RunOnStartup         bool `json:"runOnStartup"`
 	RunElevatedOnStartup bool `json:"runElevatedOnStartup"`
 	VerboseLogging       bool `json:"verboseLogging"`
+	OnboardingVersion    int  `json:"onboardingVersion,omitempty"`
 }
 
 // LauncherConfig controls the global Alt+Space plugin launcher.
@@ -201,6 +211,9 @@ func (h *HostConfig) Normalize() {
 	}
 	if h.Advanced.DebounceMs > 2000 {
 		h.Advanced.DebounceMs = 2000
+	}
+	if h.Advanced.OnboardingVersion < 0 {
+		h.Advanced.OnboardingVersion = 0
 	}
 	if h.Update.CheckIntervalHours <= 0 {
 		h.Update.CheckIntervalHours = d.Update.CheckIntervalHours
@@ -335,6 +348,14 @@ type ScrollConfig struct {
 	StepDelayMs int  `json:"stepDelayMs"`
 }
 
+// OCRConfig controls PureShot optical character recognition.
+type OCRConfig struct {
+	Engine          string `json:"engine,omitempty"`          // "auto" | "windows" | "enhanced"
+	WindowsLanguage string `json:"windowsLanguage,omitempty"` // "" = UserProfileLanguages, else BCP-47 tag
+	AfterRecognize  string `json:"afterRecognize,omitempty"`  // "window" | "copy"
+	MergeLines      bool   `json:"mergeLines"`
+}
+
 // PureRecordConfig is the plugin-scoped configuration for PureRecord (`plugins.purerecord`).
 type PureRecordConfig struct {
 	DefaultPreset        string `json:"defaultPreset"`
@@ -356,6 +377,7 @@ type PureShotConfig struct {
 	Capture CaptureConfig `json:"capture"`
 	Pins    PinConfig     `json:"pins"`
 	Scroll  ScrollConfig  `json:"scroll"`
+	OCR     OCRConfig     `json:"ocr"`
 }
 
 // DefaultSaveFolder returns Pictures\PureUtils or "shots".
@@ -399,6 +421,10 @@ func DefaultPureShotConfig() PureShotConfig {
 			MaxHeightPx: 16000,
 			StepNotches: 4,
 			StepDelayMs: 340,
+		},
+		OCR: OCRConfig{
+			Engine:         OCREngineAuto,
+			AfterRecognize: OCRActionWindow,
 		},
 	}
 }
@@ -471,6 +497,19 @@ func (c *PureShotConfig) Normalize() {
 	} else {
 		c.Scroll.StepDelayMs = clampCfgInt(c.Scroll.StepDelayMs, 120, 1500)
 	}
+	switch strings.ToLower(strings.TrimSpace(c.OCR.Engine)) {
+	case OCREngineAuto, OCREngineWindows, OCREngineEnhanced:
+		c.OCR.Engine = strings.ToLower(strings.TrimSpace(c.OCR.Engine))
+	default:
+		c.OCR.Engine = OCREngineAuto
+	}
+	switch strings.ToLower(strings.TrimSpace(c.OCR.AfterRecognize)) {
+	case OCRActionWindow, OCRActionCopy:
+		c.OCR.AfterRecognize = strings.ToLower(strings.TrimSpace(c.OCR.AfterRecognize))
+	default:
+		c.OCR.AfterRecognize = OCRActionWindow
+	}
+	c.OCR.WindowsLanguage = strings.TrimSpace(c.OCR.WindowsLanguage)
 }
 
 // Normalize enforces valid choices and fills missing defaults on PureRecordConfig.
@@ -609,6 +648,7 @@ type PureImageConfig struct {
 	Sort             string `json:"sort"`
 	SortDesc         bool   `json:"sortDesc"`
 	Language         string `json:"language"`
+	SaveFolder       string `json:"saveFolder,omitempty"`
 }
 
 // DefaultPureImageConfig returns default settings for PureImage.
@@ -641,6 +681,7 @@ func (c *PureImageConfig) Normalize() {
 	default:
 		c.Language = d.Language
 	}
+	c.SaveFolder = strings.TrimSpace(c.SaveFolder)
 }
 
 // PureZipConfig is the plugin-scoped configuration for PureZip (`plugins.purezip`).
@@ -653,6 +694,7 @@ type PureZipConfig struct {
 	OpenFolderAfterExtract bool     `json:"openFolderAfterExtract"`
 	CloseAfterExtract      bool     `json:"closeAfterExtract"`
 	ImagePreview           bool     `json:"imagePreview"`
+	DefaultExtractFolder   string   `json:"defaultExtractFolder,omitempty"`
 	RecentArchives         []string `json:"recentArchives"`
 }
 
@@ -716,6 +758,7 @@ func (c *PureZipConfig) Normalize() {
 	if len(c.RecentArchives) > MaxRecentArchives {
 		c.RecentArchives = c.RecentArchives[:MaxRecentArchives]
 	}
+	c.DefaultExtractFolder = strings.TrimSpace(c.DefaultExtractFolder)
 }
 
 func LoadPureShot(sec Section) PureShotConfig {
@@ -799,8 +842,9 @@ type PureVideoConfig struct {
 	AutoPlay        bool    `json:"autoPlay"`
 	RememberVolume  bool    `json:"rememberVolume"`
 	DefaultSpeed    float64 `json:"defaultSpeed"`    // 0.25..4.0
-	Sort            string  `json:"sort"`            // "name" | "modified" | "size"
-	SortDesc        bool    `json:"sortDesc"`
+	Sort             string  `json:"sort"`            // "name" | "modified" | "size"
+	SortDesc         bool    `json:"sortDesc"`
+	ScreenshotFolder string  `json:"screenshotFolder,omitempty"`
 }
 
 // DefaultPureVideoConfig returns default settings for PureVideo.
@@ -848,6 +892,7 @@ func (c *PureVideoConfig) Normalize() {
 	default:
 		c.Sort = d.Sort
 	}
+	c.ScreenshotFolder = strings.TrimSpace(c.ScreenshotFolder)
 }
 
 func LoadPureVideo(sec Section) PureVideoConfig {

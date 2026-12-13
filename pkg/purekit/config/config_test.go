@@ -32,6 +32,10 @@ func TestRoundTripPluginAndHostSections(t *testing.T) {
 	shot := DefaultPureShotConfig()
 	shot.Capture.DefaultAction = CaptureActionSave
 	shot.Pins.Opacity = 0.75
+	shot.OCR.Engine = OCREngineEnhanced
+	shot.OCR.WindowsLanguage = "en-US"
+	shot.OCR.AfterRecognize = OCRActionCopy
+	shot.OCR.MergeLines = true
 	if err := SavePureShot(mgr.Section(PluginPureShot), shot); err != nil {
 		t.Fatalf("SavePureShot: %v", err)
 	}
@@ -103,7 +107,8 @@ func TestRoundTripPluginAndHostSections(t *testing.T) {
 	} else if len(afterEnable.Host().DisabledModules) != 0 {
 		t.Fatalf("expected empty DisabledModules after re-enable, got %+v", afterEnable.Host().DisabledModules)
 	}
-	if got := LoadPureShot(reloaded.Section(PluginPureShot)); got.Capture.DefaultAction != CaptureActionSave || got.Pins.Opacity != 0.75 {
+	if got := LoadPureShot(reloaded.Section(PluginPureShot)); got.Capture.DefaultAction != CaptureActionSave || got.Pins.Opacity != 0.75 ||
+		got.OCR.Engine != OCREngineEnhanced || got.OCR.WindowsLanguage != "en-US" || got.OCR.AfterRecognize != OCRActionCopy || !got.OCR.MergeLines {
 		t.Fatalf("PureShot reload = %+v", got)
 	}
 	if got := LoadPureRecord(reloaded.Section(PluginPureRecord)); got.DefaultPreset != RecordPresetWeChatGIF1M || got.ShowRecordingBorder {
@@ -426,5 +431,70 @@ func TestPureFindConfigAndOpenFindHotkeyRoundTrip(t *testing.T) {
 		got.LauncherMaxResults != 15 || got.SortBy != "size" ||
 		got.WindowWidth != 640 || got.WindowHeight != 1200 {
 		t.Fatalf("normalized PureFindConfig = %+v", got)
+	}
+}
+
+func TestOnboardingVersionConfigRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	mgr := Load(path)
+
+	hc := mgr.Host()
+	if hc.Advanced.OnboardingVersion != 0 {
+		t.Fatalf("default OnboardingVersion = %d, want 0", hc.Advanced.OnboardingVersion)
+	}
+
+	hc.Advanced.OnboardingVersion = -3
+	hc.Normalize()
+	if hc.Advanced.OnboardingVersion != 0 {
+		t.Fatalf("clamped OnboardingVersion = %d, want 0", hc.Advanced.OnboardingVersion)
+	}
+
+	hc.Advanced.OnboardingVersion = CurrentOnboardingVersion
+	if err := mgr.SaveHost(hc); err != nil {
+		t.Fatalf("SaveHost OnboardingVersion: %v", err)
+	}
+	reloaded, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open reload: %v", err)
+	}
+	if got := reloaded.Host().Advanced.OnboardingVersion; got != CurrentOnboardingVersion {
+		t.Fatalf("reloaded OnboardingVersion = %d, want %d", got, CurrentOnboardingVersion)
+	}
+}
+
+func TestSaveFolderConfigFieldsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	mgr := Load(path)
+
+	imgCfg := LoadPureImage(mgr.Section(PluginPureImage))
+	imgCfg.SaveFolder = `  D:\SavedImages  `
+	if err := SavePureImage(mgr.Section(PluginPureImage), imgCfg); err != nil {
+		t.Fatalf("SavePureImage: %v", err)
+	}
+
+	zipCfg := LoadPureZip(mgr.Section(PluginPureZip))
+	zipCfg.DefaultExtractFolder = `  D:\Extracted  `
+	if err := SavePureZip(mgr.Section(PluginPureZip), zipCfg); err != nil {
+		t.Fatalf("SavePureZip: %v", err)
+	}
+
+	vidCfg := LoadPureVideo(mgr.Section(PluginPureVideo))
+	vidCfg.ScreenshotFolder = `  D:\VideoFrames  `
+	if err := SavePureVideo(mgr.Section(PluginPureVideo), vidCfg); err != nil {
+		t.Fatalf("SavePureVideo: %v", err)
+	}
+
+	reloaded, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open reload: %v", err)
+	}
+	if got := LoadPureImage(reloaded.Section(PluginPureImage)).SaveFolder; got != `D:\SavedImages` {
+		t.Fatalf("PureImage SaveFolder = %q, want D:\\SavedImages", got)
+	}
+	if got := LoadPureZip(reloaded.Section(PluginPureZip)).DefaultExtractFolder; got != `D:\Extracted` {
+		t.Fatalf("PureZip DefaultExtractFolder = %q, want D:\\Extracted", got)
+	}
+	if got := LoadPureVideo(reloaded.Section(PluginPureVideo)).ScreenshotFolder; got != `D:\VideoFrames` {
+		t.Fatalf("PureVideo ScreenshotFolder = %q, want D:\\VideoFrames", got)
 	}
 }

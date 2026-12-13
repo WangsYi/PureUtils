@@ -121,6 +121,7 @@ var (
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procGetDpiForSystem               = user32.NewProc("GetDpiForSystem")
 	procGetWindowLongW                = user32.NewProc("GetWindowLongW")
+	procSetWindowLongW                = user32.NewProc("SetWindowLongW")
 	procGetLayeredWindowAttributes    = user32.NewProc("GetLayeredWindowAttributes")
 	procSetWindowPos                  = user32.NewProc("SetWindowPos")
 	procSetWindowDisplayAffinity      = user32.NewProc("SetWindowDisplayAffinity")
@@ -289,6 +290,7 @@ const (
 	HWND_MESSAGE                      = ^HWND(2)
 	SW_SHOWNORMAL                     = 1
 	SW_SHOWMAXIMIZED                  = 3
+	SW_SHOWNOACTIVATE                 = 4
 	SW_RESTORE                        = 9
 	SRCCOPY                           = 0x00CC0020
 	CAPTUREBLT                        = 0x40000000
@@ -317,10 +319,14 @@ const (
 	WS_EX_TRANSPARENT                 = 0x00000020
 	WS_EX_TOOLWINDOW                  = 0x00000080
 	WS_EX_LAYERED                     = 0x00080000
+	WS_EX_NOACTIVATE                  = 0x08000000
 	LWA_ALPHA                         = 0x00000002
 	HWND_TOPMOST                      = ^uintptr(0)
+	SWP_NOSIZE                        = 0x0001
+	SWP_NOMOVE                        = 0x0002
 	SWP_NOZORDER                      = 0x0004
 	SWP_NOACTIVATE                    = 0x0010
+	SWP_FRAMECHANGED                  = 0x0020
 	DI_NORMAL                         = 0x0003
 	WH_KEYBOARD_LL                    = 13
 	LLKHF_INJECTED                    = 0x10

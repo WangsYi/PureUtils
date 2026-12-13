@@ -224,6 +224,20 @@ func SetWindowBoundsPhysical(h HWND, r core.RectI, topmost bool) {
 		uintptr(int32(r.W)), uintptr(int32(r.H)), flags)
 }
 
+// SetWindowNoActivate marks a floating window as WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW
+// so showing or clicking it never steals foreground focus from the active app.
+func SetWindowNoActivate(h HWND) {
+	if h == 0 {
+		return
+	}
+	ex, _, _ := procGetWindowLongW.Call(uintptr(h), GWL_EXSTYLE)
+	next := ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+	if next != ex {
+		procSetWindowLongW.Call(uintptr(h), GWL_EXSTYLE, next)
+	}
+	procSetWindowPos.Call(uintptr(h), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_FRAMECHANGED)
+}
+
 func SendPaste() error {
 	scanV, _, _ := procMapVirtualKeyW.Call('V', MAPVK_VK_TO_VSC)
 	inputs := []Input{

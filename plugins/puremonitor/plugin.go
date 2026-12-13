@@ -60,6 +60,12 @@ type Plugin struct {
 	synthMu   sync.Mutex
 	synthSnap *collector.SystemSnapshot
 	synthInv  *collector.HardwareInventory
+
+	setupGuideMu  sync.Mutex
+	setupGuideFn  func()
+	fpsPermBusy   bool
+	fpsPermStatus string
+	fpsPermErr    string
 }
 
 // NewPlugin constructs an uninitialized PureMonitor plugin.
@@ -123,6 +129,8 @@ func (p *Plugin) Init(host purekit.Host) error {
 	p.overlays = ov
 	p.fpsPerm = fps.CheckFPSPermission()
 	p.mu.Unlock()
+
+	sMgr.AddOnChange(p.notifySetupGuideChange)
 
 	return nil
 }

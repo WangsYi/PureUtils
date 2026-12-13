@@ -123,3 +123,22 @@ func TestArchitectureImportBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestNoSystemNotifications(t *testing.T) {
+	root := repoRoot(t)
+	for _, sub := range []string{"internal", "plugins"} {
+		dir := filepath.Join(root, sub)
+		walkGoFiles(t, dir, func(path string) {
+			if strings.HasSuffix(path, "_test.go") {
+				return
+			}
+			src, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			if strings.Contains(string(src), "mygo.NewNotification") {
+				t.Errorf("file %s must not call OS mygo.NewNotification; use purekit.NotifyRich / App.NotifyRich instead", path)
+			}
+		})
+	}
+}

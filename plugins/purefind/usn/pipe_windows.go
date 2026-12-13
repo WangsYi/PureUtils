@@ -30,6 +30,7 @@ type PipeServer struct {
 
 	mu      sync.Mutex
 	started bool
+	readyCh chan error
 	closed  atomic.Bool
 	stopEv  windows.Handle
 	wg      sync.WaitGroup
@@ -104,6 +105,7 @@ func (s *PipeServer) ListenAndServe(ctx context.Context) error {
 	}
 	defer windows.CloseHandle(ioEv)
 
+	signaledReady := false
 	for {
 		if s.closed.Load() || ctx.Err() != nil {
 			return nil
@@ -126,6 +128,19 @@ func (s *PipeServer) ListenAndServe(ctx context.Context) error {
 		runtime.KeepAlive(pipePathPtr)
 		if cerr != nil {
 			return fmt.Errorf("CreateNamedPipe(%s): %w", s.pipeName, cerr)
+		}
+		if !signaledReady {
+			signaledReady = true
+			s.mu.Lock()
+			ch := s.readyCh
+			s.readyCh = nil
+			s.mu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- nil:
+				default:
+				}
+			}
 		}
 
 		if err := acceptNamedPipe(h, ioEv, stopEv); err != nil {
@@ -151,27 +166,26 @@ func (s *PipeServer) Start(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	ready := make(chan error, 1)
+	s.mu.Lock()
+	s.readyCh = ready
+	s.mu.Unlock()
 	go func() {
-		// Verify pipe name / permissions upfront is covered as soon as CreateNamedPipe runs.
-		_ = s.ListenAndServe(ctx)
-	}()
-	// Wait briefly until stopEv is initialized or pipe server starts listening.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		s.mu.Lock()
-		ok := s.started
-		s.mu.Unlock()
-		if ok {
-			select {
-			case err := <-ready:
-				return err
-			default:
-				return nil
-			}
+		err := s.ListenAndServe(ctx)
+		select {
+		case ready <- err:
+		default:
 		}
-		time.Sleep(5 * time.Millisecond)
+	}()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-ready:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
-	return nil
 }
 
 // Close signals the accept loop and all active pipe connections to stop.

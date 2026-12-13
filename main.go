@@ -61,14 +61,17 @@ func main() {
 	mygo.App.SetVersion(core.AppVersion)
 	mygo.App.SetLanguages("en", "zh-Hans")
 
-	if !mygo.App.RequestSingleInstanceLock() {
+	singleLock, acquired, lockErr := platform.AcquireSingleInstanceLock(appName, args)
+	if lockErr == nil && !acquired {
 		if req.COMServer {
 			if paths, ok := platform.ServeShellDropTargetOnce(platform.PureImageDropTargetCLSID, 5*time.Second); ok && len(paths) > 0 {
-				os.Args = append([]string{os.Args[0], "--view"}, paths...)
-				_ = mygo.App.RequestSingleInstanceLock()
+				_ = platform.ForwardSingleInstanceArgs(appName, append([]string{"--view"}, paths...))
 			}
 		}
 		return
+	}
+	if singleLock != nil {
+		defer singleLock.Close()
 	}
 
 	gpuInfo, softRender := platform.ConfigureSoftwareRendererIfNeeded()
@@ -115,19 +118,26 @@ func main() {
 		os.Exit(1)
 	}
 
-	mygo.App.OnSecondInstance(func(secondArgs []string, _ string) {
-		a.HandleArgs(secondArgs)
-	})
 	mygo.App.OnWindowAllClosed(func() {
 		if !a.ShouldStayInTray() {
 			mygo.App.Quit()
 		}
 	})
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
+		if singleLock != nil {
+			singleLock.Close()
+		}
 		a.Shutdown()
 	})
 	mygo.App.WhenReady(func() {
 		a.Start(args)
+		if singleLock != nil {
+			singleLock.SetHandler(func(secondArgs []string) {
+				mygo.RunOnMain(func() {
+					a.HandleArgs(secondArgs)
+				})
+			})
+		}
 	})
 
 	if err := mygo.App.Run(); err != nil {

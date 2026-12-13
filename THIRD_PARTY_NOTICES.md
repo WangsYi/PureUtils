@@ -26,6 +26,10 @@ PureUtils builds upon and bundles the following third-party open-source packages
 
 ## Prebuilt Native Libraries / 内置可选原生动态库
 
+- `pureocr_engine.dll` + `PP-OCRv5_mobile` `.mnn` models (optional user-initiated download by **PureShot**, stored under `<Home>/plugins/pureshot/ocr/`, never bundled in the base installer) — Windows x64 offline OCR engine loaded at runtime via pure-Go `syscall.LazyDLL` / `LoadLibrary` (`CGO_ENABLED=0`) and released automatically after idle timeout:
+  - Reproducible from source via [`tools/build-pureocr-engine/`](tools/build-pureocr-engine/src/lib.rs), [`tools/build-pureocr-engine/prepare_models.py`](tools/build-pureocr-engine/prepare_models.py), and [`.github/workflows/build-pureocr-engine.yml`](.github/workflows/build-pureocr-engine.yml).
+  - Combines **ocr-rs** (Apache-2.0), statically linked **Alibaba MNN** (Apache-2.0), and **PaddlePaddle PP-OCRv5 Mobile** models (Apache-2.0), all compatible with PureUtils' GNU AGPL-3.0 release. Full upstream notices are distributed alongside in `LICENSES-pureocr-engine.txt`.
+
 - `purerecord_engine.dll` (bundled when **PureRecord** is installed, fetched into `libs/recorder/purerecord_engine.dll`) — Unified Windows x64 screen recording & WeChat preset transcode library loaded at runtime via pure-Go `syscall.LazyDLL` (`CGO_ENABLED=0`) for zero-injection WGC/DXGI/GDI capture, WASAPI + Win10/11 Process Loopback audio, hardware H.264 (`h264_mf`), and palette GIF optimization:
   - Reproducible from source via [`tools/build-purerecord-engine/build.sh`](tools/build-purerecord-engine/build.sh) and [`.github/workflows/build-purerecord-engine.yml`](.github/workflows/build-purerecord-engine.yml).
   - Statically links trimmed encoder/filter builds of **FFmpeg** `n7.1.1` (GPL-2.0-or-later), **x264** (`stable`, GPL-2.0-or-later), and **zlib** `1.3.1` (zlib License), compatible with PureUtils' GNU AGPL-3.0 release. Full upstream license texts are distributed alongside in `LICENSES-purerecord-engine.txt`.

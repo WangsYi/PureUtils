@@ -1,6 +1,8 @@
 package purezip
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
@@ -92,7 +94,8 @@ func zipSettingsEqual(a, b config.PureZipConfig) bool {
 		a.NameEncoding == b.NameEncoding &&
 		a.OpenFolderAfterExtract == b.OpenFolderAfterExtract &&
 		a.CloseAfterExtract == b.CloseAfterExtract &&
-		a.ImagePreview == b.ImagePreview
+		a.ImagePreview == b.ImagePreview &&
+		strings.TrimSpace(a.DefaultExtractFolder) == strings.TrimSpace(b.DefaultExtractFolder)
 }
 
 func (v *settingsTabView) Dirty() bool {
@@ -150,6 +153,42 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			if sel.Changed() {
 				v.draft.NameEncoding = zipEncodingCode(v.zipEncLabel)
 			}
+		})
+		ui.Divider(c)
+		ui.Column(c).Gap(6).Children(func() {
+			ui.Text(c, i18n.S("默认解压目录（留空则使用压缩包所在目录）", "Default Extract Folder (blank = beside archive)")).FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Row(c).Gap(8).Children(func() {
+				ui.TextInput(c, &v.draft.DefaultExtractFolder).
+					Placeholder(i18n.S("留空：解压到压缩包所在位置", "Leave empty: extract beside archive")).
+					Grow(1).MinWidth(0).
+					Label(i18n.S("默认解压目录", "Default Extract Folder")).
+					Border(0, ui.Transparent).FocusRing(false)
+				ui.Button(c, i18n.S("浏览…", "Browse…")).Shrink(0).OnClick(func() {
+					if v.headless() {
+						return
+					}
+					go func() {
+						paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+							Title:       i18n.S("选择默认解压目录", "Select Default Extract Folder"),
+							Directory:   true,
+							DefaultPath: strings.TrimSpace(v.draft.DefaultExtractFolder),
+						})
+						mygo.RunOnMain(func() {
+							if err != nil {
+								v.status = i18n.S("选择目录失败: ", "Failed to select folder: ") + err.Error()
+							} else if len(paths) > 0 {
+								v.draft.DefaultExtractFolder = paths[0]
+								v.status = i18n.S("已选择默认解压目录", "Selected default extract folder")
+							}
+						})
+					}()
+				}).Border(0, ui.Transparent)
+				if !v.headless() && strings.TrimSpace(v.draft.DefaultExtractFolder) != "" {
+					ui.Button(c, i18n.S("打开目录", "Open Folder")).Shrink(0).OnClick(func() {
+						_ = mygo.Shell.OpenPath(strings.TrimSpace(v.draft.DefaultExtractFolder))
+					}).Border(0, ui.Transparent)
+				}
+			})
 		})
 		ui.Divider(c)
 		pureui.SettingRow(c, i18n.S("解压后打开文件夹", "Open Folder After Extract"), "", pal, func() {
