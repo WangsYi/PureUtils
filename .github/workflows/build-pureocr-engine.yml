@@ -98,7 +98,7 @@ jobs:
       - name: Run Windows Go FFI smoke test
         shell: pwsh
         run: |
-          go run tools/build-pureocr-engine/smoke_test.go -dir dist
+          go run tools/build-pureocr-engine/smoke.go -dir dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package 7z archive & SHA256SUMS.txt
