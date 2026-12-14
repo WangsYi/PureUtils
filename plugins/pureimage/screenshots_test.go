@@ -150,8 +150,10 @@ func TestGeneratePureImageScreenshots(t *testing.T) {
 	prefs := config.DefaultPureImageConfig()
 	prefs.ShowDetails = true
 	v := New(prefs, Callbacks{
-		Headless: true,
-		CanPin:   func() bool { return true },
+		Headless:   true,
+		CanPin:     func() bool { return true },
+		CanOCR:     func() bool { return true },
+		OnOCRImage: func(image.Image) {},
 	})
 	defer v.Shutdown()
 

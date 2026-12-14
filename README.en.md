@@ -29,10 +29,10 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 
 | Plugin | Module ID | Capabilities |
 |---|---|---|
-| **PureShot** | `capture` | Frozen region capture, smart window snapping, scrolling long capture (adaptive stitcher + Mica HUD), pixel magnifier (`C` silent hex copy), 9 vector annotation tools, double-click quick finish, always-on-top desktop pins |
+| **PureShot** | `capture` | Frozen region capture, smart window snapping, scrolling long capture (adaptive stitcher + Mica HUD), pixel magnifier (`C` silent hex copy), 9 vector annotation tools, double-click quick finish, always-on-top desktop pins, and built-in zero-bloat Windows offline OCR (`O` shortcut, optional mirror-downloaded **PP-OCRv5 + MNN** engine & local `.7z` import) |
 | **PureRecord (Beta)** | `record` | Lightweight region/window/fullscreen/game screen recording, live border indicator, mic + system audio mixing, and one-click WeChat GIF/MP4 preset export |
 | **PureClip** | `history` | Isolated SQLite (WAL) & SHA-1 content-addressed image blobs, instant in-memory multi-token search (`<1ms`), async thumbnail/preview decoding cache, filters/favorites, sensitive process exclusion, read-only legacy DB fallback |
-| **PureImage** | `viewer` | **40+ formats** (JPG, PNG, GIF, WebP, HEIC, AVIF, JPEG XL, 24 camera RAW formats & animations), native `pureimage_codecs.dll` SIMD codecs & JPEG DCT scaling, EXIF inspector, Windows Explorer **Spacebar quick preview** & `P` desktop pin |
+| **PureImage** | `viewer` | **40+ formats** (JPG, PNG, GIF, WebP, HEIC, AVIF, JPEG XL, 24 camera RAW formats & animations), native `pureimage_codecs.dll` SIMD codecs & JPEG DCT scaling, cursor-anchored mouse-wheel / touchpad pinch zoom & drag pan, EXIF inspector, Windows Explorer **Spacebar quick preview**, `P` desktop pin & `O` offline OCR |
 | **PureVideo** | `video` | Bundled Tier 1 trimmed **`libmpv` hardware decoding engine**, supporting 21 video formats (MP4, MKV, MOV, HEVC, FLV, WebM, etc.), external subtitles, frame-step, speed/loop controls, and HKCU file associations |
 | **PureZip** | `zip` | Pure-Go archive manager (read/write `ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.ZST`; read `RAR v4/v5` & single-file `GZ/BZ2/XZ/ZST`), folder tree, smart extract, AES-256 / `-mhe`, codepage switcher, Explorer cascading context menu & file associations |
 | **PureMonitor** | `monitor` | Taskbar strip & edge-docked collapsible floating pill (selectable metrics), full hardware & sensor dashboard (optional PawnIO/elevated helper, AMD ADL & NVML), and zero-injection ETW game FPS overlay |
@@ -43,7 +43,9 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 - **Global Context-Aware Launcher (`Alt+Space`)**: Instantly captures selected Windows Explorer items and clipboard contents to surface relevant actions (*Smart Extract*, *Open in PureImage*, *Pin to Desktop*) alongside full plugin, clipboard history, and PureFind file search (`f <query>` to boost files, `Ctrl+1–9` quick run).
 - **Live Component Hot-Toggle & Low-Level `Win+` Hotkey Takeover**: Enable/disable built-in modules cleanly in Settings without restarting—dynamically rebuilding tray items, hotkeys, launcher matchers, and Capability Bus registrations. Optional `WH_KEYBOARD_LL` takeover suppresses the Windows Start menu when rebinding `Win+...` chords.
 - **Full Bilingual i18n (`zh-CN` / `en-US`)**: Supports Simplified Chinese, English, and automatic OS language detection (`Auto`) across tray menus, Launcher, Settings, and all eight plugins—applying live without restart.
-- **Zero-Coupling Capability Bus (`pkg/purekit`)**: Plugins interact solely via strongly typed bus contracts (`clipboard.history`, `image.preview`, `image.pin`) and source-aware clipboard events, degrading gracefully whenever a sibling module is disabled or omitted.
+- **Windows 11 Mica UI & 5-Step Onboarding Wizard**: All windows and floating toolbars use adaptive Windows 11 Mica material (Obsidian dark / Porcelain light). The first-run wizard covers appearance/language, feature highlights, unified default save folders across five modules, mirror-first optional component downloads (`gh-proxy.org` → `hk.gh-proxy.org` → `ghfast.top` → `github.com`), and permissions/associations—automatically resuming the exact unfinished step across UAC elevation restarts (`--onboarding=<step>`).
+- **In-App Windows 11 Mica Notification Center**: Replaces all OS toast notifications with non-focus-stealing in-app Mica cards; clicking capture, recording, or archive completion alerts directly opens the file or reveals its folder.
+- **Zero-Coupling Capability Bus (`pkg/purekit`)**: Plugins interact solely via strongly typed bus contracts (`clipboard.history`, `image.preview`, `image.pin`, `image.ocr`) and source-aware clipboard events, degrading gracefully whenever a sibling module is disabled or omitted.
 
 ---
 
@@ -59,10 +61,15 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 | :---: | :---: |
 | ![PureClip History](docs/screenshots/history.png) | ![PureClip Compact](docs/screenshots/history-compact.png) |
 
-### Screenshot & Annotation (PureShot), Archive Manager (PureZip), Video Browser (PureVideo) & Monitor (PureMonitor)
-| PureShot Region & Annotations | PureZip Archive Manager | PureVideo Browser | PureMonitor Dashboard |
+### Screenshot & Annotation (PureShot), Image Viewer (PureImage), Archive Manager (PureZip) & Monitor (PureMonitor)
+| PureShot Region & Annotations | PureImage Viewer & EXIF | PureZip Archive Manager | PureMonitor Dashboard |
 | :---: | :---: | :---: | :---: |
-| ![PureShot Overlay](docs/screenshots/overlay.png) | ![PureZip Manager](docs/screenshots/zip.png) | ![PureVideo Player](docs/screenshots/video.png) | ![PureMonitor Dashboard](docs/screenshots/monitor.png) |
+| ![PureShot Overlay](docs/screenshots/overlay.png) | ![PureImage Viewer](docs/screenshots/viewer.png) | ![PureZip Manager](docs/screenshots/zip.png) | ![PureMonitor Dashboard](docs/screenshots/monitor.png) |
+
+### Offline OCR, Screen Recording (PureRecord), Instant Search (PureFind) & First-Run Onboarding
+| Screenshot & Viewer OCR | PureRecord Screen Capture | PureFind Instant Search | 5-Step Mica Onboarding |
+| :---: | :---: | :---: | :---: |
+| ![Offline OCR Window](docs/screenshots/ocr.png) | ![PureRecord Picker](docs/screenshots/record.png) | ![PureFind Search](docs/screenshots/find.png) | ![Onboarding Wizard](docs/screenshots/onboarding.png) |
 
 ---
 
@@ -115,14 +122,14 @@ Prerequisites: Windows 10/11 (x64) + **Go 1.27.3+** (no cgo, no Node, no WebView
 | `Ctrl+Alt+X` | Show / Hide All Desktop Pins | `--toggle-pins` |
 | `Ctrl+Shift+V` | Open Clipboard History Popup | `--history` |
 | `Alt+F` | Open PureFind Instant Global Search | `--find` |
-| Configurable | Scrolling Long Screenshot | `--capture-scroll` |
+| Configurable | Scrolling Long Screenshot / Capture & OCR | `--capture-scroll` / `--capture-ocr` |
 | Configurable | Region / Window / Screen / Game Recording (Beta) | `--record-region` / `--record-window` / `--record-screen` / `--record-game` |
 | Configurable | Open PureImage / Toggle Explorer Spacebar Preview | `--view [path]` / `--toggle-space-preview` |
 | Configurable | Open PureVideo Fast Video Browser | `--video [path]` |
 | Configurable | Open PureZip / Archive Operations | `--zip [path]` / `--extract-smart <file>` |
 | Configurable | Open PureMonitor Hardware Dashboard | `--monitor` |
 
-Additional CLI flags: `--settings`, `--toggle-monitoring`, `--extract-here`, `--extract-to`, `--extract-dialog`, `--compress`, `--compress-zip`, `--compress-7z`, `--test-archive`, `--background`, `--perf`, `--exit`, or pass an image/archive/folder path directly.
+Additional CLI flags: `--settings`, `--onboarding`, `--onboarding=<step>`, `--toggle-monitoring`, `--extract-here`, `--extract-to`, `--extract-dialog`, `--compress`, `--compress-zip`, `--compress-7z`, `--test-archive`, `--background`, `--perf`, `--exit`, or pass an image/archive/folder path directly.
 
 ---
 
@@ -150,7 +157,7 @@ main.go                       MyGo single-instance entry point, modules.json loa
 cmd/pureutils-usn/            PureFind background NTFS USN indexing service (PureUtilsUSN.exe)
 pkg/purekit/                  Reusable plugin SDK (Plugin/Host/Bus/Contracts, config, storage, clipboard, platform, ui, core)
 plugins/
-  ├─ pureshot/                Region capture, scrolling capture (scroll/), vector annotation baker (annotate/), and floating pins
+  ├─ pureshot/                Region capture, offline OCR (ocr/), scrolling capture (scroll/), vector annotation baker (annotate/), and floating pins
   ├─ purerecord/              Region/window/screen/game recording & WeChat preset export (engine/)
   ├─ pureclip/                Clipboard watcher, SQLite/blob storage, and fast search history UI
   ├─ pureimage/               40+ image/RAW codecs, EXIF, pureimage_codecs.dll native SIMD, Spacebar preview & HKCU associations
@@ -158,7 +165,7 @@ plugins/
   ├─ purezip/                 Pure-Go archive engine (archive/), Explorer shell integration (zipshell/)
   ├─ puremonitor/             Taskbar & floating overlays, hardware sensors & ETW game FPS HUD
   └─ purefind/                Instant global file & app search (NTFS MFT/USN engine, Pinyin matching & suite integration)
-internal/host/                Thin host shell (conditional builtin_*.go bridges, tray, hotkeys, launcher, settings, AST tests)
+internal/host/                Thin host shell (conditional builtin_*.go bridges, tray, hotkeys, launcher, settings, Mica onboarding, in-app Mica notifications, AST tests)
 installer/pureutils.iss       Inno Setup modular installer script
 docs/                         GitHub Pages showcase website, bilingual architecture docs & screenshots
 ```

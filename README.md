@@ -29,10 +29,10 @@
 
 | 插件 | 模块标识 | 核心能力 |
 |---|---|---|
-| **PureShot** | `capture` | 区域冻结框选、窗口智能锚点吸附、滚动长截图（自适应拼接 + Mica HUD）、取色放大镜（按 `C` 静默复制色值）、9 种矢量标注、双击快速导出、桌面悬浮贴图 |
+| **PureShot** | `capture` | 区域冻结框选、窗口智能锚点吸附、滚动长截图（自适应拼接 + Mica HUD）、取色放大镜（按 `C` 静默复制色值）、9 种矢量标注、双击快速导出、桌面悬浮贴图，以及内置零体积 Windows 离线 OCR（`O` 键识字，支持按需镜像下载 **PP-OCRv5 + MNN** 增强引擎与本地 `.7z` 导入） |
 | **PureRecord（测试）** | `record` | 区域 / 窗口 / 全屏 / 游戏轻量录屏、实时录制边框提示、麦克风与系统音频混录、WeChat GIF / MP4 一键直发预设 |
 | **PureClip** | `history` | 隔离 SQLite（WAL）与 SHA-1 内容寻址图片存储、内存预索引毫秒级多词即时搜索、异步缩略图与大图解码缓存、分类与收藏筛选、防敏进程忽略与回放粘贴、只读兼容旧库 |
-| **PureImage** | `viewer` | 支持 **40+ 图片格式**（JPG / PNG / GIF / WebP / HEIC / AVIF / JPEG XL / 24 种相机 RAW + 动图）、`pureimage_codecs.dll` 原生 SIMD 解码与 JPEG 硬件级缩放、EXIF 详情面板、资源管理器**空格秒开预览**与 `P` 键贴图 |
+| **PureImage** | `viewer` | 支持 **40+ 图片格式**（JPG / PNG / GIF / WebP / HEIC / AVIF / JPEG XL / 24 种相机 RAW + 动图）、`pureimage_codecs.dll` 原生 SIMD 解码与 JPEG 硬件级缩放、光标锚定鼠标滚轮 / 触控板捏合缩放与拖拽平移、EXIF 详情面板、资源管理器**空格秒开预览**、`P` 键贴图与 `O` 键离线 OCR 识字 |
 | **PureVideo** | `video` | 内置精简裁剪版 **`libmpv` 硬件解码内核**，开箱支持 21 种视频格式（MP4 / MKV / MOV / HEVC / FLV / WebM 等）、外挂字幕、逐帧步进、倍速、循环播放与文件关联 |
 | **PureZip** | `zip` | 纯 Go 多格式压缩与解压管理（读写 `ZIP / 7Z / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / TAR.ZST`，只读 `RAR v4/v5` 及单文件 `GZ/BZ2/XZ/ZST`）、树形导航、智能解压、多线程压缩、AES-256 / `-mhe`、资源管理器右键级联菜单与文件关联 |
 | **PureMonitor** | `monitor` | 任务栏状态条与边缘收起迷你悬浮胶囊（支持自选指标）、硬件规格与实时传感器面板（含可选 PawnIO / 提权采集及 AMD ADL / NVML）以及零注入 ETW 游戏 FPS 悬浮层 |
@@ -43,7 +43,9 @@
 - **`Alt+Space` 全局快捷启动器**：毫秒级呼出并自动捕获前景 Windows 资源管理器选中文件与当前剪贴板内容，上下文直达「智能解压 / 用 PureImage 查看 / 贴到桌面」，并支持跨插件功能、PureClip 历史即时搜索与 PureFind 全盘文件检索（`f 关键词` 置顶，`Ctrl+1–9` 快捷执行）。
 - **设置页实时热启停 & `Win+` 底层接管**：支持在统一设置中按模块运行时启用/停用插件并动态刷新托盘、热键、启动器与 Bus 能力代次；可选底层键盘钩子（`WH_KEYBOARD_LL`）接管 `Win+...` 组合键并抑制开始菜单弹出。
 - **全套中英双语国际化（实时切换）**：支持简体中文（`zh-CN`）、英文（`en-US`）与系统语言自动识别（`Auto`），覆盖托盘菜单、启动器、设置中心与全部八大插件界面，保存后无需重启立即生效。
-- **跨插件零耦合协作**：通过 `pkg/purekit` Capability Bus（`clipboard.history` / `image.preview` / `image.pin`）与来源感知剪贴板总线按需联动，任意禁用或裁剪组件均自动优雅降级。
+- **Windows 11 Mica 全界面与五步首次使用引导**：所有窗口与悬浮栏均采用 Windows 11 Mica 材质（Obsidian 深色 / Porcelain 浅色自适应）；首次使用引导覆盖外观语言、八大功能速览、五模块默认保存路径统一配置、扩展组件自动镜像加速下载（`gh-proxy.org` → `hk.gh-proxy.org` → `ghfast.top` → `github.com`）与权限/文件关联，且支持管理员提权重启后自动续接未完成步骤（`--onboarding=<step>`）。
+- **应用内 Mica 通知中心全面接管**：移除全部系统弹窗通知，改由轻量免抢焦点的应用内 Mica 通知中心统一承接；截图、录屏与压缩包导出完成后，点击通知即可直接打开文件或定位所在目录。
+- **跨插件零耦合协作**：通过 `pkg/purekit` Capability Bus（`clipboard.history` / `image.preview` / `image.pin` / `image.ocr`）与来源感知剪贴板总线按需联动，任意禁用或裁剪组件均自动优雅降级。
 
 ---
 
@@ -59,10 +61,15 @@
 | :---: | :---: |
 | ![剪贴板历史双栏](docs/screenshots/history.png) | ![剪贴板精简浮窗](docs/screenshots/history-compact.png) |
 
-### 截图与矢量标注（PureShot）、压缩管理（PureZip）、视频浏览（PureVideo）与硬件监控（PureMonitor）
-| 截图选区与标注 | 压缩文件管理 | 极速视频浏览 | 硬件与传感器监控 |
+### 截图与矢量标注（PureShot）、压缩管理（PureZip）、看图（PureImage）与硬件监控（PureMonitor）
+| 截图选区与标注 | 看图与 EXIF 面板 | 压缩文件管理 | 硬件与传感器监控 |
 | :---: | :---: | :---: | :---: |
-| ![截图与标注](docs/screenshots/overlay.png) | ![PureZip 压缩管理](docs/screenshots/zip.png) | ![PureVideo 视频浏览](docs/screenshots/video.png) | ![PureMonitor 硬件监控](docs/screenshots/monitor.png) |
+| ![截图与标注](docs/screenshots/overlay.png) | ![PureImage 看图器](docs/screenshots/viewer.png) | ![PureZip 压缩管理](docs/screenshots/zip.png) | ![PureMonitor 硬件监控](docs/screenshots/monitor.png) |
+
+### 离线 OCR、轻量录屏（PureRecord）、全盘检索（PureFind）与首次引导
+| 截图与看图离线 OCR | PureRecord 轻量录屏 | PureFind 全盘秒搜 | 五步 Mica 首次引导 |
+| :---: | :---: | :---: | :---: |
+| ![离线 OCR 窗口](docs/screenshots/ocr.png) | ![PureRecord 录屏](docs/screenshots/record.png) | ![PureFind 全盘搜索](docs/screenshots/find.png) | ![首次使用引导](docs/screenshots/onboarding.png) |
 
 ---
 
@@ -115,14 +122,14 @@
 | `Ctrl+Alt+X` | 隐藏 / 显示所有悬浮贴图 | `--toggle-pins` |
 | `Ctrl+Shift+V` | 打开剪贴板历史面板 | `--history` |
 | `Alt+F` | 打开 PureFind 全盘极速搜索 | `--find` |
-| 按需配置 | 滚动长截图 | `--capture-scroll` |
+| 按需配置 | 滚动长截图 / 截图文字识别 OCR | `--capture-scroll` / `--capture-ocr` |
 | 按需配置 | 区域 / 窗口 / 全屏 / 游戏录屏（测试） | `--record-region` / `--record-window` / `--record-screen` / `--record-game` |
 | 按需配置 | 打开 PureImage 看图 / 切换空格预览 | `--view [路径]` / `--toggle-space-preview` |
 | 按需配置 | 打开 PureVideo 极速视频浏览 | `--video [路径]` |
 | 按需配置 | 打开 PureZip / 压缩与解压命令 | `--zip [路径]` / `--extract-smart <文件>` |
 | 按需配置 | 打开 PureMonitor 硬件与系统监控 | `--monitor` |
 
-其他常用参数：`--settings`、`--toggle-monitoring`、`--extract-here`、`--extract-to`、`--extract-dialog`、`--compress`、`--compress-zip`、`--compress-7z`、`--test-archive`、`--background`、`--perf`、`--exit`；直接传入文件或目录路径也可自动路由打开。
+其他常用参数：`--settings`、`--onboarding` / `--onboarding=<step>`、`--toggle-monitoring`、`--extract-here`、`--extract-to`、`--extract-dialog`、`--compress`、`--compress-zip`、`--compress-7z`、`--test-archive`、`--background`、`--perf`、`--exit`；直接传入文件或目录路径也可自动路由打开。
 
 ---
 
@@ -150,7 +157,7 @@ main.go                       MyGo 单实例入口、modules.json 读取与宿�
 cmd/pureutils-usn/            PureFind 后台 NTFS USN 索引服务可执行入口（PureUtilsUSN.exe）
 pkg/purekit/                  可复用核心插件 SDK（Plugin/Host/Bus/Contracts、config、storage、clipboard、platform、ui、core）
 plugins/
-  ├─ pureshot/                截图、滚动长截图（scroll/）、9 种矢量标注（annotate/）与桌面贴图
+  ├─ pureshot/                截图、离线 OCR（ocr/）、滚动长截图（scroll/）、9 种矢量标注（annotate/）与桌面贴图
   ├─ purerecord/              区域/窗口/全屏/游戏轻量录屏与 WeChat 预设导出（engine/）
   ├─ pureclip/                剪贴板监控、仓储与 Ditto 风格检索面板
   ├─ pureimage/               40+ 格式解码、EXIF、pureimage_codecs.dll 原生加速、空格预览与关联
@@ -158,7 +165,7 @@ plugins/
   ├─ purezip/                 纯 Go 压缩引擎（archive/）、右键与关联（zipshell/）
   ├─ puremonitor/             任务栏与悬浮监控、硬件传感器采集及 ETW 游戏帧率 HUD
   └─ purefind/                全盘文件与应用极速搜索（NTFS MFT/USN 引擎、拼音检索与预览联动）
-internal/host/                薄宿主外壳（条件编译注册桥 builtin_*.go、托盘、热键、启动器、统一设置与架构测试）
+internal/host/                薄宿主外壳（条件编译注册桥 builtin_*.go、托盘、热键、启动器、设置、Mica 首次引导、应用内 Mica 通知中心与架构测试）
 installer/pureutils.iss       Inno Setup 模块化安装脚本
 docs/                         宣传主页（GitHub Pages）、中英文架构文档与截图资源
 ```
