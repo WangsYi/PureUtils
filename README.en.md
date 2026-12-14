@@ -75,7 +75,7 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 
 ## Installation
 
-- Download the modular installer `PureUtils-1.10.1-setup.exe` (with bundled trimmed `libmpv-2.dll`, source-built `pureimage_codecs.dll`, and `purerecord_engine.dll`) from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases).
+- Download the modular installer `PureUtils-1.10.2-setup.exe` (with bundled trimmed `libmpv-2.dll`, source-built `pureimage_codecs.dll`, and `purerecord_engine.dll`) from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases).
 - Installs per-user (`%LOCALAPPDATA%\Programs\PureUtils`, no UAC required) with customizable components: **Full Suite / PureShot+PureClip / PureImage only / PureVideo only / PureZip only**, `PureRecord`, `PureMonitor`, `PureFind`, Explorer context menus, and HKCU file associations.
 
 ---
