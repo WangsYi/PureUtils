@@ -1202,3 +1202,151 @@ func TestPinHUDOCRButtonAndTextPinExclusion(t *testing.T) {
 		t.Fatal("did not expect Extract Text button in EN text pin HUD")
 	}
 }
+
+func TestImagePinUnlimitedZoomAndViewportPan(t *testing.T) {
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	tall := image.NewRGBA(image.Rect(0, 0, 800, 6000))
+	pin := &pinWindow{
+		plugin:       p,
+		img:          tall,
+		bitmap:       ui.NewBitmap(tall),
+		zoom:         0.15,
+		natW:         800,
+		natH:         6000,
+		width:        120,
+		height:       900,
+		scale:        1,
+		opacity:      0.9,
+		alwaysOnTop:  true,
+		maxViewportW: 1200,
+		maxViewportH: 900,
+	}
+	if pin.canPan() {
+		t.Fatal("initial fitted tall pin should not require panning")
+	}
+	if pct := pin.zoomPercent(); pct != 15 {
+		t.Fatalf("initial zoomPercent = %d, want 15", pct)
+	}
+
+	// Zoom to 100% (factor = 1 / 0.15) via zoomByAt around center: window widens to 800, height stays 900, panY centers.
+	pin.zoomByAt(1.0/0.15, 60, 450)
+	if pct := pin.zoomPercent(); pct != 100 {
+		t.Fatalf("at 100%% zoomPercent = %d, want 100", pct)
+	}
+	if pin.width != 800 || pin.height != 900 {
+		t.Fatalf("at 100%% window size = %dx%d, want 800x900", pin.width, pin.height)
+	}
+	if !pin.canPan() {
+		t.Fatal("expected canPan()=true at 100%% for 800x6000 image in 800x900 viewport")
+	}
+	src100, dst100 := pin.imageDrawRects(ui.Rect{W: float32(pin.width), H: float32(pin.height)})
+	if math.Abs(float64(dst100.W/src100.W)-float64(dst100.H/src100.H)) > 1e-3 {
+		t.Fatalf("100%% draw aspect mismatch: src=%+v dst=%+v", src100, dst100)
+	}
+
+	// Zoom repeatedly past 500% and 2500% with zero upper cap using InputScroll & InputZoom.
+	for range 20 {
+		pin.handleInput(ui.InputEvent{Kind: ui.InputScroll, X: 400, Y: 450, DY: -60})
+	}
+	pin.handleInput(ui.InputEvent{Kind: ui.InputZoom, X: 600, Y: 450, Scale: 2.0})
+	if pct := pin.zoomPercent(); pct < 2000 {
+		t.Fatalf("expected unlimited zoom >= 2000%%, got %d%%", pct)
+	}
+	if pin.width != 1200 || pin.height != 900 {
+		t.Fatalf("window must stay bounded to viewport 1200x900 at high zoom, got %dx%d", pin.width, pin.height)
+	}
+	srcHi, dstHi := pin.imageDrawRects(ui.Rect{W: float32(pin.width), H: float32(pin.height)})
+	if math.Abs(float64(dstHi.W/srcHi.W)-float64(dstHi.H/srcHi.H)) > 1e-3 {
+		t.Fatalf("high-zoom draw aspect mismatch: src=%+v dst=%+v", srcHi, dstHi)
+	}
+
+	// Verify dynamic HUD expansion handles wide "2500% · 90%" badge cleanly in UI tester.
+	i18n.SetPreference(i18n.PrefEN)
+	i18n.Set(i18n.LangEN)
+	hiW, hiH := pin.hudSize()
+	if hiW <= pinHUDOpacityWidth+pinHUDOCRWidthDelta {
+		t.Fatalf("expected expanded HUD width for high-zoom badge %q, got %d", pin.hudBadgeText(), hiW)
+	}
+	hudT := ui.NewTester(pin.hudView, hiW, hiH)
+	hudT.SetDark(true)
+	hudT.Frame()
+	if rect, ok := hudT.Find("Extract Text"); !ok || rect.X+rect.W > float32(hiW) {
+		t.Fatalf("Extract Text clipped at high zoom: ok=%v rect=%+v hiW=%d", ok, rect, hiW)
+	}
+
+	// Pan via left-drag, Shift+Scroll (including Windows Shift+wheel DX mapping), and keyboard shortcuts.
+	_, scaledH := pin.scaledImageSize()
+	maxPanY := scaledH - float64(pin.height)
+	pin.panBy(0, -1e9) // reset to top
+	if pin.panY != 0 {
+		t.Fatalf("expected panY=0 after clamping to top, got %v", pin.panY)
+	}
+	if !pin.handleInput(ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: 200, Y: 400}) || !pin.panning {
+		t.Fatal("expected left-down on pannable pin to start panning")
+	}
+	pin.handleInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 140, Y: 250})
+	if pin.panY <= 0 || pin.panX <= 0 {
+		t.Fatalf("expected positive panX/panY after dragging toward bottom-right content, got (%v, %v)", pin.panX, pin.panY)
+	}
+	pin.handleInput(ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: 140, Y: 250})
+	if pin.panning {
+		t.Fatal("expected panning=false after pointer up")
+	}
+
+	prevY := pin.panY
+	pin.handleInput(ui.InputEvent{Kind: ui.InputScroll, Mods: ui.Shift, X: 200, Y: 200, DY: 100})
+	if pin.panY <= prevY {
+		t.Fatalf("expected Shift+Scroll DY>0 to pan down: before=%v after=%v", prevY, pin.panY)
+	}
+
+	// Render pin view in tester and exercise keyboard pan shortcuts.
+	vt := ui.NewTester(pin.view, pin.width, pin.height)
+	vt.SetDark(true)
+	vt.Frame()
+	vt.Key(0, ui.KeyEnd)
+	if math.Abs(pin.panY-maxPanY) > 1 {
+		t.Fatalf("KeyEnd panY = %v, want %v", pin.panY, maxPanY)
+	}
+	vt.Key(0, ui.KeyHome)
+	if pin.panY != 0 {
+		t.Fatalf("KeyHome panY = %v, want 0", pin.panY)
+	}
+	vt.Key(0, ui.KeyPageDown)
+	if pin.panY <= 0 {
+		t.Fatalf("KeyPageDown panY = %v, want > 0", pin.panY)
+	}
+	vt.Key(0, ui.KeyDown)
+	afterDown := pin.panY
+	if afterDown <= 0 {
+		t.Fatalf("KeyDown panY = %v, want > 0", afterDown)
+	}
+
+	// Shift+horizontal wheel maps to vertical pan when width fits viewport (at 100% width=800 <= 1200).
+	pin.actualSize()
+	if pin.zoomPercent() != 100 || pin.width != 800 || pin.height != 900 || pin.panY != 0 {
+		t.Fatalf("actualSize() state unexpected: zoom=%d%% size=%dx%d panY=%v", pin.zoomPercent(), pin.width, pin.height, pin.panY)
+	}
+	pin.handleInput(ui.InputEvent{Kind: ui.InputScroll, Mods: ui.Shift, X: 200, Y: 200, DX: 80, DY: 0})
+	if pin.panY <= 0 {
+		t.Fatalf("expected Shift+horizontal scroll to pan vertically when width fits, panY=%v", pin.panY)
+	}
+
+	// Fit to screen restores non-panning overview fit.
+	pin.fitToScreen()
+	if pin.canPan() || pin.panX != 0 || pin.panY != 0 || pin.width > 1200 || pin.height > 900 {
+		t.Fatalf("fitToScreen() failed to restore non-panning fit: canPan=%v pan=(%v,%v) size=%dx%d", pin.canPan(), pin.panX, pin.panY, pin.width, pin.height)
+	}
+}

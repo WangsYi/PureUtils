@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -58,6 +59,16 @@ type pinWindow struct {
 	dragging        bool
 	dragStartCursor mygo.Point
 	dragStartBounds mygo.Rectangle
+
+	panX            float64
+	panY            float64
+	panning         bool
+	panStartX       float32
+	panStartY       float32
+	panStartOffsetX float64
+	panStartOffsetY float64
+	maxViewportW    int
+	maxViewportH    int
 
 	hudWin        *mygo.Window
 	hudVisible    bool
@@ -111,7 +122,8 @@ func (a *Plugin) ShowPinImageAt(img image.Image, cascade int) {
 	if a.headless() {
 		p := &pinWindow{
 			plugin: a, img: img,
-			natW: natW, natH: natH, width: w, height: h, scale: scale,
+			zoom:        float64(w) / math.Max(float64(natW)/scale, 1),
+			natW:        natW, natH: natH, width: w, height: h, scale: scale,
 			opacity: s.Pins.Opacity, alwaysOnTop: s.Pins.AlwaysOnTop,
 		}
 		a.pins[p] = true
@@ -132,7 +144,8 @@ func (a *Plugin) ShowPinImageAt(img image.Image, cascade int) {
 	}
 	p := &pinWindow{
 		plugin: a, img: img, bitmap: ui.NewBitmap(img),
-		natW: natW, natH: natH, width: w, height: h, scale: scale,
+		zoom:        float64(w) / math.Max(float64(natW)/scale, 1),
+		natW:        natW, natH: natH, width: w, height: h, scale: scale,
 		opacity: s.Pins.Opacity, alwaysOnTop: s.Pins.AlwaysOnTop,
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
@@ -316,8 +329,35 @@ func (p *pinWindow) view(c *ui.Context) {
 	if p.canOCR() && c.Shortcut(0, ui.KeyO) {
 		p.ocrImage()
 	}
+	if p.canPan() {
+		stepY := math.Max(60, float64(p.height)*0.8)
+		switch {
+		case c.Shortcut(0, ui.KeyUp):
+			p.panBy(0, -60)
+		case c.Shortcut(0, ui.KeyDown):
+			p.panBy(0, 60)
+		case c.Shortcut(0, ui.KeyLeft):
+			p.panBy(-60, 0)
+		case c.Shortcut(0, ui.KeyRight):
+			p.panBy(60, 0)
+		case c.Shortcut(0, ui.KeyPageUp):
+			p.panBy(0, -stepY)
+		case c.Shortcut(0, ui.KeyPageDown):
+			p.panBy(0, stepY)
+		case c.Shortcut(0, ui.KeyHome):
+			p.panBy(0, -1e9)
+		case c.Shortcut(0, ui.KeyEnd):
+			p.panBy(0, 1e9)
+		}
+	}
 
-	root := ui.Box(c).Fill().Cursor(ui.CursorMove).HandleInput(p.handleInput)
+	cursor := ui.CursorMove
+	if p.panning {
+		cursor = ui.CursorGrabbing
+	} else if p.canPan() {
+		cursor = ui.CursorGrab
+	}
+	root := ui.Box(c).Fill().Cursor(cursor).HandleInput(p.handleInput)
 	root.ContextMenu(func(m *ui.Menu) {
 		if isText {
 			if m.Item(i18n.S("复制文本", "Copy Text")).Chosen() {
@@ -336,6 +376,11 @@ func (p *pinWindow) view(c *ui.Context) {
 		}
 		if m.Item(i18n.S("实际大小", "Actual Size")).Chosen() {
 			p.actualSize()
+		}
+		if !isText {
+			if m.Item(i18n.S("适配屏幕", "Fit to Screen")).Chosen() {
+				p.fitToScreen()
+			}
 		}
 		if p.canOCR() {
 			if m.Item(i18n.S("提取文字 (OCR)", "Extract Text (OCR)")).Shortcut(0, ui.KeyO).Chosen() {
@@ -385,7 +430,33 @@ func (p *pinWindow) view(c *ui.Context) {
 		} else {
 			painter.Fill(r, ui.RGB(0, 0, 0), 0)
 			if p.bitmap != nil {
-				painter.Image(p.bitmap, r, ui.Contain)
+				src, dst := p.imageDrawRects(r)
+				painter.ImageRegion(p.bitmap, src, dst, ui.ImageOptions{})
+			}
+			if p.canPan() {
+				sw, sh := p.scaledImageSize()
+				if sh > float64(r.H)+0.5 {
+					trackH := math.Max(1, float64(r.H)-12)
+					thumbH := math.Max(18, trackH*(float64(r.H)/sh))
+					if thumbH > trackH {
+						thumbH = trackH
+					}
+					maxPanY := math.Max(1, sh-float64(r.H))
+					ratioY := math.Max(0, math.Min(1, p.panY/maxPanY))
+					ty := float64(r.Y) + 6 + ratioY*(trackH-thumbH)
+					painter.Fill(ui.Rect{X: r.X + r.W - 5, Y: float32(ty), W: 3, H: float32(thumbH)}, ui.RGBA(255, 255, 255, 0.42), 1.5)
+				}
+				if sw > float64(r.W)+0.5 {
+					trackW := math.Max(1, float64(r.W)-12)
+					thumbW := math.Max(18, trackW*(float64(r.W)/sw))
+					if thumbW > trackW {
+						thumbW = trackW
+					}
+					maxPanX := math.Max(1, sw-float64(r.W))
+					ratioX := math.Max(0, math.Min(1, p.panX/maxPanX))
+					tx := float64(r.X) + 6 + ratioX*(trackW-thumbW)
+					painter.Fill(ui.Rect{X: float32(tx), Y: r.Y + r.H - 5, W: float32(thumbW), H: 3}, ui.RGBA(255, 255, 255, 0.42), 1.5)
+				}
 			}
 			border := p.plugin.Config().Pins.BorderThickness
 			if border > 0 {
@@ -434,11 +505,16 @@ func (p *pinWindow) hudBadgeText() string {
 
 func (p *pinWindow) hudSize() (int, int) {
 	w := pinHUDStandardWidth
+	baseline := 4
 	if p.opacity < 0.995 {
 		w = pinHUDOpacityWidth
+		baseline = 10
 	}
 	if p.canOCR() {
 		w += pinHUDOCRWidthDelta
+	}
+	if extra := utf8.RuneCountInString(p.hudBadgeText()) - baseline; extra > 0 {
+		w += extra * 8
 	}
 	return w, pinHUDHeight
 }
@@ -622,6 +698,110 @@ func boolFloat(b bool) float32 {
 	return 0
 }
 
+func (p *pinWindow) imageBaseSize() (float64, float64) {
+	if p.natW <= 0 || p.natH <= 0 {
+		return math.Max(float64(p.width), 48), math.Max(float64(p.height), 48)
+	}
+	scale := p.scale
+	if scale <= 0 {
+		scale = 1
+	}
+	return math.Max(float64(p.natW)/scale, 1), math.Max(float64(p.natH)/scale, 1)
+}
+
+func (p *pinWindow) currentImageZoom() float64 {
+	if p.zoom > 0 && !math.IsNaN(p.zoom) && !math.IsInf(p.zoom, 0) {
+		return p.zoom
+	}
+	baseW, _ := p.imageBaseSize()
+	if baseW <= 0 || p.width <= 0 {
+		return 1
+	}
+	return float64(p.width) / baseW
+}
+
+func (p *pinWindow) scaledImageSize() (float64, float64) {
+	baseW, baseH := p.imageBaseSize()
+	z := p.currentImageZoom()
+	return baseW * z, baseH * z
+}
+
+func (p *pinWindow) viewportMaxSize() (int, int) {
+	if p.maxViewportW > 0 && p.maxViewportH > 0 {
+		return p.maxViewportW, p.maxViewportH
+	}
+	if p.win != nil {
+		b := p.win.Bounds()
+		d := mygo.Screen.DisplayNearestPoint(mygo.Point{X: b.X, Y: b.Y})
+		if d.WorkArea.Width > 0 && d.WorkArea.Height > 0 {
+			return max(120, d.WorkArea.Width*9/10), max(120, d.WorkArea.Height*9/10)
+		}
+	}
+	return 1728, 972
+}
+
+func (p *pinWindow) canPan() bool {
+	if p.text != "" || p.natW <= 0 || p.natH <= 0 {
+		return false
+	}
+	sw, sh := p.scaledImageSize()
+	return sw > float64(p.width)+0.5 || sh > float64(p.height)+0.5
+}
+
+func (p *pinWindow) clampPan() {
+	sw, sh := p.scaledImageSize()
+	maxX := math.Max(0, sw-float64(p.width))
+	maxY := math.Max(0, sh-float64(p.height))
+	p.panX = math.Max(0, math.Min(maxX, p.panX))
+	p.panY = math.Max(0, math.Min(maxY, p.panY))
+}
+
+func (p *pinWindow) panBy(dx, dy float64) {
+	p.panX += dx
+	p.panY += dy
+	p.clampPan()
+	p.invalidate()
+}
+
+func (p *pinWindow) imageDrawRects(r ui.Rect) (ui.Rect, ui.Rect) {
+	sw, sh := p.scaledImageSize()
+	natW := float64(max(p.natW, 1))
+	natH := float64(max(p.natH, 1))
+	viewW := math.Max(float64(r.W), 1)
+	viewH := math.Max(float64(r.H), 1)
+
+	var srcX, srcW, dstX, dstW float64
+	if sw <= viewW+0.5 {
+		srcX = 0
+		srcW = natW
+		dstW = sw
+		dstX = float64(r.X) + (viewW-sw)/2
+	} else {
+		px := math.Max(0, math.Min(sw-viewW, p.panX))
+		srcX = px / sw * natW
+		srcW = viewW / sw * natW
+		dstX = float64(r.X)
+		dstW = viewW
+	}
+
+	var srcY, srcH, dstY, dstH float64
+	if sh <= viewH+0.5 {
+		srcY = 0
+		srcH = natH
+		dstH = sh
+		dstY = float64(r.Y) + (viewH-sh)/2
+	} else {
+		py := math.Max(0, math.Min(sh-viewH, p.panY))
+		srcY = py / sh * natH
+		srcH = viewH / sh * natH
+		dstY = float64(r.Y)
+		dstH = viewH
+	}
+
+	return ui.Rect{X: float32(srcX), Y: float32(srcY), W: float32(srcW), H: float32(srcH)},
+		ui.Rect{X: float32(dstX), Y: float32(dstY), W: float32(dstW), H: float32(dstH)}
+}
+
 func (p *pinWindow) zoomPercent() int {
 	if p.text != "" {
 		z := p.zoom
@@ -633,27 +813,30 @@ func (p *pinWindow) zoomPercent() int {
 	if p.natW <= 0 {
 		return 100
 	}
-	scale := p.scale
-	if scale <= 0 {
-		scale = 1
-	}
-	baseW := float64(p.natW) / scale
-	if baseW <= 0 {
-		return 100
-	}
-	return int(math.Round(float64(p.width) / baseW * 100))
+	return int(math.Round(p.currentImageZoom() * 100))
 }
 
 func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
 	switch ev.Kind {
 	case ui.InputPointerDown:
-		if ev.Button != 0 {
-			return false
-		}
-		if ev.Clicks >= 2 {
+		if ev.Button == 0 && ev.Clicks >= 2 {
+			p.panning = false
 			p.dragging = false
 			p.closeWindow()
 			return true
+		}
+		if ev.Button == 0 && p.canPan() && ev.Mods&ui.Ctrl == 0 {
+			p.panning = true
+			p.hideHUDImmediate()
+			p.panStartX = ev.X
+			p.panStartY = ev.Y
+			p.panStartOffsetX = p.panX
+			p.panStartOffsetY = p.panY
+			p.invalidate()
+			return true
+		}
+		if ev.Button != 0 && ev.Button != 1 {
+			return false
 		}
 		if p.win != nil {
 			p.dragging = true
@@ -663,6 +846,13 @@ func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
 		}
 		return true
 	case ui.InputPointerMove:
+		if p.panning {
+			p.panX = p.panStartOffsetX - float64(ev.X-p.panStartX)
+			p.panY = p.panStartOffsetY - float64(ev.Y-p.panStartY)
+			p.clampPan()
+			p.invalidate()
+			return true
+		}
 		if p.dragging && p.win != nil {
 			c := mygo.Screen.CursorScreenPoint()
 			dx, dy := int(c.X)-int(p.dragStartCursor.X), int(c.Y)-int(p.dragStartCursor.Y)
@@ -674,6 +864,12 @@ func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
 		}
 		return false
 	case ui.InputPointerUp:
+		if p.panning {
+			p.panning = false
+			p.invalidate()
+			p.scheduleHUDSync()
+			return true
+		}
 		if p.dragging {
 			p.dragging = false
 			p.scheduleHUDSync()
@@ -685,6 +881,15 @@ func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
 			p.adjustOpacity(-float64(ev.DY) * 0.001)
 			return true
 		}
+		if ev.Mods&ui.Shift != 0 && p.canPan() {
+			sw, _ := p.scaledImageSize()
+			dx, dy := float64(ev.DX)*1.5, float64(ev.DY)*1.5
+			if dy == 0 && dx != 0 && sw <= float64(p.width)+0.5 {
+				dy, dx = dx, 0
+			}
+			p.panBy(dx, dy)
+			return true
+		}
 		factor := 1 - float64(ev.DY)*0.005
 		if factor < 0.5 {
 			factor = 0.5
@@ -692,8 +897,14 @@ func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
 		if factor > 2 {
 			factor = 2
 		}
-		p.zoomBy(factor)
+		p.zoomByAt(factor, float64(ev.X), float64(ev.Y))
 		return true
+	case ui.InputZoom:
+		if ev.Scale > 0 && ev.Scale != 1 {
+			p.zoomByAt(float64(ev.Scale), float64(ev.X), float64(ev.Y))
+			return true
+		}
+		return false
 	}
 	return false
 }
@@ -713,7 +924,11 @@ func (p *pinWindow) adjustOpacity(delta float64) {
 }
 
 func (p *pinWindow) zoomBy(factor float64) {
-	if factor <= 0 {
+	p.zoomByAt(factor, -1, -1)
+}
+
+func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
+	if factor <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
 		return
 	}
 	if p.text != "" {
@@ -729,34 +944,64 @@ func (p *pinWindow) zoomBy(factor float64) {
 		p.setBoundsSize(w, h)
 		return
 	}
-	var w, h int
-	if p.natW > 0 && p.natH > 0 {
-		newW := float64(p.width) * factor
-		newH := newW * float64(p.natH) / float64(p.natW)
-		if newW < 48 || newH < 48 {
-			up := math.Max(48/math.Max(newW, 1), 48/math.Max(newH, 1))
-			newW *= up
-			newH *= up
-		}
-		maxW, maxH := 3840.0, 2160.0
-		if p.win != nil {
-			d := mygo.Screen.DisplayNearestPoint(mygo.Point{X: p.win.Bounds().X, Y: p.win.Bounds().Y})
-			if d.WorkArea.Width > 0 && d.WorkArea.Height > 0 {
-				maxW = float64(d.WorkArea.Width) * 1.5
-				maxH = float64(d.WorkArea.Height) * 1.5
-			}
-		}
-		if newW > maxW || newH > maxH {
-			down := math.Min(maxW/newW, maxH/newH)
-			newW *= down
-			newH *= down
-		}
-		w, h = int(math.Round(newW)), int(math.Round(newH))
-	} else {
-		w = max(48, int(math.Round(float64(p.width)*factor)))
-		h = max(48, int(math.Round(float64(p.height)*factor)))
+	if p.natW <= 0 || p.natH <= 0 {
+		w := max(48, int(math.Round(float64(p.width)*factor)))
+		h := max(48, int(math.Round(float64(p.height)*factor)))
+		p.setBoundsSize(w, h)
+		return
 	}
-	p.setBoundsSize(w, h)
+
+	oldZ := p.currentImageZoom()
+	baseW, baseH := p.imageBaseSize()
+	oldSW, oldSH := baseW*oldZ, baseH*oldZ
+	oldW, oldH := float64(max(p.width, 1)), float64(max(p.height, 1))
+
+	if anchorX < 0 || anchorX > oldW {
+		anchorX = oldW / 2
+	}
+	if anchorY < 0 || anchorY > oldH {
+		anchorY = oldH / 2
+	}
+
+	var normX, normY float64
+	if oldSW <= oldW+0.5 {
+		padX := (oldW - oldSW) / 2
+		normX = (anchorX - padX) / math.Max(oldSW, 1)
+	} else {
+		normX = (p.panX + anchorX) / math.Max(oldSW, 1)
+	}
+	if oldSH <= oldH+0.5 {
+		padY := (oldH - oldSH) / 2
+		normY = (anchorY - padY) / math.Max(oldSH, 1)
+	} else {
+		normY = (p.panY + anchorY) / math.Max(oldSH, 1)
+	}
+	normX = math.Max(0, math.Min(1, normX))
+	normY = math.Max(0, math.Min(1, normY))
+
+	minZ := math.Min(1.0, 48.0/math.Max(math.Min(baseW, baseH), 1))
+	nextZ := oldZ * factor
+	if math.IsNaN(nextZ) || math.IsInf(nextZ, 0) {
+		return
+	}
+	if nextZ < minZ {
+		nextZ = minZ
+	}
+
+	maxWinW, maxWinH := p.viewportMaxSize()
+	newW := max(48, min(maxWinW, int(math.Round(baseW*nextZ))))
+	newH := max(48, min(maxWinH, int(math.Round(baseH*nextZ))))
+	nextSW, nextSH := baseW*nextZ, baseH*nextZ
+
+	newAnchorX := anchorX / oldW * float64(newW)
+	newAnchorY := anchorY / oldH * float64(newH)
+
+	p.zoom = nextZ
+	p.setBoundsSizeKeepingOnScreen(newW, newH)
+	p.panX = normX*nextSW - newAnchorX
+	p.panY = normY*nextSH - newAnchorY
+	p.clampPan()
+	p.invalidate()
 }
 
 func (p *pinWindow) actualSize() {
@@ -766,8 +1011,45 @@ func (p *pinWindow) actualSize() {
 		p.setBoundsSize(bw, bh)
 		return
 	}
-	w, h := proportionalSize(p.natW, p.natH, p.scale, 1, 40)
-	p.setBoundsSize(w, h)
+	p.zoom = 1.0
+	p.panX = 0
+	p.panY = 0
+	baseW, baseH := p.imageBaseSize()
+	maxWinW, maxWinH := p.viewportMaxSize()
+	w := max(48, min(maxWinW, int(math.Round(baseW))))
+	h := max(48, min(maxWinH, int(math.Round(baseH))))
+	p.setBoundsSizeKeepingOnScreen(w, h)
+	p.clampPan()
+}
+
+func (p *pinWindow) fitToScreen() {
+	if p.text != "" {
+		p.actualSize()
+		return
+	}
+	baseW, baseH := p.imageBaseSize()
+	maxWinW, maxWinH := p.viewportMaxSize()
+	fitW := max(120, maxWinW*5/6)
+	fitH := max(120, maxWinH*5/6)
+	if p.win != nil {
+		b := p.win.Bounds()
+		wa := mygo.Screen.DisplayNearestPoint(mygo.Point{X: b.X, Y: b.Y}).WorkArea
+		if wa.Width > 0 && wa.Height > 0 {
+			fitW = max(120, wa.Width*3/4)
+			fitH = max(120, wa.Height*3/4)
+		}
+	}
+	f := 1.0
+	if baseW > float64(fitW) || baseH > float64(fitH) {
+		f = math.Min(float64(fitW)/baseW, float64(fitH)/baseH)
+	}
+	p.zoom = f
+	p.panX = 0
+	p.panY = 0
+	w := max(48, int(math.Round(baseW*f)))
+	h := max(48, int(math.Round(baseH*f)))
+	p.setBoundsSizeKeepingOnScreen(w, h)
+	p.clampPan()
 }
 
 func (p *pinWindow) setBoundsSize(w, h int) {
@@ -775,6 +1057,35 @@ func (p *pinWindow) setBoundsSize(w, h int) {
 	if p.win != nil {
 		b := p.win.Bounds()
 		p.win.SetBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: w, Height: h})
+	}
+	p.invalidate()
+	if p.hudVisible {
+		p.scheduleHUDSync()
+	}
+}
+
+func (p *pinWindow) setBoundsSizeKeepingOnScreen(w, h int) {
+	p.width, p.height = w, h
+	if p.win != nil {
+		b := p.win.Bounds()
+		x, y := b.X, b.Y
+		d := mygo.Screen.DisplayNearestPoint(mygo.Point{X: x, Y: y})
+		wa := d.WorkArea
+		if wa.Width > 0 && wa.Height > 0 {
+			if x+w > wa.X+wa.Width {
+				x = wa.X + wa.Width - w
+			}
+			if y+h > wa.Y+wa.Height {
+				y = wa.Y + wa.Height - h
+			}
+			if x < wa.X {
+				x = wa.X
+			}
+			if y < wa.Y {
+				y = wa.Y
+			}
+		}
+		p.win.SetBounds(mygo.Rectangle{X: x, Y: y, Width: w, Height: h})
 	}
 	p.invalidate()
 	if p.hudVisible {

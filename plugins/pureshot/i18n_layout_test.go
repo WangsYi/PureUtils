@@ -231,6 +231,13 @@ func TestEnglishPureShotLayout(t *testing.T) {
 	iht.Frame()
 	checkEnglishShotView(t, iht, float32(imgHudW), "")
 
+	imgPin.zoom = 12.0
+	hiHudW, hiHudH := imgPin.hudSize()
+	hht := ui.NewTester(imgPin.hudView, hiHudW, hiHudH)
+	hht.SetDark(true)
+	hht.Frame()
+	checkEnglishShotView(t, hht, float32(hiHudW), "")
+
 	scSess := newLayoutScrollSession(p)
 	st := ui.NewTester(scSess.view, scrollHUDWidthDIP, scrollHUDHeightDIP)
 	for _, vibrant := range []bool{true, false} {
@@ -381,6 +388,13 @@ func TestChinesePureShotLayout(t *testing.T) {
 	iht.SetDark(false)
 	iht.Frame()
 	checkLayoutBounds(t, iht, float32(imgHudW), "", false)
+
+	imgPin.zoom = 12.0
+	hiHudW, hiHudH := imgPin.hudSize()
+	hht := ui.NewTester(imgPin.hudView, hiHudW, hiHudH)
+	hht.SetDark(true)
+	hht.Frame()
+	checkLayoutBounds(t, hht, float32(hiHudW), "", false)
 
 	scSess := newLayoutScrollSession(p)
 	st := ui.NewTester(scSess.view, scrollHUDWidthDIP, scrollHUDHeightDIP)
