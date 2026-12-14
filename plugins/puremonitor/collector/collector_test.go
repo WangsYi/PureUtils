@@ -619,3 +619,72 @@ func TestSensorExtManagerDownloadAndSilentInstall(t *testing.T) {
 		t.Fatalf("expected silent install retry to succeed, prog=%+v st=%+v", pRetry, mgrRetry.Status())
 	}
 }
+
+func TestSensorExtManagerBundledFallbackAndReaderLookup(t *testing.T) {
+	pluginDir := filepath.Join(t.TempDir(), "plugin")
+	bundledDir := filepath.Join(t.TempDir(), "libs", "sensors")
+	if err := os.MkdirAll(bundledDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	bundledSetup := filepath.Join(bundledDir, "PawnIO_setup.exe")
+	setupPayload := make([]byte, 2048)
+	setupPayload[0], setupPayload[1] = 'M', 'Z'
+	if err := os.WriteFile(bundledSetup, setupPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundledMod := filepath.Join(bundledDir, "IntelMSR.bin")
+	if err := os.WriteFile(bundledMod, make([]byte, 128), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewSensorExtManager(pluginDir)
+	mgr.SetBundledDirs([]string{bundledDir})
+	var driverInstalled atomic.Bool
+	mgr.SetDriverCheckFn(func() bool { return driverInstalled.Load() })
+
+	st := mgr.Status()
+	if !st.SetupDownloaded || !st.ModulesReady || st.ModuleCount != 1 {
+		t.Fatalf("expected Status() from bundledDirs, got %+v", st)
+	}
+	if st.SetupPath != bundledSetup {
+		t.Fatalf("Status().SetupPath = %q, want %q", st.SetupPath, bundledSetup)
+	}
+
+	var usedSetupPath string
+	done := make(chan SensorDownloadProgress, 1)
+	mgr.AddOnChange(func() {
+		p := mgr.Progress()
+		if !p.Active {
+			select {
+			case done <- p:
+			default:
+			}
+		}
+	})
+	mgr.SetInstallFn(func(_ context.Context, setupPath string) error {
+		usedSetupPath = setupPath
+		driverInstalled.Store(true)
+		return nil
+	})
+	mgr.StartSilentInstall()
+
+	select {
+	case prog := <-done:
+		if !prog.Completed || prog.Err != "" {
+			t.Fatalf("bundled StartSilentInstall failed: %+v", prog)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("StartSilentInstall timed out: %+v", mgr.Progress())
+	}
+	if usedSetupPath != bundledSetup {
+		t.Fatalf("StartSilentInstall executed %q, want %q", usedSetupPath, bundledSetup)
+	}
+
+	// Verify PawnIOSensorReader discovers IntelMSR.bin in bundledDirs when primary sensorDir is empty.
+	reader := NewPawnIOSensorReader(filepath.Join(pluginDir, "sensors"), "GenuineIntel")
+	reader.SetBundledDirs([]string{bundledDir})
+	if got := reader.findModuleBinary(); got != bundledMod {
+		t.Fatalf("findModuleBinary() = %q, want %q", got, bundledMod)
+	}
+}

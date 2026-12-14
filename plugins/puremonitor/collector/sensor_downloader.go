@@ -122,6 +122,7 @@ type githubReleaseAsset struct {
 // PawnIO driver setup and signed hardware sensor modules inside `<pluginDir>\sensors`.
 type SensorExtManager struct {
 	sensorDir      string
+	bundledDirs    []string
 	httpClient     *http.Client
 	setupAPIURL    string
 	modulesAPIURL  string
@@ -143,12 +144,25 @@ func NewSensorExtManager(pluginDir string) *SensorExtManager {
 	if strings.TrimSpace(pluginDir) != "" {
 		sDir = filepath.Join(pluginDir, "sensors")
 	}
+	return NewSensorExtManagerDir(sDir)
+}
+
+// NewSensorExtManagerDir manages optional PawnIO sensor files directly inside sensorDir.
+func NewSensorExtManagerDir(sensorDir string) *SensorExtManager {
 	return &SensorExtManager{
-		sensorDir:     sDir,
+		sensorDir:     strings.TrimSpace(sensorDir),
+		bundledDirs:   defaultBundledSensorDirs(),
 		httpClient:    &http.Client{Timeout: 0},
 		setupAPIURL:   defaultPawnIOSetupAPI,
 		modulesAPIURL: defaultPawnIOModulesAPI,
 	}
+}
+
+// SetBundledDirs overrides fallback bundled sensor directories (used by fetch tools and tests).
+func (m *SensorExtManager) SetBundledDirs(dirs []string) {
+	m.mu.Lock()
+	m.bundledDirs = append([]string(nil), dirs...)
+	m.mu.Unlock()
 }
 
 // SetOnChange registers a callback triggered when download progress changes.
@@ -244,8 +258,54 @@ func (m *SensorExtManager) runInstall(ctx context.Context, setupPath string) err
 	return RunPawnIOSilentInstall(ctx, setupPath)
 }
 
+func validSetupExe(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Size() > 1024
+}
+
+func countModuleFiles(dir string) int {
+	if strings.TrimSpace(dir) == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(ent.Name()))
+		if ext == ".bin" || ext == ".amx" {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *SensorExtManager) resolveSetupPath() string {
+	p := m.SetupPath()
+	if validSetupExe(p) {
+		return p
+	}
+	m.mu.RLock()
+	bundled := append([]string(nil), m.bundledDirs...)
+	m.mu.RUnlock()
+	for _, dir := range bundled {
+		cand := filepath.Join(strings.TrimSpace(dir), "PawnIO_setup.exe")
+		if validSetupExe(cand) {
+			return cand
+		}
+	}
+	return p
+}
+
 func (m *SensorExtManager) installDownloadedDriver(ctx context.Context) error {
-	setupPath := m.SetupPath()
+	setupPath := m.resolveSetupPath()
 	if _, err := os.Stat(setupPath); err != nil {
 		return errors.New(i18n.S("未找到 PawnIO 安装包", "PawnIO installer not found"))
 	}
@@ -272,24 +332,22 @@ func (m *SensorExtManager) installDownloadedDriver(ctx context.Context) error {
 
 // Status reports current driver installation and downloaded asset status.
 func (m *SensorExtManager) Status() SensorExtStatus {
+	setupPath := m.resolveSetupPath()
 	st := SensorExtStatus{
-		SetupPath:       m.SetupPath(),
+		SetupPath:       setupPath,
+		SetupDownloaded: validSetupExe(setupPath),
 		SensorDir:       m.sensorDir,
 		DriverInstalled: m.isDriverInstalled(),
 	}
-	if info, err := os.Stat(st.SetupPath); err == nil && !info.IsDir() && info.Size() > 1024 {
-		st.SetupDownloaded = true
-	}
-	if m.sensorDir != "" {
-		if entries, err := os.ReadDir(m.sensorDir); err == nil {
-			for _, ent := range entries {
-				if ent.IsDir() {
-					continue
-				}
-				ext := strings.ToLower(filepath.Ext(ent.Name()))
-				if ext == ".bin" || ext == ".amx" {
-					st.ModuleCount++
-				}
+	st.ModuleCount = countModuleFiles(m.sensorDir)
+	if st.ModuleCount == 0 {
+		m.mu.RLock()
+		bundled := append([]string(nil), m.bundledDirs...)
+		m.mu.RUnlock()
+		for _, dir := range bundled {
+			if n := countModuleFiles(dir); n > 0 {
+				st.ModuleCount += n
+				break
 			}
 		}
 	}
@@ -297,13 +355,7 @@ func (m *SensorExtManager) Status() SensorExtStatus {
 	if st.ModuleCount == 0 {
 		if pf := os.Getenv("ProgramFiles"); pf != "" {
 			for _, dir := range []string{filepath.Join(pf, "PawnIO"), filepath.Join(pf, "PawnIO", "modules")} {
-				if entries, err := os.ReadDir(dir); err == nil {
-					for _, ent := range entries {
-						if !ent.IsDir() && (strings.EqualFold(filepath.Ext(ent.Name()), ".bin") || strings.EqualFold(filepath.Ext(ent.Name()), ".amx")) {
-							st.ModuleCount++
-						}
-					}
-				}
+				st.ModuleCount += countModuleFiles(dir)
 			}
 		}
 	}

@@ -75,7 +75,9 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 
 ## Installation
 
-- Download the modular installer `PureUtils-1.10.2-setup.exe` (with bundled trimmed `libmpv-2.dll`, source-built `pureimage_codecs.dll`, and `purerecord_engine.dll`) from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases).
+- Download the installer that fits your setup from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases):
+  - **Standard Installer** `PureUtils-1.10.2-setup.exe` — lightweight modular package bundling the core binaries, trimmed `libmpv-2.dll`, `pureimage_codecs.dll`, and `purerecord_engine.dll`.
+  - **All-in-One Offline Bundle** `PureUtils-1.10.2-setup-full.exe` — zero-extra-download offline installer additionally bundling the `PP-OCRv5` enhanced OCR engine and signed `PawnIO` sensor driver + modules.
 - Installs per-user (`%LOCALAPPDATA%\Programs\PureUtils`, no UAC required) with customizable components: **Full Suite / PureShot+PureClip / PureImage only / PureVideo only / PureZip only**, `PureRecord`, `PureMonitor`, `PureFind`, Explorer context menus, and HKCU file associations.
 
 ---
@@ -107,6 +109,8 @@ Prerequisites: Windows 10/11 (x64) + **Go 1.27.3+** (no cgo, no Node, no WebView
 # Publish portable folders or create modular Inno Setup installer
 .\build.ps1 publish
 .\build.ps1 pack
+# Create the All-in-One offline installer bundling all optional components
+.\build.ps1 pack -Full
 ```
 
 ---

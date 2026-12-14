@@ -2,6 +2,7 @@
     [Parameter(Mandatory)]
     [string]$Version,
     [string]$InstallerSizeMB = '',
+    [string]$FullInstallerSizeMB = '',
     [switch]$BinaryMetaOnly
 )
 
@@ -85,7 +86,9 @@ if ($BinaryMetaOnly) {
 foreach ($readme in @('README.md', 'README.en.md')) {
     Update-TextFile $readme {
         param($s)
-        [regex]::Replace($s, 'PureUtils-\d+\.\d+\.\d+-setup\.exe', "PureUtils-$clean-setup.exe")
+        $s = [regex]::Replace($s, 'PureUtils-\d+\.\d+\.\d+-setup\.exe', "PureUtils-$clean-setup.exe")
+        $s = [regex]::Replace($s, 'PureUtils-\d+\.\d+\.\d+-setup-full\.exe', "PureUtils-$clean-setup-full.exe")
+        return $s
     }
 }
 
@@ -95,10 +98,15 @@ Update-TextFile 'docs\index.html' {
     $s = [regex]::Replace($s, '下载安装程序 · v\d+\.\d+\.\d+', "下载安装程序 · v$clean")
     $s = [regex]::Replace($s, 'Download Installer · v\d+\.\d+\.\d+', "Download Installer · v$clean")
     $s = [regex]::Replace($s, 'PureUtils-\d+\.\d+\.\d+-setup\.exe', "PureUtils-$clean-setup.exe")
+    $s = [regex]::Replace($s, 'PureUtils-\d+\.\d+\.\d+-setup-full\.exe', "PureUtils-$clean-setup-full.exe")
+    $escapedVer = [regex]::Escape($clean)
     if (-not [string]::IsNullOrWhiteSpace($InstallerSizeMB)) {
         $sizeLabel = "$($InstallerSizeMB.Trim()) MB"
-        $escapedVer = [regex]::Escape($clean)
         $s = [regex]::Replace($s, "(PureUtils-$escapedVer-setup\.exe\s+\()[^)]+(\))", "`${1}$sizeLabel`${2}")
+    }
+    if (-not [string]::IsNullOrWhiteSpace($FullInstallerSizeMB)) {
+        $fullSizeLabel = "$($FullInstallerSizeMB.Trim()) MB"
+        $s = [regex]::Replace($s, "(PureUtils-$escapedVer-setup-full\.exe\s+\()[^)]+(\))", "`${1}$fullSizeLabel`${2}")
     }
     return $s
 }

@@ -6,6 +6,7 @@ param(
     [string]$Configuration = 'Release',
     [string]$Version = '1.10.2',
     [switch]$CoreOnly,
+    [switch]$Full,
     [ValidateSet('pureshot', 'purerecord', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor', 'purefind')]
     [string[]]$Exclude = @(),
     [string]$ShotDir = '',
@@ -144,6 +145,49 @@ try {
             throw "未找到 purerecord_engine.dll：$recDll"
         }
         return $recDll
+    }
+
+    function Test-PureOCREngineReady([string]$OcrDir) {
+        foreach ($name in @('pureocr_engine.dll', 'PP-OCRv5_mobile_det_fp16.mnn', 'PP-OCRv5_mobile_rec_fp16.mnn', 'ppocr_keys_v5.txt')) {
+            $p = Join-Path $OcrDir $name
+            if (-not (Test-Path -LiteralPath $p) -or ((Get-Item -LiteralPath $p).Length -le 0)) {
+                return $false
+            }
+        }
+        return $true
+    }
+
+    function Ensure-PureOCREngine {
+        $ocrDir = Join-Path $root 'libs\ocr'
+        if (-not (Test-PureOCREngineReady $ocrDir)) {
+            Write-Host '未检测到完整的 libs\ocr 增强 OCR 组件，正在自动下载并解压...' -ForegroundColor Cyan
+            Invoke-Go @('run', './tools/fetchocr', '-out', $ocrDir) | Out-Host
+        }
+        if (-not (Test-PureOCREngineReady $ocrDir)) {
+            throw "未找到完整的 libs\ocr 增强 OCR 组件：$ocrDir"
+        }
+        return $ocrDir
+    }
+
+    function Test-PawnIOSensorsReady([string]$SensorDir) {
+        $setupExe = Join-Path $SensorDir 'PawnIO_setup.exe'
+        if (-not (Test-Path -LiteralPath $setupExe) -or ((Get-Item -LiteralPath $setupExe).Length -le 1024)) {
+            return $false
+        }
+        $mods = @(Get-ChildItem -LiteralPath $SensorDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.bin', '.amx') })
+        return $mods.Count -gt 0
+    }
+
+    function Ensure-PawnIOSensors {
+        $sensorDir = Join-Path $root 'libs\sensors'
+        if (-not (Test-PawnIOSensorsReady $sensorDir)) {
+            Write-Host '未检测到 libs\sensors PawnIO 传感器扩展包，正在自动下载...' -ForegroundColor Cyan
+            Invoke-Go @('run', './tools/fetchsensors', '-out', $sensorDir) | Out-Host
+        }
+        if (-not (Test-PawnIOSensorsReady $sensorDir)) {
+            throw "未找到可用的 libs\sensors PawnIO 离线包：$sensorDir"
+        }
+        return $sensorDir
     }
 
     function Copy-FileIfChanged([string]$Src, [string]$Dst) {
@@ -454,9 +498,14 @@ try {
             Write-Host "已发布完整版到 $out，精简版到 $outCore" -ForegroundColor Green
         }
         'pack' {
-            $stage = Join-Path $root 'artifacts\stage'
+            $stageName = if ($Full) { 'artifacts\stage-full' } else { 'artifacts\stage' }
+            $stage = Join-Path $root $stageName
             $resStage = Join-Path $stage 'resources'
             $outDir = Join-Path $root 'artifacts\installer'
+            $stageOcr = Join-Path $stage 'libs\ocr'
+            $stageSensors = Join-Path $stage 'libs\sensors'
+            if (Test-Path -LiteralPath $stageOcr) { Remove-Item -Recurse -Force $stageOcr }
+            if (Test-Path -LiteralPath $stageSensors) { Remove-Item -Recurse -Force $stageSensors }
             New-Item -ItemType Directory -Force -Path $resStage | Out-Null
             New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
@@ -481,9 +530,33 @@ try {
             Copy-FileIfChanged $codecsDll (Join-Path $stage 'pureimage_codecs.dll')
             $mpvDll = Ensure-LibMPV
             Copy-FileIfChanged $mpvDll (Join-Path $stage 'libmpv-2.dll')
-            $recDll = Ensure-PureRecordEngine $true
+            $recDll = Ensure-PureRecordEngine (-not [bool]$Full)
             if ($recDll) {
                 Copy-FileIfChanged $recDll (Join-Path $stage 'purerecord_engine.dll')
+            }
+
+            $bundleArg = '/DBundleAll=0'
+            $expectedInstaller = "PureUtils-$Version-setup.exe"
+            if ($Full) {
+                $ocrDir = Ensure-PureOCREngine
+                New-Item -ItemType Directory -Force -Path $stageOcr | Out-Null
+                foreach ($name in @('pureocr_engine.dll', 'PP-OCRv5_mobile_det_fp16.mnn', 'PP-OCRv5_mobile_rec_fp16.mnn', 'ppocr_keys_v5.txt', 'LICENSES-pureocr-engine.txt', 'manifest.json')) {
+                    $src = Join-Path $ocrDir $name
+                    if (Test-Path -LiteralPath $src) {
+                        Copy-FileIfChanged $src (Join-Path $stageOcr $name)
+                    }
+                }
+
+                $sensorDir = Ensure-PawnIOSensors
+                New-Item -ItemType Directory -Force -Path $stageSensors | Out-Null
+                $setupSrc = Join-Path $sensorDir 'PawnIO_setup.exe'
+                Copy-FileIfChanged $setupSrc (Join-Path $stageSensors 'PawnIO_setup.exe')
+                foreach ($mod in @(Get-ChildItem -LiteralPath $sensorDir -File | Where-Object { $_.Extension -in @('.bin', '.amx') })) {
+                    Copy-FileIfChanged $mod.FullName (Join-Path $stageSensors $mod.Name)
+                }
+
+                $bundleArg = '/DBundleAll=1'
+                $expectedInstaller = "PureUtils-$Version-setup-full.exe"
             }
 
             $fileVer = '0.0.0.0'
@@ -492,10 +565,14 @@ try {
             }
             $iscc = Find-ISCC
             $iss = Join-Path $root 'installer\pureutils.iss'
-            $isccArgs = @("/DStageDir=$stage", "/DOutputDir=$outDir", "/DAppVersion=$Version", "/DAppFileVersion=$fileVer", $iss)
+            $isccArgs = @("/DStageDir=$stage", "/DOutputDir=$outDir", "/DAppVersion=$Version", "/DAppFileVersion=$fileVer", $bundleArg, $iss)
             & $iscc @isccArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Write-Host "已生成模块化安装包（内嵌 libmpv）：$outDir\PureUtils-$Version-setup.exe" -ForegroundColor Green
+            if ($Full) {
+                Write-Host "已生成离线全组件大包（内含 PP-OCRv5 / PawnIO / 录屏 / 解码库 / libmpv）：$outDir\$expectedInstaller" -ForegroundColor Green
+            } else {
+                Write-Host "已生成模块化安装包（内嵌 libmpv）：$outDir\$expectedInstaller" -ForegroundColor Green
+            }
         }
         'clean' {
             Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $root 'PureUtils.exe')
@@ -505,6 +582,7 @@ try {
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\publish')
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\publish-core')
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\stage')
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\stage-full')
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\installer')
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\ui-screenshots')
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\e2e')
@@ -513,7 +591,7 @@ try {
             Write-Host '已清理构建产物' -ForegroundColor Green
         }
         'help' {
-            Write-Host '用法: .\build.ps1 [-Command build|test|ui|e2e|coverage|ci|run|publish|pack|clean] [-Version 1.10.2] [-CoreOnly] [-Exclude pureshot,purerecord,pureclip,pureimage,purevideo,purezip,puremonitor,purefind] [-ShotDir ...] [-CovDir ...] [-MinCoverage 50] [-AppArgs ...]'
+            Write-Host '用法: .\build.ps1 [-Command build|test|ui|e2e|coverage|ci|run|publish|pack|clean] [-Version 1.10.2] [-CoreOnly] [-Full] [-Exclude pureshot,purerecord,pureclip,pureimage,purevideo,purezip,puremonitor,purefind] [-ShotDir ...] [-CovDir ...] [-MinCoverage 50] [-AppArgs ...]'
             Write-Host '  build     编译 PureUtils.exe（加 -CoreOnly 不含 PureImage 看图，或用 -Exclude 裁剪指定插件）'
             Write-Host '  test      运行 go test -count=1 ./...（支持 -CoreOnly 与 -Exclude）'
             Write-Host '  ui        运行中英文/深浅色 UI 布局、交互与 i18n 审计测试并导出截图'
@@ -522,7 +600,7 @@ try {
             Write-Host '  ci        按顺序执行全套 CI 检查（vet / 双版本 test / ui / e2e）'
             Write-Host '  run       直接运行（可传 AppArgs，例如 --launcher、--history、--find、--view、--video 或 --zip）'
             Write-Host '  publish   输出完整版到 artifacts\publish 与精简版到 artifacts\publish-core'
-            Write-Host '  pack      构建双版本并用 Inno Setup 打包模块化安装程序'
+            Write-Host '  pack      构建并用 Inno Setup 打包安装程序（加 -Full 生成集成全部可选组件的离线大包）'
             Write-Host '  clean     删除构建与打包产物'
         }
     }

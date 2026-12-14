@@ -414,7 +414,11 @@ func (v *settingsTabView) renderOCRCard(c *ui.Context, pal pureui.Palette) {
 					switch {
 					case installed:
 						pureui.PillBadge(c, i18n.S("已就绪", "Ready"), pal.Success, pal.SuccessSoft)
-						ui.Button(c, i18n.S("卸载", "Remove")).OnClick(v.uninstallOCREngine).Border(0, ui.Transparent)
+						if svc.Manager() != nil && svc.Manager().IsInstalled() {
+							ui.Button(c, i18n.S("卸载", "Remove")).OnClick(v.uninstallOCREngine).Border(0, ui.Transparent)
+						} else {
+							pureui.PillBadge(c, i18n.S("已内置", "Bundled"), pal.Accent, pal.AccentSoft)
+						}
 					case v.ocrDownloading:
 						pureui.PillBadge(c, i18n.S("下载中", "Downloading"), pal.Accent, pal.AccentSoft)
 						ui.Button(c, i18n.S("取消", "Cancel")).OnClick(v.cancelOCRDownload).Border(0, ui.Transparent)

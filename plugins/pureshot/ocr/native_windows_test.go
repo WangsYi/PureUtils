@@ -383,3 +383,55 @@ func TestServiceRoutingAndFallback(t *testing.T) {
 		t.Fatalf("fallback win = %+v err=%v", res, err)
 	}
 }
+
+func TestBundledOCRSnapshotAndMetadataFromCandidateDir(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+
+	bundledDir := filepath.Join(tmp, "libs", "ocr")
+	if err := os.MkdirAll(bundledDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payloads := map[string]string{
+		NativeDLLName:  "fake-dll-payload",
+		NativeDetModel: "fake-det-model",
+		NativeRecModel: "fake-rec-model",
+		NativeKeysFile: "a\nb\n",
+	}
+	var wantBytes int64
+	for name, body := range payloads {
+		if err := os.WriteFile(filepath.Join(bundledDir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantBytes += int64(len(body))
+	}
+
+	emptyMgrDir := filepath.Join(tmp, "managed-ocr")
+	svc := NewServiceWithBackends(emptyMgrDir, &stubOCRBackend{id: EngineWindows, available: true}, &stubOCRBackend{id: EngineEnhanced, available: true})
+	if svc.Manager().IsInstalled() {
+		t.Fatal("expected managed targetDir to be empty before download")
+	}
+	snap := svc.Snapshot()
+	if !snap.EnhancedInstalled {
+		t.Fatalf("expected Snapshot.EnhancedInstalled=true from bundled candidate dir, got %+v", snap)
+	}
+	if snap.EnhancedDiskBytes != wantBytes {
+		t.Fatalf("Snapshot.EnhancedDiskBytes = %d, want %d", snap.EnhancedDiskBytes, wantBytes)
+	}
+	if snap.EnhancedModel != NativeModelName {
+		t.Fatalf("Snapshot.EnhancedModel = %q, want %q", snap.EnhancedModel, NativeModelName)
+	}
+
+	// Verify bundled manifest.json overrides version/model and adds to bundleSizeBytes.
+	mfBytes, err := json.Marshal(Manifest{Version: "pureocr-engine", ModelName: "PP-OCRv5 Mobile (FP16)"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundledDir, nativeManifest), mfBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap2 := svc.Snapshot()
+	if snap2.EnhancedVersion != "pureocr-engine" || snap2.EnhancedDiskBytes != wantBytes+int64(len(mfBytes)) {
+		t.Fatalf("Snapshot with manifest = %+v, want version=pureocr-engine bytes=%d", snap2, wantBytes+int64(len(mfBytes)))
+	}
+}

@@ -587,28 +587,26 @@ func (m *EngineManager) IsInstalled() bool {
 	return hasCompleteBundleInDir(m.targetDir)
 }
 
-// InstalledSizeBytes returns total bytes occupied by the enhanced OCR bundle in targetDir.
-func (m *EngineManager) InstalledSizeBytes() int64 {
-	if m.targetDir == "" {
+func bundleSizeBytes(dir string) int64 {
+	if strings.TrimSpace(dir) == "" {
 		return 0
 	}
 	files := append([]string(nil), requiredBundleFiles...)
 	files = append(files, NativeLicenseFile, nativeManifest)
 	var total int64
 	for _, name := range files {
-		if info, err := os.Stat(filepath.Join(m.targetDir, name)); err == nil && !info.IsDir() {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
 			total += info.Size()
 		}
 	}
 	return total
 }
 
-// ReadManifest reads manifest.json from targetDir if present.
-func (m *EngineManager) ReadManifest() (Manifest, bool) {
-	if m.targetDir == "" {
+func readManifestFromDir(dir string) (Manifest, bool) {
+	if strings.TrimSpace(dir) == "" {
 		return Manifest{}, false
 	}
-	raw, err := os.ReadFile(filepath.Join(m.targetDir, nativeManifest))
+	raw, err := os.ReadFile(filepath.Join(dir, nativeManifest))
 	if err != nil {
 		return Manifest{}, false
 	}
@@ -617,6 +615,16 @@ func (m *EngineManager) ReadManifest() (Manifest, bool) {
 		return Manifest{}, false
 	}
 	return mf, true
+}
+
+// InstalledSizeBytes returns total bytes occupied by the enhanced OCR bundle in targetDir.
+func (m *EngineManager) InstalledSizeBytes() int64 {
+	return bundleSizeBytes(m.targetDir)
+}
+
+// ReadManifest reads manifest.json from targetDir if present.
+func (m *EngineManager) ReadManifest() (Manifest, bool) {
+	return readManifestFromDir(m.targetDir)
 }
 
 // Uninstall unloads the native DLL and removes enhanced OCR bundle files from targetDir.

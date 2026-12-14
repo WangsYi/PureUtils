@@ -22,6 +22,7 @@ const pawnIODevicePath = `\\?\GLOBALROOT\Device\PawnIO`
 type PawnIOSensorReader struct {
 	mu           sync.Mutex
 	sensorDir    string
+	bundledDirs  []string
 	vendor       string // "intel" | "amd"
 	handle       windows.Handle
 	loadedModule string
@@ -39,6 +40,14 @@ type PawnIOSensorReader struct {
 	lastErr      string
 }
 
+func defaultBundledSensorDirs() []string {
+	exe, err := os.Executable()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return nil
+	}
+	return []string{filepath.Join(filepath.Dir(exe), "libs", "sensors")}
+}
+
 // NewPawnIOSensorReader constructs a PawnIO reader reading signed .bin modules from sensorDir.
 func NewPawnIOSensorReader(sensorDir, cpuVendor string) *PawnIOSensorReader {
 	v := strings.ToLower(cpuVendor)
@@ -48,10 +57,18 @@ func NewPawnIOSensorReader(sensorDir, cpuVendor string) *PawnIOSensorReader {
 		v = "intel"
 	}
 	return &PawnIOSensorReader{
-		sensorDir: sensorDir,
-		vendor:    v,
-		tjMax:     100,
+		sensorDir:   sensorDir,
+		bundledDirs: defaultBundledSensorDirs(),
+		vendor:      v,
+		tjMax:       100,
 	}
+}
+
+// SetBundledDirs overrides fallback bundled sensor directories (used in tests).
+func (r *PawnIOSensorReader) SetBundledDirs(dirs []string) {
+	r.mu.Lock()
+	r.bundledDirs = append([]string(nil), dirs...)
+	r.mu.Unlock()
 }
 
 func pawnIOProgramDirs() []string {
@@ -214,6 +231,7 @@ func (r *PawnIOSensorReader) findModuleBinary() string {
 		candidates = []string{"AMDFamily17.bin", "RyzenSMU.bin", "AMDFamily17.amx"}
 	}
 	dirs := []string{r.sensorDir}
+	dirs = append(dirs, r.bundledDirs...)
 	dirs = append(dirs, pawnIOProgramDirs()...)
 	for _, d := range dirs {
 		if strings.TrimSpace(d) == "" {

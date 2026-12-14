@@ -258,7 +258,8 @@
       top: calc(100% + 8px);
       left: 0;
       z-index: 30;
-      min-width: 286px;
+      width: max-content;
+      min-width: min(460px, calc(100vw - 36px));
       max-width: calc(100vw - 36px);
       padding: 6px;
       display: flex;
@@ -281,7 +282,7 @@
     .dl-item {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 14px;
       padding: 8px 10px;
       border-radius: 8px;
       font-family: var(--mono);
@@ -292,10 +293,18 @@
       transition: background-color 0.12s ease;
     }
     .dl-item:hover { background: var(--chip); }
+    .dl-item > span:first-child {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
     .dl-item-sub {
       margin-left: auto;
       font-size: 11px;
       color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
     }
 
     .pill-secondary {
@@ -936,8 +945,12 @@
           </button>
           <div class="dl-menu" id="dlMenu" role="menu">
             <a class="dl-item" role="menuitem" href="https://github.com/WangsYi/PureUtils/releases/latest/download/PureUtils-1.10.2-setup.exe" rel="noopener">
-              <span>Windows x64</span>
+              <span data-i18n="dl_std_label">标准安装包 (Windows x64)</span>
               <span class="dl-item-sub">PureUtils-1.10.2-setup.exe (19.1 MB)</span>
+            </a>
+            <a class="dl-item" role="menuitem" href="https://github.com/WangsYi/PureUtils/releases/latest/download/PureUtils-1.10.2-setup-full.exe" rel="noopener">
+              <span data-i18n="dl_full_label">离线全组件大包</span>
+              <span class="dl-item-sub">PureUtils-1.10.2-setup-full.exe (All-in-One)</span>
             </a>
             <a class="dl-item" role="menuitem" href="https://github.com/WangsYi/PureUtils/releases/latest/download/SHA256SUMS.txt" rel="noopener">
               <span>SHA-256</span>
@@ -1240,6 +1253,9 @@
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.43 10 4.4v7.1H3zM10.95 4.27 21 2.8v8.7H10.95zM3 12.5h7v7.1L3 18.57zM10.95 12.5H21v8.7l-10.05-1.47z" /></svg>
           <span data-i18n="dl_btn">PureUtils-1.10.2-setup.exe (19.1 MB)</span>
         </a>
+        <a class="btn-lg-secondary" href="https://github.com/WangsYi/PureUtils/releases/latest/download/PureUtils-1.10.2-setup-full.exe" rel="noopener">
+          <span data-i18n="dl_full_btn">离线全组件大包 · PureUtils-1.10.2-setup-full.exe (All-in-One)</span>
+        </a>
         <a class="btn-lg-secondary" href="https://github.com/WangsYi/PureUtils/releases" target="_blank" rel="noopener">
           <span>GitHub Releases</span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7" /><path d="M7 7h10v10" /></svg>
@@ -1355,7 +1371,10 @@
         hl5_d: "中英免重启切换，跨插件经 Capability Bus 零耦合联动与 SHA-256 校验更新。",
         dl_title: "开始使用 PureUtils",
         dl_sub: "Windows 10/11 64 位 · 免管理员安装 · GNU AGPL-3.0 开源",
+        dl_std_label: "标准安装包 (Windows x64)",
+        dl_full_label: "离线全组件大包",
         dl_btn: "PureUtils-1.10.2-setup.exe (19.1 MB)",
+        dl_full_btn: "离线全组件大包 · PureUtils-1.10.2-setup-full.exe (All-in-One)",
         sep_about: "关于",
         f_desc: "Windows 原生效率套件。",
         f_product: "产品",
@@ -1410,7 +1429,10 @@
         hl5_d: "Live EN/ZH toggle, zero-coupling bus handoff, and SHA-256 verified updates.",
         dl_title: "Get PureUtils",
         dl_sub: "Free & open source for Windows 10/11 x64 · Per-user installer · AGPL-3.0",
+        dl_std_label: "Standard Installer (Windows x64)",
+        dl_full_label: "All-in-One Offline",
         dl_btn: "PureUtils-1.10.2-setup.exe (19.1 MB)",
+        dl_full_btn: "All-in-One · PureUtils-1.10.2-setup-full.exe (All-in-One)",
         sep_about: "ABOUT",
         f_desc: "Native desktop utilities for Windows.",
         f_product: "Product",

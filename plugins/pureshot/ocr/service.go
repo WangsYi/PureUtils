@@ -188,19 +188,33 @@ func (s *Service) Snapshot() Status {
 	if s == nil {
 		return Status{}
 	}
-	installed := s.mgr != nil && s.mgr.IsInstalled()
+	var bundleDir string
+	if s.mgr != nil && s.mgr.IsInstalled() {
+		bundleDir = s.mgr.TargetDir()
+	} else {
+		targetDir := ""
+		if s.mgr != nil {
+			targetDir = s.mgr.TargetDir()
+		}
+		if dir, ok := FindNativeBundleDir(targetDir); ok {
+			bundleDir = dir
+		}
+	}
+	installed := bundleDir != "" || s.EnhancedAvailable()
 	loaded, _ := NativeLoadedFast()
 	var diskBytes int64
 	var ver, model string
-	if installed && s.mgr != nil {
-		diskBytes = s.mgr.InstalledSizeBytes()
-		if mf, ok := s.mgr.ReadManifest(); ok {
+	if bundleDir != "" {
+		diskBytes = bundleSizeBytes(bundleDir)
+		if mf, ok := readManifestFromDir(bundleDir); ok {
 			ver = mf.Version
 			model = mf.ModelName
 		}
 		if model == "" {
 			model = NativeModelName
 		}
+	} else if installed {
+		model = NativeModelName
 	}
 	langs, _, _ := s.CachedWindowsLanguages()
 	return Status{

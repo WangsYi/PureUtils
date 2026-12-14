@@ -14,6 +14,16 @@
 #ifndef AppFileVersion
   #define AppFileVersion AppVersion + ".0"
 #endif
+#ifndef BundleAll
+  #define BundleAll "0"
+#endif
+#ifndef OutputBaseName
+  #if BundleAll == "1"
+    #define OutputBaseName "PureUtils-" + AppVersion + "-setup-full"
+  #else
+    #define OutputBaseName "PureUtils-" + AppVersion + "-setup"
+  #endif
+#endif
 
 [Setup]
 AppId={{6D9E4A1B-3C82-4F55-9A14-2B7E8C3D5F10}
@@ -29,7 +39,7 @@ DefaultGroupName=PureUtils
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir={#OutputDir}
-OutputBaseFilename=PureUtils-{#AppVersion}-setup
+OutputBaseFilename={#OutputBaseName}
 SetupIconFile={#StageDir}\resources\setup.ico
 UninstallDisplayIcon={app}\resources\icon.ico
 Compression=lzma2/max
@@ -101,7 +111,11 @@ english.ComponentsDiskSpaceGBLabel=Required space: [gb] GB
 
 [CustomMessages]
 chinesesimplified.HeroTagline=轻量、原生的 Windows 八合一效率工具集
+#if BundleAll == "1"
+chinesesimplified.HeroStatusNew=版本 {#AppVersion} · 全组件离线版（内含 PP-OCRv5 与传感器扩展）
+#else
 chinesesimplified.HeroStatusNew=版本 {#AppVersion} · 截图 · 录屏 · 剪贴板 · 看图 · 视频 · 压缩 · 监控 · 搜索
+#endif
 chinesesimplified.HeroStatusUpgrade=将从版本 %1 升级到 {#AppVersion}
 chinesesimplified.HeroStatusSame=已安装版本 %1，重新安装可修复或修改组件
 chinesesimplified.BtnInstallNow=立即安装
@@ -154,7 +168,11 @@ chinesesimplified.LaunchZip=启动 PureZip
 chinesesimplified.NeedModule=请至少选择一个功能组件。
 
 english.HeroTagline=A lightweight, native 8-in-1 Windows utility suite
+#if BundleAll == "1"
+english.HeroStatusNew=Version {#AppVersion} · All-in-One Offline Bundle (PP-OCRv5 & Sensors)
+#else
 english.HeroStatusNew=Version {#AppVersion} · Shot · Record · Clip · Image · Video · Zip · Monitor · Find
+#endif
 english.HeroStatusUpgrade=Upgrading from %1 to {#AppVersion}
 english.HeroStatusSame=Version %1 installed · Reinstall or modify components
 english.BtnInstallNow=Install Now
@@ -253,6 +271,10 @@ Type: files; Name: "{app}\resources\find.ico"
 Type: files; Name: "{app}\resources\find.png"
 Type: files; Name: "{app}\ShotClip.exe"
 Type: files; Name: "{app}\ynm3000.exe"
+#if BundleAll == "1"
+Type: filesandordirs; Name: "{app}\libs\ocr"
+Type: filesandordirs; Name: "{app}\libs\sensors"
+#endif
 
 [Files]
 Source: "{#StageDir}\resources\icon.png"; Flags: dontcopy
@@ -262,6 +284,10 @@ Source: "{#StageDir}\PureUtilsUSN.exe"; DestDir: "{app}"; Components: find; Flag
 Source: "{#StageDir}\purerecord_engine.dll"; DestDir: "{app}"; Components: record; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\pureimage_codecs.dll"; DestDir: "{app}"; Components: viewer; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#StageDir}\libmpv-2.dll"; DestDir: "{app}"; Components: video; Flags: ignoreversion skipifsourcedoesntexist
+#if BundleAll == "1"
+Source: "{#StageDir}\libs\ocr\*"; DestDir: "{app}\libs\ocr"; Components: capture or viewer; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "{#StageDir}\libs\sensors\*"; DestDir: "{app}\libs\sensors"; Components: monitor; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+#endif
 Source: "{#StageDir}\resources\icon.png"; DestDir: "{app}\resources"; Flags: ignoreversion
 Source: "{#StageDir}\resources\icon.ico"; DestDir: "{app}\resources"; Flags: ignoreversion
 Source: "{#StageDir}\resources\image.ico"; DestDir: "{app}\resources"; Components: viewer; Flags: ignoreversion

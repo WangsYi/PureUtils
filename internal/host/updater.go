@@ -808,26 +808,47 @@ func (u *Updater) fetchLatestViaRedirect(ctx context.Context, source string) (Re
 
 func isInstallerAssetName(name string) bool {
 	ln := strings.ToLower(strings.TrimSpace(name))
-	return strings.HasSuffix(ln, "setup.exe")
+	return strings.HasSuffix(ln, "setup.exe") || strings.HasSuffix(ln, "-setup-full.exe")
+}
+
+func isFullInstallerAssetName(name string) bool {
+	ln := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasSuffix(ln, "-setup-full.exe") || strings.HasSuffix(ln, "-full-setup.exe")
 }
 
 func selectReleaseAsset(assets []githubReleaseAsset, tag, exePath string) (githubReleaseAsset, bool) {
 	short := strings.ToLower(core.ShortVersion(tag))
-	// Prefer Inno Setup installer first (PureUtils-<ver>-setup.exe, then *-setup.exe).
+	// 1. Exact standard installer match first (PureUtils-<ver>-setup.exe).
+	if short != "" {
+		wantExact := "pureutils-" + short + "-setup.exe"
+		for _, a := range assets {
+			if strings.ToLower(strings.TrimSpace(a.Name)) == wantExact {
+				return a, true
+			}
+		}
+	}
+	// 2. Any non-full PureUtils standard installer (PureUtils-*-setup.exe).
 	for _, a := range assets {
 		ln := strings.ToLower(strings.TrimSpace(a.Name))
-		if strings.HasPrefix(ln, "pureutils-") && strings.HasSuffix(ln, "-setup.exe") {
+		if strings.HasPrefix(ln, "pureutils-") && strings.HasSuffix(ln, "-setup.exe") && !isFullInstallerAssetName(a.Name) {
 			if short == "" || strings.Contains(ln, short) {
 				return a, true
 			}
 		}
 	}
+	// 3. Any non-full installer (*setup.exe).
+	for _, a := range assets {
+		if isInstallerAssetName(a.Name) && !isFullInstallerAssetName(a.Name) {
+			return a, true
+		}
+	}
+	// 4. Fall back to full installer if it is the only installer attached.
 	for _, a := range assets {
 		if isInstallerAssetName(a.Name) {
 			return a, true
 		}
 	}
-	// Fallback to standalone executable if no installer asset is attached.
+	// 5. Fallback to standalone executable if no installer asset is attached.
 	base := strings.ToLower(filepath.Base(exePath))
 	for _, a := range assets {
 		ln := strings.ToLower(strings.TrimSpace(a.Name))

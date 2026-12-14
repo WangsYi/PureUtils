@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$InstallerPath,
     [Parameter(Mandatory)][string]$Version,
     [string]$InstallDir = '',
-    [switch]$AllowOverwrite
+    [switch]$AllowOverwrite,
+    [switch]$ExpectFull
 )
 
 $ErrorActionPreference = 'Stop'
@@ -87,6 +88,26 @@ foreach ($rel in @(
     $full = Join-Path $targetDir $rel
     if (-not (Test-Path -LiteralPath $full)) {
         throw "Expected installed file missing: $full"
+    }
+}
+
+if ($ExpectFull) {
+    foreach ($rel in @(
+        'purerecord_engine.dll',
+        'libs\ocr\pureocr_engine.dll',
+        'libs\ocr\PP-OCRv5_mobile_det_fp16.mnn',
+        'libs\ocr\PP-OCRv5_mobile_rec_fp16.mnn',
+        'libs\ocr\ppocr_keys_v5.txt',
+        'libs\sensors\PawnIO_setup.exe'
+    )) {
+        $full = Join-Path $targetDir $rel
+        if (-not (Test-Path -LiteralPath $full)) {
+            throw "Expected full-bundle file missing: $full"
+        }
+    }
+    $mods = @(Get-ChildItem -LiteralPath (Join-Path $targetDir 'libs\sensors') -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.bin', '.amx') })
+    if ($mods.Count -eq 0) {
+        throw "Expected at least one PawnIO .bin/.amx module under $targetDir\libs\sensors"
     }
 }
 

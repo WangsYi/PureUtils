@@ -3,6 +3,9 @@
     [Parameter(Mandatory)][string]$InstallerSizeMB,
     [Parameter(Mandatory)][long]$InstallerBytes,
     [Parameter(Mandatory)][string]$Sha256,
+    [string]$FullInstallerSizeMB = '',
+    [long]$FullInstallerBytes = 0,
+    [string]$FullSha256 = '',
     [Parameter(Mandatory)][string]$OutputPath,
     [string]$Ref = 'HEAD',
     [string]$NotesZh = '',
@@ -216,7 +219,12 @@ $lines.Add($enBody)
 $lines.Add('')
 $lines.Add('---')
 $lines.Add('')
-$lines.Add("**安装包 / Installer**: ``PureUtils-$ver-setup.exe`` ($sizeLabel MB) · SHA-256: ``$shaLower``")
+$lines.Add("**标准安装包 / Standard Installer**: ``PureUtils-$ver-setup.exe`` ($sizeLabel MB) · SHA-256: ``$shaLower``")
+if (-not [string]::IsNullOrWhiteSpace($FullInstallerSizeMB) -and -not [string]::IsNullOrWhiteSpace($FullSha256)) {
+    $fullSizeLabel = $FullInstallerSizeMB.Trim()
+    $fullShaLower = $FullSha256.Trim().ToLowerInvariant()
+    $lines.Add("**离线全组件大包 / All-in-One Offline Installer**: ``PureUtils-$ver-setup-full.exe`` ($fullSizeLabel MB，额外内置 PP-OCRv5 增强引擎与 PawnIO 温度传感器包，零额外下载 / includes PP-OCRv5 OCR engine & PawnIO sensor pack for full offline setup) · SHA-256: ``$fullShaLower``")
+}
 if ($prevTag) {
     $lines.Add("**Changelog**: https://github.com/$Repo/compare/$prevTag...$tag")
 }

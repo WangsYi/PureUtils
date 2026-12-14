@@ -509,3 +509,35 @@ func TestUpdaterBetaChannelAPISelectionAndFallback(t *testing.T) {
 		t.Fatalf("unexpected Beta HTML fallback snapshot: %+v", snapFB)
 	}
 }
+
+func TestSelectReleaseAssetPrefersStandardOverFull(t *testing.T) {
+	assets := []githubReleaseAsset{
+		{Name: "SHA256SUMS.txt"},
+		{Name: "PureUtils-1.10.3-setup-full.exe"},
+		{Name: "PureUtils-1.10.3-setup.exe"},
+	}
+	got, ok := selectReleaseAsset(assets, "v1.10.3", `C:\Users\demo\AppData\Local\Programs\PureUtils\PureUtils.exe`)
+	if !ok || got.Name != "PureUtils-1.10.3-setup.exe" {
+		t.Fatalf("expected standard setup first, got (%+v, %v)", got, ok)
+	}
+
+	// Even if a legacy -full-setup.exe name is listed before -setup.exe, still prefer standard.
+	assets2 := []githubReleaseAsset{
+		{Name: "PureUtils-1.10.3-full-setup.exe"},
+		{Name: "PureUtils-1.10.3-setup.exe"},
+	}
+	got2, ok2 := selectReleaseAsset(assets2, "v1.10.3", "")
+	if !ok2 || got2.Name != "PureUtils-1.10.3-setup.exe" {
+		t.Fatalf("expected standard setup over full-setup, got (%+v, %v)", got2, ok2)
+	}
+
+	// Fallback to full installer if it is the only installer present.
+	onlyFull := []githubReleaseAsset{
+		{Name: "SHA256SUMS.txt"},
+		{Name: "PureUtils-1.10.3-setup-full.exe"},
+	}
+	got3, ok3 := selectReleaseAsset(onlyFull, "v1.10.3", "")
+	if !ok3 || got3.Name != "PureUtils-1.10.3-setup-full.exe" {
+		t.Fatalf("expected fallback to setup-full when alone, got (%+v, %v)", got3, ok3)
+	}
+}

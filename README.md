@@ -75,7 +75,9 @@
 
 ## 下载与安装
 
-- 从 [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases) 下载模块化安装程序 `PureUtils-1.10.2-setup.exe`（已内置裁剪版 `libmpv-2.dll`、源码交叉编译的 `pureimage_codecs.dll` 与 `purerecord_engine.dll`）。
+- 从 [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases) 下载对应安装包：
+  - **标准安装包** `PureUtils-1.10.2-setup.exe`（轻量按需下载，内置核心程序、裁剪版 `libmpv-2.dll`、`pureimage_codecs.dll` 与 `purerecord_engine.dll`）。
+  - **离线全组件大包** `PureUtils-1.10.2-setup-full.exe`（一站式离线集成，除上述核心组件外还预装 `PP-OCRv5` 增强识别引擎与 `PawnIO` 温度/硬件传感器扩展包，免额外在线下载）。
 - 基于 Inno Setup 的安装包采用单用户目录安装（无需管理员权限），可自由勾选 **完整套件 / PureShot+PureClip / 仅 PureImage / 仅 PureVideo / 仅 PureZip** 以及 `PureRecord`、`PureMonitor`、`PureFind`、右键菜单和文件关联；卸载或取消勾选时自动清理对应注册表、计划任务与快捷方式。
 
 ---
@@ -107,6 +109,8 @@
 # 生成发行目录（artifacts\publish 与 artifacts\publish-core）或安装包
 .\build.ps1 publish
 .\build.ps1 pack
+# 构建集成所有额外下载组件的离线全组件大包（PureUtils-<ver>-setup-full.exe）
+.\build.ps1 pack -Full
 ```
 
 ---

@@ -78,7 +78,7 @@ jobs:
           go run -buildvcs=false ./tools/genicon
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Download and verify Tier 1 libmpv-2.dll and pureimage_codecs.dll
+      - name: Download and verify bundled DLLs, PP-OCRv5 engine, and PawnIO sensor pack
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
@@ -122,24 +122,88 @@ jobs:
             Assert-Sha256 $sums (Join-Path $d.Dir $d.Dll) $d.Dll
           }
 
-          gh release view purerecord-engine *> $null
-          if ($LASTEXITCODE -eq 0) {
-            New-Item -ItemType Directory -Force -Path 'libs\recorder' | Out-Null
-            gh release download purerecord-engine `
-              --dir 'libs\recorder' `
-              --pattern 'purerecord-engine-x64.7z' `
-              --pattern 'SHA256SUMS.txt' `
-              --clobber
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $rSums = Get-Content -LiteralPath 'libs\recorder\SHA256SUMS.txt' -Encoding UTF8
-            $rArc = 'libs\recorder\purerecord-engine-x64.7z'
-            Assert-Sha256 $rSums $rArc 'purerecord-engine-x64.7z'
-            & $sevenZip e -y $rArc '-olibs\recorder' 'purerecord_engine.dll'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Assert-Sha256 $rSums 'libs\recorder\purerecord_engine.dll' 'purerecord_engine.dll'
-          } else {
-            Write-Host 'Optional purerecord-engine pre-release not published yet; skipping purerecord_engine.dll bundling'
+          New-Item -ItemType Directory -Force -Path 'libs\recorder' | Out-Null
+          gh release download purerecord-engine `
+            --dir 'libs\recorder' `
+            --pattern 'purerecord-engine-x64.7z' `
+            --pattern 'SHA256SUMS.txt' `
+            --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rSums = Get-Content -LiteralPath 'libs\recorder\SHA256SUMS.txt' -Encoding UTF8
+          $rArc = 'libs\recorder\purerecord-engine-x64.7z'
+          Assert-Sha256 $rSums $rArc 'purerecord-engine-x64.7z'
+          & $sevenZip e -y $rArc '-olibs\recorder' 'purerecord_engine.dll'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Assert-Sha256 $rSums 'libs\recorder\purerecord_engine.dll' 'purerecord_engine.dll'
+
+          # Enhanced PP-OCRv5 engine for All-in-One offline bundle
+          $ocrDl = Join-Path $env:RUNNER_TEMP 'pureocr-dl'
+          if (Test-Path -LiteralPath $ocrDl) { Remove-Item -Recurse -Force $ocrDl }
+          New-Item -ItemType Directory -Force -Path $ocrDl | Out-Null
+          New-Item -ItemType Directory -Force -Path 'libs\ocr' | Out-Null
+          gh release download pureocr-engine `
+            --dir $ocrDl `
+            --pattern 'pureocr-engine-x64.7z' `
+            --pattern 'SHA256SUMS.txt' `
+            --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $oSums = Get-Content -LiteralPath (Join-Path $ocrDl 'SHA256SUMS.txt') -Encoding UTF8
+          $oArc = Join-Path $ocrDl 'pureocr-engine-x64.7z'
+          Assert-Sha256 $oSums $oArc 'pureocr-engine-x64.7z'
+          & $sevenZip e -y $oArc '-olibs\ocr' | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ocrTotalBytes = [int64]0
+          foreach ($f in @('pureocr_engine.dll', 'PP-OCRv5_mobile_det_fp16.mnn', 'PP-OCRv5_mobile_rec_fp16.mnn', 'ppocr_keys_v5.txt')) {
+            $p = Join-Path 'libs\ocr' $f
+            if (-not (Test-Path -LiteralPath $p) -or ((Get-Item -LiteralPath $p).Length -le 0)) {
+              throw "Missing extracted OCR bundle file: $p"
+            }
           }
+          foreach ($f in @('pureocr_engine.dll', 'PP-OCRv5_mobile_det_fp16.mnn', 'PP-OCRv5_mobile_rec_fp16.mnn', 'ppocr_keys_v5.txt', 'LICENSES-pureocr-engine.txt')) {
+            $p = Join-Path 'libs\ocr' $f
+            if (Test-Path -LiteralPath $p) {
+              $ocrTotalBytes += (Get-Item -LiteralPath $p).Length
+            }
+          }
+          $oArcSha = (Get-FileHash -LiteralPath $oArc -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifestJson = @{
+            version     = 'pureocr-engine'
+            modelName   = 'PP-OCRv5 Mobile (FP16)'
+            installedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            totalBytes  = $ocrTotalBytes
+            sha256      = $oArcSha
+          } | ConvertTo-Json
+          [System.IO.File]::WriteAllText((Resolve-Path 'libs\ocr').Path + '\manifest.json', $manifestJson, [System.Text.UTF8Encoding]::new($false))
+
+          # PawnIO setup & signed sensor modules for All-in-One offline bundle
+          $sensorDl = Join-Path $env:RUNNER_TEMP 'pawnio-dl'
+          if (Test-Path -LiteralPath $sensorDl) { Remove-Item -Recurse -Force $sensorDl }
+          New-Item -ItemType Directory -Force -Path $sensorDl | Out-Null
+          New-Item -ItemType Directory -Force -Path 'libs\sensors' | Out-Null
+          try {
+            gh release download --repo 'namazso/PawnIO.Setup' --dir 'libs\sensors' --pattern 'PawnIO_setup.exe' --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'gh PawnIO.Setup failed' }
+            gh release download --repo 'namazso/PawnIO.Modules' --dir $sensorDl --pattern '*.zip' --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'gh PawnIO.Modules failed' }
+            $modZip = Get-ChildItem -LiteralPath $sensorDl -Filter '*.zip' -File | Select-Object -First 1
+            if ($modZip) {
+              & $sevenZip e -y $modZip.FullName '-olibs\sensors' '*.bin' '*.amx' -r | Out-Host
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } catch {
+            Write-Host "Falling back to fetchsensors: $_"
+            go run -buildvcs=false ./tools/fetchsensors -out 'libs\sensors' -source github
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $pawnSetup = 'libs\sensors\PawnIO_setup.exe'
+          if (-not (Test-Path -LiteralPath $pawnSetup) -or ((Get-Item -LiteralPath $pawnSetup).Length -le 1024)) {
+            throw "Missing PawnIO_setup.exe at $pawnSetup"
+          }
+          $pawnMods = @(Get-ChildItem -LiteralPath 'libs\sensors' -File | Where-Object { $_.Extension -in @('.bin', '.amx') })
+          if ($pawnMods.Count -eq 0) {
+            throw 'Missing extracted PawnIO .bin/.amx sensor modules under libs\sensors'
+          }
+          Write-Host ("Staged PawnIO offline bundle: setup + {0} modules" -f $pawnMods.Count)
 
       - name: Ensure Inno Setup (ISCC.exe) is installed
         shell: pwsh
@@ -159,7 +223,7 @@ jobs:
             Write-Host "Found ISCC at $found"
           }
 
-      - name: Pack modular installer and write SHA256SUMS.txt
+      - name: Pack standard and all-in-one offline installers and write SHA256SUMS.txt
         id: pack
         shell: pwsh
         run: |
@@ -174,20 +238,39 @@ jobs:
           $bytes = $fi.Length
           $mb = ('{0:F1}' -f ($bytes / 1MB))
           $sha = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-          [System.IO.File]::WriteAllText((Resolve-Path 'artifacts\installer').Path + '\SHA256SUMS.txt', "$sha  PureUtils-$ver-setup.exe`n", [System.Text.UTF8Encoding]::new($false))
+
+          .\build.ps1 pack -Version $ver -Full
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fullInstaller = "artifacts\installer\PureUtils-$ver-setup-full.exe"
+          if (-not (Test-Path -LiteralPath $fullInstaller)) {
+            throw "Full installer not found at $fullInstaller"
+          }
+          $fullFi = Get-Item -LiteralPath $fullInstaller
+          $fullBytes = $fullFi.Length
+          $fullMb = ('{0:F1}' -f ($fullBytes / 1MB))
+          $fullSha = (Get-FileHash -LiteralPath $fullInstaller -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          $sumsContent = "$sha  PureUtils-$ver-setup.exe`n$fullSha  PureUtils-$ver-setup-full.exe`n"
+          [System.IO.File]::WriteAllText((Resolve-Path 'artifacts\installer').Path + '\SHA256SUMS.txt', $sumsContent, [System.Text.UTF8Encoding]::new($false))
 
           "bytes=$bytes" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "mb=$mb" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "bytes_fmt=$($bytes.ToString('N0'))" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          Write-Host "Packed $installer ($mb MB, $bytes bytes, sha256=$sha)"
+          "full_bytes=$fullBytes" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "full_mb=$fullMb" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "full_sha256=$fullSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Packed $installer ($mb MB, sha256=$sha)"
+          Write-Host "Packed $fullInstaller ($fullMb MB, sha256=$fullSha)"
 
       - name: Smoke-test silent install and uninstall
-        timeout-minutes: 5
+        timeout-minutes: 8
         shell: pwsh
         run: |
           $ver = '${{ steps.meta.outputs.version }}'
           .\scripts\test-installer-smoke.ps1 -InstallerPath "artifacts\installer\PureUtils-$ver-setup.exe" -Version $ver -AllowOverwrite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\scripts\test-installer-smoke.ps1 -InstallerPath "artifacts\installer\PureUtils-$ver-setup-full.exe" -Version $ver -AllowOverwrite -ExpectFull
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Generate Release Notes and publish GitHub Pre-release
@@ -201,6 +284,8 @@ jobs:
           $tag = '${{ steps.meta.outputs.tag }}'
           $mb = '${{ steps.pack.outputs.mb }}'
           $sha = '${{ steps.pack.outputs.sha256 }}'
+          $fullMb = '${{ steps.pack.outputs.full_mb }}'
+          $fullSha = '${{ steps.pack.outputs.full_sha256 }}'
 
           $notesPath = Join-Path $env:RUNNER_TEMP "release-notes-$tag.md"
           .\scripts\build-release-notes.ps1 `
@@ -208,6 +293,9 @@ jobs:
             -InstallerSizeMB $mb `
             -InstallerBytes ([long]'${{ steps.pack.outputs.bytes }}') `
             -Sha256 $sha `
+            -FullInstallerSizeMB $fullMb `
+            -FullInstallerBytes ([long]'${{ steps.pack.outputs.full_bytes }}') `
+            -FullSha256 $fullSha `
             -NotesZh $env:CUSTOM_NOTES_ZH `
             -NotesEn $env:CUSTOM_NOTES_EN `
             -Prerelease `
@@ -215,15 +303,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $installer = "artifacts\installer\PureUtils-$ver-setup.exe"
+          $fullInstaller = "artifacts\installer\PureUtils-$ver-setup-full.exe"
           $sums = "artifacts\installer\SHA256SUMS.txt"
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $installer $sums --clobber
+            gh release upload $tag $installer $fullInstaller $sums --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release edit $tag --title "PureUtils $tag (Beta)" --notes-file $notesPath --prerelease
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag $installer $sums --target "${{ github.sha }}" --title "PureUtils $tag (Beta)" --notes-file $notesPath --prerelease
+            gh release create $tag $installer $fullInstaller $sums --target "${{ github.sha }}" --title "PureUtils $tag (Beta)" --notes-file $notesPath --prerelease
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
