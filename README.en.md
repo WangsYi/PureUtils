@@ -37,7 +37,7 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 | **PureZip** | `zip` | Pure-Go archive manager (read/write `ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.ZST`; read `RAR v4/v5` & single-file `GZ/BZ2/XZ/ZST`), folder tree, smart extract, AES-256 / `-mhe`, codepage switcher, Explorer cascading context menu & file associations |
 | **PureMonitor** | `monitor` | Taskbar strip & edge-docked collapsible floating pill (selectable metrics), full hardware & sensor dashboard (optional PawnIO/elevated helper, AMD ADL & NVML), and zero-injection ETW game FPS overlay |
 | **PureFind** | `find` | Pure-Go NTFS MFT/USN + user-mode fallback indexing engine (`PureUtilsUSN.exe` resident service), read-only Windows `mmap` + tiny heap delta layer for minimal private RAM & SSD-friendly merges, full/initial Pinyin matching, Mica search window (`Alt+F`), and Launcher handoff |
-| **PureTune** | `tune` | Extensible system & Edge cleanup module featuring **25** official Microsoft Edge Group Policy tweaks (sidebar, promos, AI add-ons, background stay-resident, telemetry), Recommended/Deep presets & custom toggles, baseline snapshot rollback, one-time on-demand UAC elevation, and gentle Edge restart prompts |
+| **PureTune** | `tune` | Extensible system & Edge optimizer embedded cleanly inside Unified Settings, covering **35 cleanup tweaks (45 official Microsoft Edge 141–159 Group Policies)** across sidebar & Copilot entries, New Tab promoters & wallpaper, mini select menu, AI context/actions, background stay-resident, and telemetry, with Recommended/Deep presets, baseline snapshot rollback, one-time on-demand UAC elevation, and gentle Edge restart prompts |
 
 ### Platform Capabilities
 
@@ -81,8 +81,8 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 ## Installation
 
 - Download the installer that fits your setup from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases):
-  - **Standard Installer** `PureUtils-1.11.0-setup.exe` — lightweight modular package bundling the core binaries, trimmed `libmpv-2.dll`, `pureimage_codecs.dll`, and `purerecord_engine.dll`.
-  - **All-in-One Offline Bundle** `PureUtils-1.11.0-setup-full.exe` — zero-extra-download offline installer additionally bundling the `PP-OCRv5` enhanced OCR engine and signed `PawnIO` sensor driver + modules.
+  - **Standard Installer** `PureUtils-1.11.1-setup.exe` — lightweight modular package bundling the core binaries, trimmed `libmpv-2.dll`, `pureimage_codecs.dll`, and `purerecord_engine.dll`.
+  - **All-in-One Offline Bundle** `PureUtils-1.11.1-setup-full.exe` — zero-extra-download offline installer additionally bundling the `PP-OCRv5` enhanced OCR engine and signed `PawnIO` sensor driver + modules.
 - Installs per-user (`%LOCALAPPDATA%\Programs\PureUtils`, no UAC required) with customizable components: **Full Suite / PureShot+PureClip / PureImage only / PureVideo only / PureZip only**, `PureRecord`, `PureMonitor`, `PureFind`, `PureTune`, Explorer context menus, and HKCU file associations.
 
 ---
