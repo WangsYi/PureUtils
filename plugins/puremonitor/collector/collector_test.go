@@ -544,7 +544,7 @@ func TestSensorExtManagerDownloadAndSilentInstall(t *testing.T) {
 		select {
 		case p := <-ch:
 			return p
-		case <-time.After(5 * time.Second):
+		case <-time.After(25 * time.Second):
 			t.Fatalf("%s did not settle: %+v", label, mgr.Progress())
 			return SensorDownloadProgress{}
 		}

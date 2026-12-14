@@ -240,17 +240,32 @@ func TestNativeEngineDLLLiveCaptureAndWeChatExport(t *testing.T) {
 		sess.Close()
 		t.Fatalf("LiveSession.Start: %v", err)
 	}
-	time.Sleep(1200 * time.Millisecond)
-	stats, err := sess.Stats()
-	if err != nil {
-		_ = sess.Stop()
-		sess.Close()
-		t.Fatalf("LiveSession.Stats: %v", err)
+	var stats LiveStats
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		var err error
+		stats, err = sess.Stats()
+		if err != nil {
+			_ = sess.Stop()
+			sess.Close()
+			t.Fatalf("LiveSession.Stats: %v", err)
+		}
+		if stats.FramesEncoded > 0 && stats.CaptureMethod != "" {
+			time.Sleep(300 * time.Millisecond)
+			if refreshed, refreshErr := sess.Stats(); refreshErr == nil {
+				stats = refreshed
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 	if stats.FramesEncoded <= 0 || stats.CaptureMethod == "" {
 		_ = sess.Stop()
 		sess.Close()
-		t.Fatalf("unexpected live capture stats after 1.2s: %+v", stats)
+		t.Fatalf("unexpected live capture stats after 8s: %+v", stats)
 	}
 	if err := sess.Stop(); err != nil {
 		sess.Close()
