@@ -115,7 +115,7 @@ func TestFilenameLoggerPerfAndClipboard(t *testing.T) {
 func TestModuleConfig(t *testing.T) {
 	dir := t.TempDir()
 	def := DefaultModules(true)
-	if !def.Enabled(ModuleViewer) || !def.Enabled(ModuleFind) || !def.Any() {
+	if !def.Enabled(ModuleViewer) || !def.Enabled(ModuleFind) || !def.Enabled(ModuleTune) || !def.Any() {
 		t.Fatalf("DefaultModules(true) = %+v", def)
 	}
 	path := ModulesManifestPath(dir)
@@ -174,5 +174,10 @@ func TestStripWaitPIDAndParseArgs(t *testing.T) {
 	}
 	if !foundOnb {
 		t.Fatal("CmdShowOnboarding missing from Verbs")
+	}
+
+	tuneReq := ParseArgs([]string{"--tune"})
+	if !tuneReq.HasCommand || tuneReq.Command != CmdOpenTune || CmdOpenTune.TakesPaths() {
+		t.Fatalf("ParseArgs(--tune) = %+v, want CmdOpenTune", tuneReq)
 	}
 }

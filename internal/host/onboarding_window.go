@@ -1001,6 +1001,17 @@ func (v *onboardingView) buildFeatureCards() ([]featureCardSpec, string) {
 			tag:    i18n.S("实时帧率", "Live FPS"),
 		})
 	}
+	if mods.Tune {
+		cards = append(cards, featureCardSpec{
+			id:     "tune",
+			icon:   pureui.IconSliders,
+			accent: ui.Hex("#6366F1"),
+			title:  i18n.S("系统与 Edge 优化", "System & Edge Optimizer"),
+			desc:   i18n.S("一键清理 Edge 冗余功能、按需提权与快照精确还原", "1-click Edge cleanup, on-demand UAC & snapshot rollback"),
+			hotkey: strings.TrimSpace(hk.OpenTune),
+			tag:    i18n.S("一键优化", "1-Click Tune"),
+		})
+	}
 
 	launcherKey := strings.TrimSpace(hk.Launcher)
 	if launcherKey == "" {

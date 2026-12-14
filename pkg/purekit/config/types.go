@@ -63,6 +63,7 @@ type HotkeyConfig struct {
 	ToggleGameHUD   string            `json:"toggleGameHud,omitempty"`
 	OpenZip         string            `json:"openZip,omitempty"`
 	OpenFind        string            `json:"openFind"`
+	OpenTune        string            `json:"openTune,omitempty"`
 	Launcher        string            `json:"launcher,omitempty"`
 	TakeoverWinKeys bool              `json:"takeoverWinKeys"`
 	Plugins         map[string]string `json:"plugins,omitempty"`
@@ -1382,6 +1383,79 @@ func LoadPureFind(sec Section) PureFindConfig {
 }
 
 func SavePureFind(sec Section, cfg PureFindConfig) error {
+	cfg.Normalize()
+	return sec.Save(cfg)
+}
+
+// PureTuneConfig stores settings for PureTune system and Microsoft Edge optimization.
+type PureTuneConfig struct {
+	DefaultPreset         string `json:"defaultPreset"`         // "recommended" | "deep"
+	ShowApplyNotification bool   `json:"showApplyNotification"` // emit in-app notification after apply/restore
+	WindowWidth           int    `json:"windowWidth,omitempty"`
+	WindowHeight          int    `json:"windowHeight,omitempty"`
+}
+
+// DefaultPureTuneConfig returns recommended defaults for PureTune.
+func DefaultPureTuneConfig() PureTuneConfig {
+	return PureTuneConfig{
+		DefaultPreset:         "recommended",
+		ShowApplyNotification: true,
+		WindowWidth:           920,
+		WindowHeight:          640,
+	}
+}
+
+// Clone returns a copy of PureTuneConfig.
+func (c PureTuneConfig) Clone() PureTuneConfig {
+	return c
+}
+
+// Equal reports whether two PureTuneConfig values are identical.
+func (c PureTuneConfig) Equal(other PureTuneConfig) bool {
+	return c == other
+}
+
+// Normalize clamps PureTuneConfig fields into supported ranges.
+func (c *PureTuneConfig) Normalize() {
+	d := DefaultPureTuneConfig()
+	switch strings.ToLower(strings.TrimSpace(c.DefaultPreset)) {
+	case "recommended", "deep":
+		c.DefaultPreset = strings.ToLower(strings.TrimSpace(c.DefaultPreset))
+	default:
+		c.DefaultPreset = d.DefaultPreset
+	}
+	if c.WindowWidth <= 0 {
+		c.WindowWidth = d.WindowWidth
+	}
+	if c.WindowWidth < 680 {
+		c.WindowWidth = 680
+	}
+	if c.WindowWidth > 1920 {
+		c.WindowWidth = 1920
+	}
+	if c.WindowHeight <= 0 {
+		c.WindowHeight = d.WindowHeight
+	}
+	if c.WindowHeight < 480 {
+		c.WindowHeight = 480
+	}
+	if c.WindowHeight > 1200 {
+		c.WindowHeight = 1200
+	}
+}
+
+// LoadPureTune reads PureTuneConfig from sec or returns normalized defaults.
+func LoadPureTune(sec Section) PureTuneConfig {
+	cfg := DefaultPureTuneConfig()
+	if sec != nil {
+		_ = sec.Load(&cfg)
+	}
+	cfg.Normalize()
+	return cfg
+}
+
+// SavePureTune normalizes and persists PureTuneConfig into sec.
+func SavePureTune(sec Section, cfg PureTuneConfig) error {
 	cfg.Normalize()
 	return sec.Save(cfg)
 }

@@ -124,6 +124,7 @@ func (p *Plugin) scheduleIdleWindowRelease() {
 			p.mu.Lock()
 			win := p.win
 			v := p.view
+			eng := p.eng
 			if win == nil || win.IsDestroyed() || win.IsVisible() {
 				p.mu.Unlock()
 				return
@@ -134,6 +135,9 @@ func (p *Plugin) scheduleIdleWindowRelease() {
 
 			if v != nil {
 				v.close()
+			}
+			if eng != nil {
+				eng.ClearMetaCache()
 			}
 			win.Close()
 		})
@@ -234,7 +238,21 @@ func (p *Plugin) openSearchOnMain(initialQuery string) {
 }
 
 func (v *searchView) hideWindow() {
-	if v.plugin != nil && !v.plugin.headless() && v.win != nil && !v.win.IsDestroyed() {
+	if v.searchTimer != nil {
+		v.searchTimer.Stop()
+		v.searchTimer = nil
+	}
+	if v.cancelPrev != nil {
+		v.cancelPrev()
+		v.cancelPrev = nil
+	}
+	headless := v.plugin == nil || v.plugin.headless()
+	if !headless {
+		v.items = nil
+		v.totalCount = 0
+		v.selected = -1
+	}
+	if v.plugin != nil && !headless && v.win != nil && !v.win.IsDestroyed() {
 		v.win.Hide()
 	}
 	if v.plugin != nil && v.plugin.host != nil {

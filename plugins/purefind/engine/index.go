@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 	"unsafe"
 
 	"pureutils/plugins/purefind/pinyin"
@@ -21,9 +23,142 @@ const (
 	fileAttrDirectory  = 0x10
 	fileAttrHidden     = 0x02
 	fileAttrSystem     = 0x04
+
+	dirtyBlockShift = 8
+	dirtyBlockSize  = 1 << dirtyBlockShift // 256 base nodes per dirty bit
 )
 
+// volumeDelta stores incremental USN / watcher mutations in a compact heap
+// layer so immutable mmap-backed base slices never need copy-on-write edits.
+type volumeDelta struct {
+	baseDeleted   map[uint32]struct{}
+	baseOverrides map[uint32]Node
+	dirtyBlocks   []uint64
+	addedNodes    []Node
+	addedFRN      map[uint64]uint32 // frn -> global node index (len(base.Nodes) + relAddedIdx)
+	nameArena     []byte
+	pinyinArena   []byte
+}
+
+func (d *volumeDelta) isBlockDirty(blockIdx uint32) bool {
+	if d == nil {
+		return false
+	}
+	w := int(blockIdx >> 6)
+	if w >= len(d.dirtyBlocks) {
+		return false
+	}
+	return d.dirtyBlocks[w]&(uint64(1)<<(uint(blockIdx)&63)) != 0
+}
+
+func (d *volumeDelta) markDirtyBlock(baseIdx uint32, baseLen int) {
+	if baseLen <= 0 || int(baseIdx) >= baseLen {
+		return
+	}
+	totalBlocks := (baseLen + dirtyBlockSize - 1) >> dirtyBlockShift
+	wordsNeeded := (totalBlocks + 63) >> 6
+	if cap(d.dirtyBlocks) < wordsNeeded {
+		grown := make([]uint64, wordsNeeded)
+		copy(grown, d.dirtyBlocks)
+		d.dirtyBlocks = grown
+	} else if len(d.dirtyBlocks) < wordsNeeded {
+		d.dirtyBlocks = d.dirtyBlocks[:wordsNeeded]
+	}
+	blk := int(baseIdx >> dirtyBlockShift)
+	d.dirtyBlocks[blk>>6] |= uint64(1) << (uint(blk) & 63)
+}
+
+func (d *volumeDelta) allocBytes(raw []byte) (off uint32, length uint16) {
+	if len(raw) > maxNodeNameLen {
+		raw = raw[:maxNodeNameLen]
+	}
+	off = uint32(len(d.nameArena))
+	length = uint16(len(raw))
+	d.nameArena = append(d.nameArena, raw...)
+	return off, length
+}
+
+func (d *volumeDelta) allocPinyinBytes(raw []byte) (off uint32, length uint16) {
+	if len(raw) > maxNodePinyinLen {
+		raw = raw[:maxNodePinyinLen]
+	}
+	off = uint32(len(d.pinyinArena))
+	length = uint16(len(raw))
+	d.pinyinArena = append(d.pinyinArena, raw...)
+	return off, length
+}
+
+func (d *volumeDelta) allocStrings(name string, enablePinyin bool) (nOff uint32, nLen uint16, pOff uint32, pLen uint16, hasPy bool) {
+	name = clampUTF8(name, maxNodeNameLen)
+	nOff = uint32(len(d.nameArena))
+	nLen = uint16(len(name))
+	d.nameArena = append(d.nameArena, name...)
+
+	if enablePinyin {
+		if full, init, ok := pinyin.Convert(name); ok {
+			combined := clampUTF8(full+"\x00"+init, maxNodePinyinLen)
+			pOff = uint32(len(d.pinyinArena))
+			pLen = uint16(len(combined))
+			d.pinyinArena = append(d.pinyinArena, combined...)
+			hasPy = true
+		}
+	}
+	return
+}
+
+func (d *volumeDelta) opsCount() int {
+	if d == nil {
+		return 0
+	}
+	return len(d.baseDeleted) + len(d.baseOverrides) + len(d.addedNodes)
+}
+
+func (d *volumeDelta) approxMemBytes() int64 {
+	if d == nil {
+		return 0
+	}
+	return int64(cap(d.addedNodes))*int64(unsafe.Sizeof(Node{})) +
+		int64(cap(d.nameArena)+cap(d.pinyinArena)) +
+		int64(cap(d.dirtyBlocks))*8 +
+		int64(len(d.baseDeleted))*16 +
+		int64(len(d.baseOverrides))*40 +
+		int64(len(d.addedFRN))*24
+}
+
+func (d *volumeDelta) clone() *volumeDelta {
+	if d == nil {
+		return nil
+	}
+	cp := &volumeDelta{
+		dirtyBlocks: slices.Clone(d.dirtyBlocks),
+		addedNodes:  slices.Clone(d.addedNodes),
+		nameArena:   slices.Clone(d.nameArena),
+		pinyinArena: slices.Clone(d.pinyinArena),
+	}
+	if len(d.baseDeleted) > 0 {
+		cp.baseDeleted = make(map[uint32]struct{}, len(d.baseDeleted))
+		for k := range d.baseDeleted {
+			cp.baseDeleted[k] = struct{}{}
+		}
+	}
+	if len(d.baseOverrides) > 0 {
+		cp.baseOverrides = make(map[uint32]Node, len(d.baseOverrides))
+		for k, v := range d.baseOverrides {
+			cp.baseOverrides[k] = v
+		}
+	}
+	if len(d.addedFRN) > 0 {
+		cp.addedFRN = make(map[uint64]uint32, len(d.addedFRN))
+		for k, v := range d.addedFRN {
+			cp.addedFRN[k] = v
+		}
+	}
+	return cp
+}
+
 // VolumeIndex holds a single NTFS volume or user-mode root inside flat pointer-free slices.
+// When mapped == true, Nodes/NameArena/PinyinArena alias read-only Windows VirtualAlloc mmap
+// pages and incremental updates reside in delta until periodic merge/remap.
 type VolumeIndex struct {
 	RootPath  string // e.g. "C:\\" or "C:\\Users\\demo\\Desktop"
 	Letter    byte
@@ -36,10 +171,14 @@ type VolumeIndex struct {
 
 	Nodes       []Node
 	NameArena   []byte
-	LowerArena  []byte
 	PinyinArena []byte
-	FRNToIdx    map[uint64]uint32
-	PendingPFRN []uint64 // temporary parent FRNs populated only during bulk ingest
+	sortedEnd   int // Nodes[1:sortedEnd] sorted ascending by FileID
+
+	mapped      bool
+	region      *mmapRegion
+	delta       *volumeDelta
+	bulkFRN     map[uint64]uint32 // temporary FRN->idx map alive only during bulk ingest
+	PendingPFRN []uint64          // temporary parent FRNs populated only during bulk ingest
 
 	FileCount    int
 	DirCount     int
@@ -64,43 +203,245 @@ func NewVolumeIndex(vol usn.VolumeInfo, rootPath string, isNTFS bool) *VolumeInd
 		NextUsn:   vol.NextUsn,
 		RootFRN:   rootFRN,
 		IsNTFS:    isNTFS,
-		FRNToIdx:  make(map[uint64]uint32, 1024),
+		sortedEnd: 1,
 	}
 	// Node 0 is always the sentinel volume root.
 	vi.Nodes = append(vi.Nodes, Node{
 		FileID:    rootFRN,
 		ParentIdx: nodeParentRoot,
-		Flags:     flagIsDir | flagIsRoot | encodeCategoryFlags(CatFolder),
+		Meta:      packNodeMeta(0, 0, flagIsDir|flagIsRoot|encodeCategoryFlags(CatFolder)),
 	})
-	if rootFRN != 0 {
-		vi.FRNToIdx[rootFRN] = 0
-	}
 	return vi
 }
 
-func (vi *VolumeIndex) allocStrings(name string, enablePinyin bool) (nOff uint32, nLen uint16, lOff uint32, lLen uint16, pOff uint32, pLen uint16, hasPy bool) {
-	if len(name) > 65535 {
-		name = name[:65535]
+// IsMapped reports whether base Nodes/NameArena/PinyinArena are backed by a read-only OS mmap.
+func (vi *VolumeIndex) IsMapped() bool {
+	return vi != nil && vi.mapped && vi.region != nil
+}
+
+// MappedBytes returns the size of the OS-mapped read-only base tables in bytes.
+func (vi *VolumeIndex) MappedBytes() int64 {
+	if !vi.IsMapped() {
+		return 0
 	}
-	lower := strings.ToLower(name)
-	if len(lower) > 65535 {
-		lower = lower[:65535]
+	return int64(len(vi.Nodes))*int64(unsafe.Sizeof(Node{})) + int64(len(vi.NameArena)+len(vi.PinyinArena))
+}
+
+// DeltaCount returns the number of uncommitted delta operations held in heap memory.
+func (vi *VolumeIndex) DeltaCount() int {
+	if vi == nil || vi.delta == nil {
+		return 0
 	}
+	return vi.delta.opsCount()
+}
+
+// DeltaMemBytes returns the estimated Go heap bytes occupied by the incremental delta layer.
+func (vi *VolumeIndex) DeltaMemBytes() int64 {
+	if vi == nil || vi.delta == nil {
+		return 0
+	}
+	return vi.delta.approxMemBytes()
+}
+
+func (vi *VolumeIndex) totalNodes() int {
+	n := len(vi.Nodes)
+	if vi.delta != nil {
+		n += len(vi.delta.addedNodes)
+	}
+	return n
+}
+
+func (vi *VolumeIndex) ensureDelta() *volumeDelta {
+	if vi.delta == nil {
+		vi.delta = &volumeDelta{}
+	}
+	return vi.delta
+}
+
+// getNode resolves global node index idx across immutable base and incremental delta.
+// All returned NameOff/PinyinOff indices belong exclusively to the returned nameArena/pyArena.
+func (vi *VolumeIndex) getNode(idx uint32) (nd Node, nameArena, pyArena []byte, deleted, ok bool) {
+	baseLen := uint32(len(vi.Nodes))
+	if idx < baseLen {
+		d := vi.delta
+		if d != nil {
+			if _, del := d.baseDeleted[idx]; del {
+				if ov, hasOv := d.baseOverrides[idx]; hasOv {
+					return ov, d.nameArena, d.pinyinArena, true, true
+				}
+				return vi.Nodes[idx], vi.NameArena, vi.PinyinArena, true, true
+			}
+			if ov, hasOv := d.baseOverrides[idx]; hasOv {
+				return ov, d.nameArena, d.pinyinArena, ov.IsDeleted(), true
+			}
+		}
+		nd = vi.Nodes[idx]
+		return nd, vi.NameArena, vi.PinyinArena, nd.IsDeleted(), true
+	}
+	if vi.delta == nil {
+		return Node{}, nil, nil, false, false
+	}
+	rel := idx - baseLen
+	if int(rel) >= len(vi.delta.addedNodes) {
+		return Node{}, nil, nil, false, false
+	}
+	nd = vi.delta.addedNodes[rel]
+	return nd, vi.delta.nameArena, vi.delta.pinyinArena, nd.IsDeleted(), true
+}
+
+func clampUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// lowerToBuf folds raw UTF-8 bytes to lowercase into buf without heap allocations
+// for pure-lowercase ASCII names or names fitting within buf.
+func lowerToBuf(raw []byte, buf *[1024]byte) string {
+	hasUpper := false
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if b >= 0x80 {
+			out := buf[:0]
+			for len(raw) > 0 {
+				if raw[0] < 0x80 {
+					c := raw[0]
+					if c >= 'A' && c <= 'Z' {
+						c += 'a' - 'A'
+					}
+					if len(out) < len(buf) {
+						out = append(out, c)
+						raw = raw[1:]
+						continue
+					}
+					return string(out) + strings.ToLower(string(raw))
+				}
+				r, sz := utf8.DecodeRune(raw)
+				lr := unicode.ToLower(r)
+				rLen := utf8.RuneLen(lr)
+				if rLen < 0 {
+					rLen = 3
+				}
+				if len(out)+rLen > len(buf) {
+					return string(out) + strings.ToLower(string(raw))
+				}
+				out = utf8.AppendRune(out, lr)
+				raw = raw[sz:]
+			}
+			return bytesToStringView(out)
+		}
+		if b >= 'A' && b <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return bytesToStringView(raw)
+	}
+	n := len(raw)
+	if n > len(buf) {
+		return strings.ToLower(string(raw))
+	}
+	dst := buf[:n]
+	for i := 0; i < n; i++ {
+		b := raw[i]
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		dst[i] = b
+	}
+	return bytesToStringView(dst)
+}
+
+func appendLowerBytes(dst, raw []byte) []byte {
+	hasUpperOrNonASCII := false
+	for _, b := range raw {
+		if (b >= 'A' && b <= 'Z') || b >= 0x80 {
+			hasUpperOrNonASCII = true
+			break
+		}
+	}
+	if !hasUpperOrNonASCII {
+		return append(dst, raw...)
+	}
+	for len(raw) > 0 {
+		b := raw[0]
+		if b < 0x80 {
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			dst = append(dst, b)
+			raw = raw[1:]
+			continue
+		}
+		r, sz := utf8.DecodeRune(raw)
+		dst = utf8.AppendRune(dst, unicode.ToLower(r))
+		raw = raw[sz:]
+	}
+	return dst
+}
+
+func (vi *VolumeIndex) findFRNSlot(frn uint64) (uint32, bool) {
+	if frn == 0 {
+		return 0, false
+	}
+	if vi.RootFRN != 0 && frn == vi.RootFRN {
+		return 0, true
+	}
+	if vi.bulkFRN != nil {
+		if idx, ok := vi.bulkFRN[frn]; ok && int(idx) < len(vi.Nodes) {
+			return idx, true
+		}
+		return 0, false
+	}
+	if vi.delta != nil && len(vi.delta.addedFRN) > 0 {
+		if idx, ok := vi.delta.addedFRN[frn]; ok && int(idx) < vi.totalNodes() {
+			return idx, true
+		}
+	}
+	end := vi.sortedEnd
+	if end > len(vi.Nodes) {
+		end = len(vi.Nodes)
+	}
+	if end > 1 {
+		s := vi.Nodes[1:end]
+		pos, found := slices.BinarySearchFunc(s, frn, func(nd Node, target uint64) int {
+			return cmp.Compare(nd.FileID, target)
+		})
+		if found {
+			return uint32(1 + pos), true
+		}
+	}
+	return 0, false
+}
+
+// FindByFRN returns the node index of the live entry matching frn, if present.
+func (vi *VolumeIndex) FindByFRN(frn uint64) (uint32, bool) {
+	idx, ok := vi.findFRNSlot(frn)
+	if !ok {
+		return 0, false
+	}
+	_, _, _, deleted, exists := vi.getNode(idx)
+	if !exists || deleted {
+		return 0, false
+	}
+	return idx, true
+}
+
+func (vi *VolumeIndex) allocBulkStrings(name string, enablePinyin bool) (nOff uint32, nLen uint16, pOff uint32, pLen uint16, hasPy bool) {
+	name = clampUTF8(name, maxNodeNameLen)
 
 	nOff = uint32(len(vi.NameArena))
 	nLen = uint16(len(name))
 	vi.NameArena = append(vi.NameArena, name...)
 
-	lOff = uint32(len(vi.LowerArena))
-	lLen = uint16(len(lower))
-	vi.LowerArena = append(vi.LowerArena, lower...)
-
 	if enablePinyin {
 		if full, init, ok := pinyin.Convert(name); ok {
-			combined := full + "\x00" + init
-			if len(combined) > 65535 {
-				combined = combined[:65535]
-			}
+			combined := clampUTF8(full+"\x00"+init, maxNodePinyinLen)
 			pOff = uint32(len(vi.PinyinArena))
 			pLen = uint16(len(combined))
 			vi.PinyinArena = append(vi.PinyinArena, combined...)
@@ -130,6 +471,22 @@ func (vi *VolumeIndex) AddBulkRecords(recs []usn.Record, enablePinyin bool) {
 	if vi.PendingPFRN == nil {
 		vi.PendingPFRN = make([]uint64, len(vi.Nodes))
 	}
+	if vi.bulkFRN == nil {
+		est := len(vi.Nodes) + len(recs)
+		if est < 1024 {
+			est = 1024
+		}
+		vi.bulkFRN = make(map[uint64]uint32, est)
+		if vi.RootFRN != 0 {
+			vi.bulkFRN[vi.RootFRN] = 0
+		}
+		for i := 1; i < len(vi.Nodes); i++ {
+			nd := vi.Nodes[i]
+			if nd.FileID != 0 && !nd.IsDeleted() {
+				vi.bulkFRN[nd.FileID] = uint32(i)
+			}
+		}
+	}
 	for _, r := range recs {
 		if r.Name == "" || r.FRN == vi.RootFRN || r.Name == "." || r.Name == ".." {
 			continue
@@ -137,25 +494,21 @@ func (vi *VolumeIndex) AddBulkRecords(recs []usn.Record, enablePinyin bool) {
 		if r.FRN != 0 && r.FRN == r.ParentFRN {
 			continue
 		}
-		if _, exists := vi.FRNToIdx[r.FRN]; exists {
+		if _, exists := vi.bulkFRN[r.FRN]; exists {
 			continue
 		}
-		nOff, nLen, lOff, lLen, pOff, pLen, hasPy := vi.allocStrings(r.Name, enablePinyin)
+		nOff, nLen, pOff, pLen, hasPy := vi.allocBulkStrings(r.Name, enablePinyin)
 		flags, isDir := makeFlags(r.Name, r.Attrs, hasPy)
 		idx := uint32(len(vi.Nodes))
 		vi.Nodes = append(vi.Nodes, Node{
 			FileID:    r.FRN,
 			ParentIdx: nodeParentUnresolved,
 			NameOff:   nOff,
-			LowerOff:  lOff,
 			PinyinOff: pOff,
-			NameLen:   nLen,
-			LowerLen:  lLen,
-			PinyinLen: pLen,
-			Flags:     flags,
+			Meta:      packNodeMeta(nLen, pLen, flags),
 		})
 		vi.PendingPFRN = append(vi.PendingPFRN, r.ParentFRN)
-		vi.FRNToIdx[r.FRN] = idx
+		vi.bulkFRN[r.FRN] = idx
 		if isDir {
 			vi.DirCount++
 		} else {
@@ -165,14 +518,30 @@ func (vi *VolumeIndex) AddBulkRecords(recs []usn.Record, enablePinyin bool) {
 }
 
 // FinishBulkLoad resolves all ParentIdx links in O(N), prunes unreachable orphan subtrees
-// and excluded directory names, and releases temporary ParentFRN staging memory.
+// and excluded directory names, releases temporary staging maps, and compacts into sorted order.
 func (vi *VolumeIndex) FinishBulkLoad(excludeNames map[string]struct{}) {
 	n := len(vi.Nodes)
 	if n <= 1 {
 		vi.PendingPFRN = nil
+		vi.bulkFRN = nil
+		vi.sortedEnd = n
 		return
 	}
 	const fallbackRoot48 uint64 = 0x0000000000000005
+
+	frnLookup := vi.bulkFRN
+	if frnLookup == nil {
+		frnLookup = make(map[uint64]uint32, n)
+		if vi.RootFRN != 0 {
+			frnLookup[vi.RootFRN] = 0
+		}
+		for i := 1; i < n; i++ {
+			nd := vi.Nodes[i]
+			if nd.FileID != 0 && !nd.IsDeleted() {
+				frnLookup[nd.FileID] = uint32(i)
+			}
+		}
+	}
 
 	for i := 1; i < n; i++ {
 		if len(vi.PendingPFRN) <= i {
@@ -183,25 +552,29 @@ func (vi *VolumeIndex) FinishBulkLoad(excludeNames map[string]struct{}) {
 			vi.Nodes[i].ParentIdx = 0
 			continue
 		}
-		if pIdx, ok := vi.FRNToIdx[pfrn]; ok && pIdx != uint32(i) {
+		if pIdx, ok := frnLookup[pfrn]; ok && pIdx != uint32(i) {
 			vi.Nodes[i].ParentIdx = pIdx
 		} else {
 			vi.Nodes[i].ParentIdx = nodeParentUnresolved
 		}
 	}
 	vi.PendingPFRN = nil
+	vi.bulkFRN = nil
+	frnLookup = nil
 
 	// Check reachability to root (Node 0) and excluded subtree ancestors.
 	// state: 0=unknown, 1=visiting, 2=valid, 3=pruned
 	state := make([]uint8, n)
 	state[0] = 2
 	chain := make([]uint32, 0, 32)
+	var lowerBuf [1024]byte
 
 	isExcludedNode := func(idx uint32) bool {
 		if len(excludeNames) == 0 || !vi.Nodes[idx].IsDir() {
 			return false
 		}
-		ln := vi.nodeLower(idx)
+		nd := vi.Nodes[idx]
+		ln := lowerToBuf(sliceBytes(vi.NameArena, nd.NameOff, nd.NameLen()), &lowerBuf)
 		_, bad := excludeNames[ln]
 		return bad
 	}
@@ -247,8 +620,7 @@ func (vi *VolumeIndex) FinishBulkLoad(excludeNames map[string]struct{}) {
 	files, dirs := 0, 0
 	for i := 1; i < n; i++ {
 		if state[i] != 2 || vi.Nodes[i].IsDeleted() {
-			vi.Nodes[i].Flags |= flagDeleted
-			delete(vi.FRNToIdx, vi.Nodes[i].FileID)
+			vi.Nodes[i].OrFlags(flagDeleted)
 			deleted++
 			continue
 		}
@@ -261,13 +633,13 @@ func (vi *VolumeIndex) FinishBulkLoad(excludeNames map[string]struct{}) {
 	vi.FileCount = files
 	vi.DirCount = dirs
 	vi.DeletedCount = deleted
-	if deleted > 1024 && deleted*6 > n {
-		vi.Compact()
-	}
+	vi.Compact()
 }
 
-// ApplyUSNEvents incrementally updates VolumeIndex from USN events and advances NextUsn.
+// ApplyUSNEvents incrementally updates VolumeIndex from USN events via the delta
+// layer without ever mutating read-only/mapped base slices, and advances NextUsn.
 func (vi *VolumeIndex) ApplyUSNEvents(evs []usn.USNEvent, enablePinyin bool, excludeNames map[string]struct{}) {
+	baseLen := uint32(len(vi.Nodes))
 	for _, ev := range evs {
 		if ev.Usn > vi.NextUsn {
 			vi.NextUsn = ev.Usn
@@ -286,8 +658,8 @@ func (vi *VolumeIndex) ApplyUSNEvents(evs []usn.USNEvent, enablePinyin bool, exc
 			continue
 		}
 
-		lower := strings.ToLower(ev.Name)
 		if (ev.Attrs&fileAttrDirectory != 0) && excludeNames != nil {
+			lower := strings.ToLower(ev.Name)
 			if _, excluded := excludeNames[lower]; excluded {
 				vi.markDeletedFRN(ev.FRN)
 				continue
@@ -299,72 +671,143 @@ func (vi *VolumeIndex) ApplyUSNEvents(evs []usn.USNEvent, enablePinyin bool, exc
 			continue
 		}
 
-		if idx, exists := vi.FRNToIdx[ev.FRN]; exists && int(idx) < len(vi.Nodes) && !vi.Nodes[idx].IsDeleted() {
-			cur := &vi.Nodes[idx]
-			wasDir := cur.IsDir()
-			if vi.nodeName(idx) != ev.Name {
-				nOff, nLen, lOff, lLen, pOff, pLen, hasPy := vi.allocStrings(ev.Name, enablePinyin)
-				cur.NameOff = nOff
-				cur.NameLen = nLen
-				cur.LowerOff = lOff
-				cur.LowerLen = lLen
-				cur.PinyinOff = pOff
-				cur.PinyinLen = pLen
+		if idx, exists := vi.findFRNSlot(ev.FRN); exists {
+			cur, nArena, pyArena, deleted, ok := vi.getNode(idx)
+			if !ok {
+				continue
+			}
+			d := vi.ensureDelta()
+
+			if deleted {
+				if cur.IsRoot() {
+					continue
+				}
+				nOff, nLen, pOff, pLen, hasPy := d.allocStrings(ev.Name, enablePinyin)
 				flags, isDir := makeFlags(ev.Name, ev.Attrs, hasPy)
-				cur.Flags = flags
-				if wasDir != isDir {
-					if isDir {
-						vi.DirCount++
-						if vi.FileCount > 0 {
-							vi.FileCount--
-						}
-					} else {
-						vi.FileCount++
-						if vi.DirCount > 0 {
-							vi.DirCount--
-						}
-					}
+				revived := Node{
+					FileID:    ev.FRN,
+					ParentIdx: pIdx,
+					NameOff:   nOff,
+					PinyinOff: pOff,
+					Meta:      packNodeMeta(nLen, pLen, flags),
 				}
-			} else {
-				_, isDir := makeFlags(ev.Name, ev.Attrs, cur.HasPinyin())
-				flags, _ := makeFlags(ev.Name, ev.Attrs, cur.HasPinyin())
-				cur.Flags = flags
-				if wasDir != isDir {
-					if isDir {
-						vi.DirCount++
-						if vi.FileCount > 0 {
-							vi.FileCount--
-						}
-					} else {
-						vi.FileCount++
-						if vi.DirCount > 0 {
-							vi.DirCount--
-						}
+				if idx < baseLen {
+					if d.baseDeleted != nil {
+						delete(d.baseDeleted, idx)
 					}
+					if d.baseOverrides == nil {
+						d.baseOverrides = make(map[uint32]Node, 32)
+					}
+					d.baseOverrides[idx] = revived
+					d.markDirtyBlock(idx, int(baseLen))
+				} else {
+					d.addedNodes[idx-baseLen] = revived
 				}
+				if vi.DeletedCount > 0 {
+					vi.DeletedCount--
+				}
+				if isDir {
+					vi.DirCount++
+				} else {
+					vi.FileCount++
+				}
+				continue
 			}
+
+			wasDir := cur.IsDir()
+			curNameBytes := sliceBytes(nArena, cur.NameOff, cur.NameLen())
+			nameChanged := string(curNameBytes) != ev.Name
+			targetParent := cur.ParentIdx
 			if pIdx != idx {
-				cur.ParentIdx = pIdx
+				targetParent = pIdx
 			}
+
+			if idx < baseLen {
+				var next Node
+				var isDir bool
+				if nameChanged {
+					nOff, nLen, pOff, pLen, hasPy := d.allocStrings(ev.Name, enablePinyin)
+					var flags uint16
+					flags, isDir = makeFlags(ev.Name, ev.Attrs, hasPy)
+					next = Node{
+						FileID:    ev.FRN,
+						ParentIdx: targetParent,
+						NameOff:   nOff,
+						PinyinOff: pOff,
+						Meta:      packNodeMeta(nLen, pLen, flags),
+					}
+				} else {
+					var flags uint16
+					flags, isDir = makeFlags(ev.Name, ev.Attrs, cur.HasPinyin())
+					if targetParent == cur.ParentIdx && flags == cur.Flags() {
+						continue
+					}
+					_, hasOv := d.baseOverrides[idx]
+					nOff, nLen := cur.NameOff, cur.NameLen()
+					pOff, pLen := cur.PinyinOff, cur.PinyinLen()
+					if !hasOv {
+						nOff, nLen = d.allocBytes(curNameBytes)
+						if cur.HasPinyin() && pLen > 0 {
+							pOff, pLen = d.allocPinyinBytes(sliceBytes(pyArena, cur.PinyinOff, pLen))
+						} else {
+							pOff, pLen = 0, 0
+						}
+					}
+					next = Node{
+						FileID:    cur.FileID,
+						ParentIdx: targetParent,
+						NameOff:   nOff,
+						PinyinOff: pOff,
+						Meta:      packNodeMeta(nLen, pLen, flags),
+					}
+				}
+				if d.baseOverrides == nil {
+					d.baseOverrides = make(map[uint32]Node, 32)
+				}
+				d.baseOverrides[idx] = next
+				d.markDirtyBlock(idx, int(baseLen))
+				vi.adjustDirFileCounts(wasDir, isDir)
+				continue
+			}
+
+			// Mutate entry already inside delta.addedNodes in place.
+			rel := idx - baseLen
+			next := cur
+			next.ParentIdx = targetParent
+			var isDir bool
+			if nameChanged {
+				nOff, nLen, pOff, pLen, hasPy := d.allocStrings(ev.Name, enablePinyin)
+				var flags uint16
+				flags, isDir = makeFlags(ev.Name, ev.Attrs, hasPy)
+				next.NameOff = nOff
+				next.PinyinOff = pOff
+				next.Meta = packNodeMeta(nLen, pLen, flags)
+			} else {
+				var flags uint16
+				flags, isDir = makeFlags(ev.Name, ev.Attrs, cur.HasPinyin())
+				next.SetFlags(flags)
+			}
+			d.addedNodes[rel] = next
+			vi.adjustDirFileCounts(wasDir, isDir)
 			continue
 		}
 
-		// New node creation (or recreated FRN).
-		nOff, nLen, lOff, lLen, pOff, pLen, hasPy := vi.allocStrings(ev.Name, enablePinyin)
+		// New node creation appended into delta layer.
+		d := vi.ensureDelta()
+		nOff, nLen, pOff, pLen, hasPy := d.allocStrings(ev.Name, enablePinyin)
 		flags, isDir := makeFlags(ev.Name, ev.Attrs, hasPy)
-		idx := uint32(len(vi.Nodes))
-		vi.Nodes = append(vi.Nodes, Node{
+		idx := baseLen + uint32(len(d.addedNodes))
+		d.addedNodes = append(d.addedNodes, Node{
 			FileID:    ev.FRN,
 			ParentIdx: pIdx,
 			NameOff:   nOff,
-			LowerOff:  lOff,
 			PinyinOff: pOff,
-			NameLen:   nLen,
-			LowerLen:  lLen,
-			PinyinLen: pLen,
-			Flags:     flags,
+			Meta:      packNodeMeta(nLen, pLen, flags),
 		})
-		vi.FRNToIdx[ev.FRN] = idx
+		if d.addedFRN == nil {
+			d.addedFRN = make(map[uint64]uint32, 32)
+		}
+		d.addedFRN[ev.FRN] = idx
 		if isDir {
 			vi.DirCount++
 		} else {
@@ -372,8 +815,30 @@ func (vi *VolumeIndex) ApplyUSNEvents(evs []usn.USNEvent, enablePinyin bool, exc
 		}
 	}
 
-	if vi.DeletedCount > 1024 && vi.DeletedCount*6 > len(vi.Nodes) {
-		vi.Compact()
+	// Mapped volumes defer merging until Manager's periodic quiet SaveAndRemap so
+	// they do not materialize 50+ MB heap arenas on every incremental USN batch.
+	if !vi.mapped {
+		total := vi.totalNodes()
+		if (vi.DeletedCount > 1024 && vi.DeletedCount*6 > total) || (vi.delta != nil && vi.delta.opsCount() > 4096) {
+			vi.Compact()
+		}
+	}
+}
+
+func (vi *VolumeIndex) adjustDirFileCounts(wasDir, isDir bool) {
+	if wasDir == isDir {
+		return
+	}
+	if isDir {
+		vi.DirCount++
+		if vi.FileCount > 0 {
+			vi.FileCount--
+		}
+	} else {
+		vi.FileCount++
+		if vi.DirCount > 0 {
+			vi.DirCount--
+		}
 	}
 }
 
@@ -381,78 +846,152 @@ func (vi *VolumeIndex) resolveParentFRN(pfrn uint64) (uint32, bool) {
 	if pfrn == vi.RootFRN || (vi.IsNTFS && (pfrn&0x0000FFFFFFFFFFFF) == 5) {
 		return 0, true
 	}
-	idx, ok := vi.FRNToIdx[pfrn]
-	if !ok || int(idx) >= len(vi.Nodes) || vi.Nodes[idx].IsDeleted() {
-		return 0, false
-	}
-	return idx, true
+	return vi.FindByFRN(pfrn)
 }
 
 func (vi *VolumeIndex) markDeletedFRN(frn uint64) {
-	idx, ok := vi.FRNToIdx[frn]
-	if !ok || int(idx) >= len(vi.Nodes) {
+	idx, ok := vi.findFRNSlot(frn)
+	if !ok {
 		return
 	}
-	delete(vi.FRNToIdx, frn)
-	n := &vi.Nodes[idx]
-	if n.IsDeleted() || n.IsRoot() {
+	cur, _, _, deleted, exists := vi.getNode(idx)
+	if !exists || deleted || cur.IsRoot() {
 		return
 	}
-	if n.IsDir() {
+	if cur.IsDir() {
 		if vi.DirCount > 0 {
 			vi.DirCount--
 		}
 	} else if vi.FileCount > 0 {
 		vi.FileCount--
 	}
-	n.Flags |= flagDeleted
+
+	d := vi.ensureDelta()
+	baseLen := uint32(len(vi.Nodes))
+	if idx < baseLen {
+		if d.baseOverrides != nil {
+			delete(d.baseOverrides, idx)
+		}
+		if d.baseDeleted == nil {
+			d.baseDeleted = make(map[uint32]struct{}, 32)
+		}
+		d.baseDeleted[idx] = struct{}{}
+		d.markDirtyBlock(idx, int(baseLen))
+	} else {
+		rel := idx - baseLen
+		d.addedNodes[rel].OrFlags(flagDeleted)
+	}
 	vi.DeletedCount++
 }
 
-// Compact reclaims deleted tombstones and dead arena strings in place.
+// Compact merges live base nodes (applying delta tombstones and overrides) plus live
+// delta additions into freshly sorted heap slices, detaching any active mmap region.
 func (vi *VolumeIndex) Compact() {
-	if len(vi.Nodes) <= 1 {
+	baseLen := uint32(len(vi.Nodes))
+	addedLen := 0
+	if vi.delta != nil {
+		addedLen = len(vi.delta.addedNodes)
+	}
+	total := int(baseLen) + addedLen
+
+	if total <= 1 {
+		if vi.region != nil {
+			vi.region.Release()
+			vi.region = nil
+		}
+		vi.mapped = false
+		vi.NameArena = nil
+		vi.PinyinArena = nil
+		vi.sortedEnd = len(vi.Nodes)
+		vi.delta = nil
+		vi.bulkFRN = nil
+		vi.DeletedCount = 0
 		return
 	}
-	oldToNew := make([]uint32, len(vi.Nodes))
+
+	capHint := total - vi.DeletedCount
+	if capHint < 1 {
+		capHint = 1
+	}
+	liveIdx := make([]uint32, 0, capHint)
+	var totalName, totalPinyin int
+
+	for i := 1; i < total; i++ {
+		nd, _, _, deleted, ok := vi.getNode(uint32(i))
+		if !ok || deleted {
+			continue
+		}
+		liveIdx = append(liveIdx, uint32(i))
+		totalName += int(nd.NameLen())
+		totalPinyin += int(nd.PinyinLen())
+	}
+
+	fileIDOf := func(globalIdx uint32) uint64 {
+		if globalIdx < baseLen {
+			if vi.delta != nil && vi.delta.baseOverrides != nil {
+				if ov, ok := vi.delta.baseOverrides[globalIdx]; ok {
+					return ov.FileID
+				}
+			}
+			return vi.Nodes[globalIdx].FileID
+		}
+		return vi.delta.addedNodes[globalIdx-baseLen].FileID
+	}
+
+	slices.SortFunc(liveIdx, func(a, b uint32) int {
+		if c := cmp.Compare(fileIDOf(a), fileIDOf(b)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
+	})
+
+	oldToNew := make([]uint32, total)
 	for i := range oldToNew {
 		oldToNew[i] = nodeParentUnresolved
 	}
 	oldToNew[0] = 0
 
-	newNodes := make([]Node, 0, len(vi.Nodes)-vi.DeletedCount+1)
-	newNodes = append(newNodes, vi.Nodes[0])
-
-	newName := make([]byte, 0, len(vi.NameArena))
-	newLower := make([]byte, 0, len(vi.LowerArena))
-	newPinyin := make([]byte, 0, len(vi.PinyinArena))
-	newMap := make(map[uint64]uint32, len(vi.FRNToIdx))
-	if vi.RootFRN != 0 {
-		newMap[vi.RootFRN] = 0
+	rootNd, rootNameArena, rootPyArena, _, _ := vi.getNode(0)
+	newNodes := make([]Node, 1, 1+len(liveIdx))
+	var newName []byte
+	if totalName+int(rootNd.NameLen()) > 0 {
+		newName = make([]byte, 0, totalName+int(rootNd.NameLen()))
+	}
+	var newPinyin []byte
+	if totalPinyin+int(rootNd.PinyinLen()) > 0 {
+		newPinyin = make([]byte, 0, totalPinyin+int(rootNd.PinyinLen()))
 	}
 
-	files, dirs := 0, 0
-	for i := 1; i < len(vi.Nodes); i++ {
-		nd := vi.Nodes[i]
-		if nd.IsDeleted() {
-			continue
-		}
-		newIdx := uint32(len(newNodes))
-		oldToNew[i] = newIdx
+	if rn := sliceBytes(rootNameArena, rootNd.NameOff, rootNd.NameLen()); len(rn) > 0 {
+		rootNd.NameOff = uint32(len(newName))
+		newName = append(newName, rn...)
+	} else {
+		rootNd.NameOff = 0
+	}
+	if rp := sliceBytes(rootPyArena, rootNd.PinyinOff, rootNd.PinyinLen()); len(rp) > 0 {
+		rootNd.PinyinOff = uint32(len(newPinyin))
+		newPinyin = append(newPinyin, rp...)
+	} else {
+		rootNd.PinyinOff = 0
+	}
+	newNodes[0] = rootNd
 
-		nStr := sliceBytes(vi.NameArena, nd.NameOff, nd.NameLen)
-		lStr := sliceBytes(vi.LowerArena, nd.LowerOff, nd.LowerLen)
-		pStr := sliceBytes(vi.PinyinArena, nd.PinyinOff, nd.PinyinLen)
+	files, dirs := 0, 0
+	for _, oldIdx := range liveIdx {
+		nd, nArena, pArena, _, _ := vi.getNode(oldIdx)
+		newIdx := uint32(len(newNodes))
+		oldToNew[oldIdx] = newIdx
+
+		nStr := sliceBytes(nArena, nd.NameOff, nd.NameLen())
+		pStr := sliceBytes(pArena, nd.PinyinOff, nd.PinyinLen())
 
 		nd.NameOff = uint32(len(newName))
 		newName = append(newName, nStr...)
-		nd.LowerOff = uint32(len(newLower))
-		newLower = append(newLower, lStr...)
 		nd.PinyinOff = uint32(len(newPinyin))
 		newPinyin = append(newPinyin, pStr...)
+		nd.Meta = packNodeMeta(uint16(len(nStr)), uint16(len(pStr)), nd.Flags())
 
 		newNodes = append(newNodes, nd)
-		newMap[nd.FileID] = newIdx
 		if nd.IsDir() {
 			dirs++
 		} else {
@@ -469,11 +1008,17 @@ func (vi *VolumeIndex) Compact() {
 		}
 	}
 
+	if vi.region != nil {
+		vi.region.Release()
+		vi.region = nil
+	}
+	vi.mapped = false
 	vi.Nodes = newNodes
 	vi.NameArena = newName
-	vi.LowerArena = newLower
 	vi.PinyinArena = newPinyin
-	vi.FRNToIdx = newMap
+	vi.sortedEnd = len(newNodes)
+	vi.delta = nil
+	vi.bulkFRN = nil
 	vi.FileCount = files
 	vi.DirCount = dirs
 	vi.DeletedCount = 0
@@ -495,35 +1040,32 @@ func bytesToStringView(b []byte) string {
 }
 
 func (vi *VolumeIndex) nodeName(idx uint32) string {
-	if int(idx) >= len(vi.Nodes) {
+	nd, nArena, _, _, ok := vi.getNode(idx)
+	if !ok {
 		return ""
 	}
-	nd := vi.Nodes[idx]
-	return string(sliceBytes(vi.NameArena, nd.NameOff, nd.NameLen))
+	return string(sliceBytes(nArena, nd.NameOff, nd.NameLen()))
 }
 
 func (vi *VolumeIndex) nodeLower(idx uint32) string {
-	if int(idx) >= len(vi.Nodes) {
-		return ""
-	}
-	nd := vi.Nodes[idx]
-	return string(sliceBytes(vi.LowerArena, nd.LowerOff, nd.LowerLen))
+	return strings.ToLower(vi.nodeName(idx))
 }
 
 // BuildPath reconstructs the full Windows path for node idx on demand.
 func (vi *VolumeIndex) BuildPath(idx uint32) string {
-	if idx == 0 || int(idx) >= len(vi.Nodes) {
+	if idx == 0 || int(idx) >= vi.totalNodes() {
 		return vi.RootPath
 	}
 	var parts [64]string
 	nParts := 0
 	cur := idx
-	for cur != 0 && int(cur) < len(vi.Nodes) && nParts < len(parts) {
-		nd := vi.Nodes[cur]
-		if nd.IsRoot() || nd.ParentIdx == nodeParentRoot || nd.ParentIdx == nodeParentUnresolved {
+	total := vi.totalNodes()
+	for cur != 0 && int(cur) < total && nParts < len(parts) {
+		nd, nArena, _, _, ok := vi.getNode(cur)
+		if !ok || nd.IsRoot() || nd.ParentIdx == nodeParentRoot || nd.ParentIdx == nodeParentUnresolved {
 			break
 		}
-		parts[nParts] = string(sliceBytes(vi.NameArena, nd.NameOff, nd.NameLen))
+		parts[nParts] = string(sliceBytes(nArena, nd.NameOff, nd.NameLen()))
 		nParts++
 		cur = nd.ParentIdx
 	}
@@ -550,46 +1092,46 @@ func (vi *VolumeIndex) BuildPath(idx uint32) string {
 	return sb.String()
 }
 
-func (vi *VolumeIndex) buildLowerPath(idx uint32, scratch *[64][]byte) string {
+func (vi *VolumeIndex) buildLowerPath(idx uint32, rootLower string, scratch *[64][]byte, pathBuf *[]byte) string {
 	nParts := 0
 	cur := idx
-	for cur != 0 && int(cur) < len(vi.Nodes) && nParts < len(scratch) {
-		nd := vi.Nodes[cur]
-		if nd.IsRoot() || nd.ParentIdx == nodeParentRoot || nd.ParentIdx == nodeParentUnresolved {
+	total := vi.totalNodes()
+	for cur != 0 && int(cur) < total && nParts < len(scratch) {
+		nd, nArena, _, _, ok := vi.getNode(cur)
+		if !ok || nd.IsRoot() || nd.ParentIdx == nodeParentRoot || nd.ParentIdx == nodeParentUnresolved {
 			break
 		}
-		scratch[nParts] = sliceBytes(vi.LowerArena, nd.LowerOff, nd.LowerLen)
+		scratch[nParts] = sliceBytes(nArena, nd.NameOff, nd.NameLen())
 		nParts++
 		cur = nd.ParentIdx
 	}
-	rootLower := strings.ToLower(vi.RootPath)
 	needSep := len(rootLower) > 0 && rootLower[len(rootLower)-1] != '\\' && rootLower[len(rootLower)-1] != '/'
-	totalLen := len(rootLower)
-	for i := nParts - 1; i >= 0; i-- {
-		totalLen += len(scratch[i])
-		if i > 0 || needSep {
-			totalLen++
-		}
-	}
-	var sb strings.Builder
-	sb.Grow(totalLen)
-	sb.WriteString(rootLower)
+	buf := (*pathBuf)[:0]
+	buf = append(buf, rootLower...)
 	if needSep && nParts > 0 {
-		sb.WriteByte('\\')
+		buf = append(buf, '\\')
 	}
 	for i := nParts - 1; i >= 0; i-- {
-		sb.Write(scratch[i])
+		buf = appendLowerBytes(buf, scratch[i])
 		if i > 0 {
-			sb.WriteByte('\\')
+			buf = append(buf, '\\')
 		}
 	}
-	return sb.String()
+	*pathBuf = buf
+	return bytesToStringView(buf)
 }
 
+// ApproxMemBytes returns private Go-heap memory consumed by vi (excluding OS mmap base pages).
 func (vi *VolumeIndex) ApproxMemBytes() int64 {
-	return int64(cap(vi.Nodes))*int64(unsafe.Sizeof(Node{})) +
-		int64(cap(vi.NameArena)+cap(vi.LowerArena)+cap(vi.PinyinArena)) +
-		int64(len(vi.FRNToIdx))*24
+	var baseBytes int64
+	if !vi.IsMapped() {
+		baseBytes = int64(cap(vi.Nodes))*int64(unsafe.Sizeof(Node{})) +
+			int64(cap(vi.NameArena)+cap(vi.PinyinArena))
+	}
+	return baseBytes +
+		vi.DeltaMemBytes() +
+		int64(len(vi.bulkFRN))*24 +
+		int64(cap(vi.PendingPFRN))*8
 }
 
 // Index is a thread-safe collection of VolumeIndex shards plus Frecency usage boosts.
@@ -597,6 +1139,7 @@ type Index struct {
 	mu       sync.RWMutex
 	volumes  []*VolumeIndex
 	frecency map[string]int
+	volSeq   uint64
 }
 
 // NewIndex initializes an empty in-memory search index.
@@ -604,6 +1147,35 @@ func NewIndex() *Index {
 	return &Index{
 		frecency: make(map[string]int),
 	}
+}
+
+func retainVolumes(vols []*VolumeIndex) {
+	for _, vi := range vols {
+		if vi != nil && vi.region != nil {
+			vi.region.Retain()
+		}
+	}
+}
+
+func releaseVolumes(vols []*VolumeIndex) {
+	for _, vi := range vols {
+		if vi != nil && vi.region != nil {
+			vi.region.Release()
+		}
+	}
+}
+
+// Close detaches all active volumes and unmaps any OS file views immediately.
+func (ix *Index) Close() {
+	if ix == nil {
+		return
+	}
+	ix.mu.Lock()
+	old := ix.volumes
+	ix.volumes = nil
+	ix.volSeq++
+	ix.mu.Unlock()
+	releaseVolumes(old)
 }
 
 // RecordLaunch increments Frecency affinity for an opened path.
@@ -624,25 +1196,62 @@ func (ix *Index) RecordLaunch(fullPath string) {
 	ix.mu.Unlock()
 }
 
-// SetVolumes replaces all volumes atomically.
+// SetVolumes replaces all volumes atomically, retaining incoming mapped regions before releasing old ones.
 func (ix *Index) SetVolumes(vols []*VolumeIndex) {
+	retainVolumes(vols)
 	ix.mu.Lock()
+	old := ix.volumes
 	ix.volumes = vols
+	ix.volSeq++
 	ix.mu.Unlock()
+	releaseVolumes(old)
+}
+
+// ReplaceFallbackVolumes swaps non-NTFS fallback roots while preserving existing NTFS shards when keepNTFS is true.
+func (ix *Index) ReplaceFallbackVolumes(keepNTFS bool, fallbackVols []*VolumeIndex) {
+	retainVolumes(fallbackVols)
+	ix.mu.Lock()
+	var combined []*VolumeIndex
+	var dropped []*VolumeIndex
+	for _, ev := range ix.volumes {
+		if keepNTFS && ev.IsNTFS {
+			combined = append(combined, ev)
+		} else {
+			dropped = append(dropped, ev)
+		}
+	}
+	combined = append(combined, fallbackVols...)
+	ix.volumes = combined
+	ix.volSeq++
+	ix.mu.Unlock()
+	releaseVolumes(dropped)
 }
 
 // UpsertVolume replaces a matching volume (by NTFS Letter+Serial or RootPath) or appends it.
 func (ix *Index) UpsertVolume(v *VolumeIndex) {
+	if v != nil && v.region != nil {
+		v.region.Retain()
+	}
 	ix.mu.Lock()
-	defer ix.mu.Unlock()
+	var dropped *VolumeIndex
+	replaced := false
 	for i, existing := range ix.volumes {
 		if (v.IsNTFS && existing.IsNTFS && existing.Letter == v.Letter) ||
 			strings.EqualFold(filepath.Clean(existing.RootPath), filepath.Clean(v.RootPath)) {
+			dropped = existing
 			ix.volumes[i] = v
-			return
+			replaced = true
+			break
 		}
 	}
-	ix.volumes = append(ix.volumes, v)
+	if !replaced {
+		ix.volumes = append(ix.volumes, v)
+	}
+	ix.volSeq++
+	ix.mu.Unlock()
+	if dropped != nil && dropped != v && dropped.region != nil {
+		dropped.region.Release()
+	}
 }
 
 // MutateVolume acquires a write lock on the volume matching letter (or rootPath) and runs fn.
@@ -653,13 +1262,26 @@ func (ix *Index) MutateVolume(letter byte, rootPath string, fn func(*VolumeIndex
 		if (letter != 0 && vi.IsNTFS && vi.Letter == letter) ||
 			(rootPath != "" && strings.EqualFold(filepath.Clean(vi.RootPath), filepath.Clean(rootPath))) {
 			fn(vi)
+			ix.volSeq++
 			return true
 		}
 	}
 	return false
 }
 
-// SnapshotVolumes returns shallow references to current VolumeIndex shards under read lock.
+// MappingStats summarizes OS-mapped read-only bytes and pending heap delta counts across active volumes.
+func (ix *Index) MappingStats() (mappedBytes int64, deltaNodes int, deltaBytes int64) {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	for _, vi := range ix.volumes {
+		mappedBytes += vi.MappedBytes()
+		deltaNodes += vi.DeltaCount()
+		deltaBytes += vi.DeltaMemBytes()
+	}
+	return mappedBytes, deltaNodes, deltaBytes
+}
+
+// SnapshotStats returns aggregate file/folder counts, private heap memory estimate, and per-volume stats.
 func (ix *Index) SnapshotStats() (files, dirs, volCount int, memBytes int64, volStats []VolumeStats) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
@@ -712,6 +1334,8 @@ func (h *candidateMinHeap) Pop() any {
 }
 
 // Search queries all indexed volumes in parallel and returns ranked/sorted results.
+// ix.mu.RLock protects base mmap views and delta layers across all node/string lookups
+// and releases before disk metaLookup and sorting.
 func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin bool, metaLookup func(string) FileMeta) SearchResponse {
 	start := time.Now()
 	pq := ParseQuery(req.Query)
@@ -730,16 +1354,22 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 			frecCopy[k] = v
 		}
 	}
-	ix.mu.RUnlock()
 
 	if len(vols) == 0 {
+		ix.mu.RUnlock()
 		return SearchResponse{Elapsed: time.Since(start)}
 	}
 
+	rootLowers := make([]string, len(vols))
+	for i, vi := range vols {
+		rootLowers[i] = strings.ToLower(vi.RootPath)
+	}
+
 	type workRange struct {
-		volIdx int
-		start  uint32
-		end    uint32
+		volIdx  int
+		isDelta bool
+		start   uint32
+		end     uint32
 	}
 	var ranges []workRange
 	const chunkSize uint32 = 32768
@@ -750,10 +1380,21 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 			if e > n {
 				e = n
 			}
-			ranges = append(ranges, workRange{volIdx: viIdx, start: s, end: e})
+			ranges = append(ranges, workRange{volIdx: viIdx, isDelta: false, start: s, end: e})
+		}
+		if vi.delta != nil && len(vi.delta.addedNodes) > 0 {
+			an := uint32(len(vi.delta.addedNodes))
+			for s := uint32(0); s < an; s += chunkSize {
+				e := s + chunkSize
+				if e > an {
+					e = an
+				}
+				ranges = append(ranges, workRange{volIdx: viIdx, isDelta: true, start: s, end: e})
+			}
 		}
 	}
 	if len(ranges) == 0 {
+		ix.mu.RUnlock()
 		return SearchResponse{Elapsed: time.Since(start)}
 	}
 
@@ -768,9 +1409,6 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 		workers = 1
 	}
 
-	// Only collect exact Top-K per worker during scanning when sorting by relevance.
-	// For Name/Path/Size/ModTime sorting, we also cap at keepCap if query matches > keepCap
-	// unless keepCap already accommodates virtualized display (e.g. 50,000).
 	useTopKHeap := req.SortBy == SortRelevance
 
 	type workerOut struct {
@@ -787,6 +1425,8 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 		go func(wid int) {
 			defer wg.Done()
 			var scratch [64][]byte
+			var lowerBuf [1024]byte
+			var pathBuf []byte
 			var minH candidateMinHeap
 			var list []rawCandidate
 			localTotal := 0
@@ -807,48 +1447,47 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 
 				rng := ranges[rIdx]
 				vi := vols[rng.volIdx]
+				rootLower := rootLowers[rng.volIdx]
 				nodes := vi.Nodes
+				baseLen := uint32(len(nodes))
 				nameArena := vi.NameArena
-				lowerArena := vi.LowerArena
 				pinyinArena := vi.PinyinArena
+				d := vi.delta
 
-				for i := rng.start; i < rng.end; i++ {
-					if i&4095 == 0 && ctx != nil && ctx.Err() != nil {
-						break
+				evalNode := func(globalIdx uint32, nd Node, nArena, pArena []byte) {
+					flags := nd.Flags()
+					if flags&flagDeleted != 0 || flags&flagIsRoot != 0 {
+						return
 					}
-					nd := nodes[i]
-					if nd.Flags&flagDeleted != 0 || nd.Flags&flagIsRoot != 0 {
-						continue
+					if !req.ShowHidden && flags&flagHidden != 0 {
+						return
 					}
-					if !req.ShowHidden && nd.Flags&flagHidden != 0 {
-						continue
-					}
-					isDir := nd.Flags&flagIsDir != 0
+					isDir := flags&flagIsDir != 0
 					if pq.WantFolders && !isDir {
-						continue
+						return
 					}
 					if pq.WantFiles && isDir {
-						continue
+						return
 					}
 					if req.Category != CatAll && nd.Category() != req.Category {
-						continue
+						return
 					}
 
-					lowerName := bytesToStringView(sliceBytes(lowerArena, nd.LowerOff, nd.LowerLen))
+					lowerName := lowerToBuf(sliceBytes(nArena, nd.NameOff, nd.NameLen()), &lowerBuf)
 					var pyCombined string
-					if enablePinyin && nd.Flags&flagHasPinyin != 0 {
-						pyCombined = bytesToStringView(sliceBytes(pinyinArena, nd.PinyinOff, nd.PinyinLen))
+					if enablePinyin && flags&flagHasPinyin != 0 {
+						pyCombined = bytesToStringView(sliceBytes(pArena, nd.PinyinOff, nd.PinyinLen()))
 					}
 
 					score, ok := pq.MatchNameTerms(lowerName, pyCombined, enablePinyin)
 					if !ok {
-						continue
+						return
 					}
 					if pq.NeedFullPath {
-						lPath := vi.buildLowerPath(i, &scratch)
+						lPath := vi.buildLowerPath(globalIdx, rootLower, &scratch, &pathBuf)
 						ps, pok := pq.MatchPathTerms(lPath)
 						if !pok {
-							continue
+							return
 						}
 						score += ps
 					}
@@ -859,10 +1498,9 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 						score += 40
 					}
 
-					_ = nameArena
 					localTotal++
 
-					cand := rawCandidate{volIdx: rng.volIdx, nodeIdx: i, score: score}
+					cand := rawCandidate{volIdx: rng.volIdx, nodeIdx: globalIdx, score: score}
 					if useTopKHeap {
 						if len(minH) < keepCap {
 							heap.Push(&minH, cand)
@@ -872,6 +1510,52 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 						}
 					} else if len(list) < keepCap {
 						list = append(list, cand)
+					}
+				}
+
+				if rng.isDelta {
+					added := d.addedNodes
+					dName := d.nameArena
+					dPy := d.pinyinArena
+					for rel := rng.start; rel < rng.end; rel++ {
+						if rel&4095 == 0 && ctx != nil && ctx.Err() != nil {
+							break
+						}
+						evalNode(baseLen+rel, added[rel], dName, dPy)
+					}
+					continue
+				}
+
+				for i := rng.start; i < rng.end; {
+					if i&4095 == 0 && ctx != nil && ctx.Err() != nil {
+						break
+					}
+					blk := i >> dirtyBlockShift
+					blkEnd := (blk + 1) << dirtyBlockShift
+					if blkEnd > rng.end {
+						blkEnd = rng.end
+					}
+					if !d.isBlockDirty(blk) {
+						for ; i < blkEnd; i++ {
+							if i&4095 == 0 && ctx != nil && ctx.Err() != nil {
+								break
+							}
+							evalNode(i, nodes[i], nameArena, pinyinArena)
+						}
+						continue
+					}
+					for ; i < blkEnd; i++ {
+						if i&4095 == 0 && ctx != nil && ctx.Err() != nil {
+							break
+						}
+						if _, del := d.baseDeleted[i]; del {
+							continue
+						}
+						if ov, hasOv := d.baseOverrides[i]; hasOv {
+							evalNode(i, ov, d.nameArena, d.pinyinArena)
+						} else {
+							evalNode(i, nodes[i], nameArena, pinyinArena)
+						}
 					}
 				}
 			}
@@ -886,6 +1570,7 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 	wg.Wait()
 
 	if ctx != nil && ctx.Err() != nil {
+		ix.mu.RUnlock()
 		return SearchResponse{Elapsed: time.Since(start)}
 	}
 
@@ -918,11 +1603,11 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 		}
 	}
 
-	// Resolve paths & final depth/frecency boost once per surviving result.
+	// Materialize surviving SearchResult strings while ix.mu.RLock keeps mapped regions alive.
 	results := make([]SearchResult, len(merged))
 	for i, cand := range merged {
 		vi := vols[cand.volIdx]
-		nd := vi.Nodes[cand.nodeIdx]
+		nd, _, _, _, _ := vi.getNode(cand.nodeIdx)
 		fullPath := vi.BuildPath(cand.nodeIdx)
 		name := vi.nodeName(cand.nodeIdx)
 		dir := filepath.Dir(fullPath)
@@ -939,7 +1624,7 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 				score += cnt * 80
 			}
 		}
-		res := SearchResult{
+		results[i] = SearchResult{
 			FullPath:  fullPath,
 			Name:      name,
 			Dir:       dir,
@@ -950,14 +1635,17 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 			VolumeIdx: cand.volIdx,
 			NodeIdx:   cand.nodeIdx,
 		}
-		if metaLookup != nil {
-			if m := metaLookup(fullPath); m.OK {
-				res.Size = m.Size
-				res.ModTime = m.ModTime
-				res.MetaLoaded = true
+	}
+	ix.mu.RUnlock()
+
+	if metaLookup != nil {
+		for i := range results {
+			if m := metaLookup(results[i].FullPath); m.OK {
+				results[i].Size = m.Size
+				results[i].ModTime = m.ModTime
+				results[i].MetaLoaded = true
 			}
 		}
-		results[i] = res
 	}
 
 	sortResults(results, req.SortBy, req.SortDesc)

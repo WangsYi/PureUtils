@@ -20,6 +20,7 @@ const (
 	PluginPureVideo   = "purevideo"
 	PluginPureMonitor = "puremonitor"
 	PluginPureFind    = "purefind"
+	PluginPureTune    = "puretune"
 
 	CurrentSchemaVersion = 2
 )

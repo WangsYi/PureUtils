@@ -497,4 +497,24 @@ func TestSaveFolderConfigFieldsRoundTrip(t *testing.T) {
 	if got := LoadPureVideo(reloaded.Section(PluginPureVideo)).ScreenshotFolder; got != `D:\VideoFrames` {
 		t.Fatalf("PureVideo ScreenshotFolder = %q, want D:\\VideoFrames", got)
 	}
+
+	tuneCfg := LoadPureTune(mgr.Section(PluginPureTune))
+	if tuneCfg.DefaultPreset != "recommended" || !tuneCfg.ShowApplyNotification || tuneCfg.WindowWidth != 920 || tuneCfg.WindowHeight != 640 {
+		t.Fatalf("default PureTuneConfig = %+v", tuneCfg)
+	}
+	tuneCfg.DefaultPreset = "DEEP"
+	tuneCfg.ShowApplyNotification = false
+	tuneCfg.WindowWidth = 400
+	tuneCfg.WindowHeight = 3000
+	if err := SavePureTune(mgr.Section(PluginPureTune), tuneCfg); err != nil {
+		t.Fatalf("SavePureTune: %v", err)
+	}
+	reloadedTune, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open reload tune: %v", err)
+	}
+	gotTune := LoadPureTune(reloadedTune.Section(PluginPureTune))
+	if gotTune.DefaultPreset != "deep" || gotTune.ShowApplyNotification || gotTune.WindowWidth != 680 || gotTune.WindowHeight != 1200 {
+		t.Fatalf("normalized PureTuneConfig = %+v", gotTune)
+	}
 }

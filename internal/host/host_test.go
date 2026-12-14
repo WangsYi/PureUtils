@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -363,11 +364,14 @@ func TestSettingsWindowUnifiedTabsAndPersistence(t *testing.T) {
 }
 
 type spyPlugin struct {
-	id        string
-	mod       core.ModuleID
-	matcher   purekit.Matcher
-	commands  []core.Command
-	onExecute func(cmd core.Command, paths []string)
+	id         string
+	mod        core.ModuleID
+	matcher    purekit.Matcher
+	commands   []core.Command
+	onExecute  func(cmd core.Command, paths []string)
+	stayInTray bool
+	hasOpenFn  func() bool
+	busyFn     func() bool
 }
 
 func (s *spyPlugin) ID() string { return s.id }
@@ -383,9 +387,19 @@ func (s *spyPlugin) SettingsTab() *purekit.SettingsTab {
 }
 func (s *spyPlugin) Hotkeys() []purekit.HotkeySpec     { return nil }
 func (s *spyPlugin) TrayItems() []purekit.TrayItemSpec { return nil }
-func (s *spyPlugin) HasOpenWindows() bool              { return false }
-func (s *spyPlugin) ShouldStayInTray() bool            { return false }
-func (s *spyPlugin) IsBusyForGlobalHooks() bool        { return false }
+func (s *spyPlugin) HasOpenWindows() bool {
+	if s.hasOpenFn != nil {
+		return s.hasOpenFn()
+	}
+	return false
+}
+func (s *spyPlugin) ShouldStayInTray() bool { return s.stayInTray }
+func (s *spyPlugin) IsBusyForGlobalHooks() bool {
+	if s.busyFn != nil {
+		return s.busyFn()
+	}
+	return false
+}
 func (s *spyPlugin) Matchers() []purekit.Matcher {
 	if s.matcher == nil {
 		return nil
@@ -1208,6 +1222,7 @@ func TestDynamicShortcutHintsAcrossTrayLauncherAndSettings(t *testing.T) {
 	hc.Hotkeys.ShowHistory = "Alt+V"
 	hc.Hotkeys.OpenMonitor = "Ctrl+Alt+M"
 	hc.Hotkeys.OpenFind = "Ctrl+Alt+F"
+	hc.Hotkeys.OpenTune = "Ctrl+Alt+T"
 	hc.Hotkeys.CaptureRegion = "F2"
 	if err := a.SaveHostConfig(hc); err != nil {
 		t.Fatalf("SaveHostConfig: %v", err)
@@ -1235,6 +1250,9 @@ func TestDynamicShortcutHintsAcrossTrayLauncherAndSettings(t *testing.T) {
 	if compiled.Find {
 		checkTrayAccel("PureFind 极速搜索", "Ctrl+Alt+F")
 	}
+	if compiled.Tune {
+		checkTrayAccel("PureTune 系统优化", "Ctrl+Alt+T")
+	}
 	if compiled.Capture {
 		checkTrayAccel("区域截图", "F2")
 	}
@@ -1259,6 +1277,9 @@ func TestDynamicShortcutHintsAcrossTrayLauncherAndSettings(t *testing.T) {
 	}
 	if compiled.Find {
 		checkLauncherShortcut("purefind.open", "Ctrl+Alt+F")
+	}
+	if compiled.Tune {
+		checkLauncherShortcut("puretune.open", "Ctrl+Alt+T")
 	}
 	if compiled.Capture {
 		checkLauncherShortcut("pureshot.region", "F2")
@@ -1353,6 +1374,9 @@ func TestDynamicShortcutHintsAcrossTrayLauncherAndSettings(t *testing.T) {
 	if compiled.Find && !mt.HasText("Ctrl+Alt+F") {
 		t.Fatalf("expected Ctrl+Alt+F rendered in trayMenuView, texts=%v", mt.Texts())
 	}
+	if compiled.Tune && !mt.HasText("Ctrl+Alt+T") {
+		t.Fatalf("expected Ctrl+Alt+T rendered in trayMenuView, texts=%v", mt.Texts())
+	}
 }
 
 type stubAsyncMatcher struct {
@@ -1428,5 +1452,92 @@ func TestLauncherAsyncMatcherAndPreScored(t *testing.T) {
 	lv.execute(0)
 	if !ran || !lv.closed {
 		t.Fatalf("expected item executed and launcher closed: ran=%v closed=%v", ran, lv.closed)
+	}
+}
+
+func TestPeriodicMemoryTrimWhenOnlyMonitorBarResident(t *testing.T) {
+	var winOpen atomic.Bool
+	var hooksBusy atomic.Bool
+	plug := &spyPlugin{
+		id:         "puremonitor",
+		mod:        core.ModuleMonitor,
+		stayInTray: true,
+		hasOpenFn:  winOpen.Load,
+		busyFn:     hooksBusy.Load,
+	}
+
+	paths := testHostPaths(t)
+	logger, err := core.OpenLogger(paths.Logs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { logger.Close() })
+
+	a, err := NewApp(Options{
+		Paths:    paths,
+		Config:   config.Load(paths.Settings),
+		Logger:   logger,
+		Headless: true,
+		Plugins:  []purekit.Plugin{plug},
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+
+	var heapCalls, procCalls atomic.Int32
+	a.trimHeapFn = func() { heapCalls.Add(1) }
+	a.trimProcessFn = func() { procCalls.Add(1) }
+
+	// Monitor bar / tray only: HasOpenWindows == false, ShouldStayInTray == true.
+	if !a.ShouldStayInTray() || a.HasOpenWindows() || !a.canTrimIdleMemory() {
+		t.Fatalf("unexpected monitor-only idle state: tray=%v open=%v canTrim=%v",
+			a.ShouldStayInTray(), a.HasOpenWindows(), a.canTrimIdleMemory())
+	}
+
+	// Below thresholds: skip unnecessary GC on non-deep tick.
+	if didHeap, didProc := a.runPeriodicMemoryTrimTick(1, 512<<10, 512<<10); didHeap || didProc {
+		t.Fatalf("expected tick 1 below threshold to skip, got (%v, %v)", didHeap, didProc)
+	}
+
+	// Free heap above threshold triggers Go heap return even while monitor bar is active.
+	if didHeap, didProc := a.runPeriodicMemoryTrimTick(2, 3<<20, 0); !didHeap || didProc {
+		t.Fatalf("expected tick 2 heap trim, got (%v, %v)", didHeap, didProc)
+	}
+	// Garbage above threshold also triggers Go heap return.
+	if didHeap, didProc := a.runPeriodicMemoryTrimTick(3, 0, 5<<20); !didHeap || didProc {
+		t.Fatalf("expected tick 3 garbage trim, got (%v, %v)", didHeap, didProc)
+	}
+	// Every 5th tick triggers full working-set trim.
+	if didHeap, didProc := a.runPeriodicMemoryTrimTick(5, 0, 0); didHeap || !didProc {
+		t.Fatalf("expected tick 5 process trim, got (%v, %v)", didHeap, didProc)
+	}
+	if heapCalls.Load() != 2 || procCalls.Load() != 1 {
+		t.Fatalf("unexpected trim counts: heap=%d proc=%d", heapCalls.Load(), procCalls.Load())
+	}
+
+	// Open dashboard/main window -> periodic trim must pause.
+	winOpen.Store(true)
+	if didHeap, didProc := a.runPeriodicMemoryTrimTick(5, 8<<20, 8<<20); didHeap || didProc {
+		t.Fatalf("expected trim skipped while window open, got (%v, %v)", didHeap, didProc)
+	}
+	winOpen.Store(false)
+
+	// Interactive capture/recording busy hooks -> periodic trim must pause.
+	hooksBusy.Store(true)
+	if didHeap, didProc := a.runPeriodicMemoryTrimTick(5, 8<<20, 8<<20); didHeap || didProc {
+		t.Fatalf("expected trim skipped while hooks busy, got (%v, %v)", didHeap, didProc)
+	}
+	hooksBusy.Store(false)
+
+	// Real readHeapTrimMetrics returns valid non-panicking readings.
+	_, _ = readHeapTrimMetrics()
+
+	// Shutdown stops periodic trim cleanly and blocks further ticks.
+	a.Shutdown()
+	if a.canTrimIdleMemory() {
+		t.Fatal("expected canTrimIdleMemory() == false after Shutdown")
+	}
+	if didHeap, didProc := a.runPeriodicMemoryTrimTick(10, 8<<20, 8<<20); didHeap || didProc {
+		t.Fatalf("expected trim skipped after Shutdown, got (%v, %v)", didHeap, didProc)
 	}
 }

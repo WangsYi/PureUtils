@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"path/filepath"
 	"strings"
 )
 
@@ -177,7 +176,10 @@ func splitQueryArgs(s string) []string {
 // lowercased filename and optional "\x00"-delimited Pinyin forms.
 func (pq *ParsedQuery) MatchNameTerms(lowerName, pyCombined string, enablePinyin bool) (score int, matched bool) {
 	if len(pq.Exts) > 0 {
-		ext := strings.ToLower(filepath.Ext(lowerName))
+		var ext string
+		if dot := strings.LastIndexByte(lowerName, '.'); dot >= 0 {
+			ext = lowerName[dot:]
+		}
 		if _, ok := pq.Exts[ext]; !ok {
 			return 0, false
 		}

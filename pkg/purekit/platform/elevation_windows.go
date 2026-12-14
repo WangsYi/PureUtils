@@ -117,6 +117,16 @@ func RelaunchElevated(args string) error {
 	return nil
 }
 
+// RunElevatedSelfWait launches a hidden elevated copy of the current executable with args via
+// ShellExecuteExW("runas") and waits up to timeout for completion without closing the caller.
+func RunElevatedSelfWait(args string, timeout time.Duration) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable path: %w", err)
+	}
+	return runElevatedCommandWait(exe, args, timeout)
+}
+
 func runElevatedCommandWait(file, params string, timeout time.Duration) error {
 	verb := Utf16Ptr("runas")
 	fileP := Utf16Ptr(file)

@@ -268,13 +268,17 @@ func (p *Plugin) Reindex() {
 func (p *Plugin) onIndexUpdated() {
 	p.mu.RLock()
 	v := p.view
+	win := p.win
 	headless := p.host == nil || p.host.Headless()
 	p.mu.RUnlock()
 	if v == nil || v.closed || headless {
 		return
 	}
+	if win == nil || win.IsDestroyed() || !win.IsVisible() {
+		return
+	}
 	mygo.RunOnMain(func() {
-		if !v.closed {
+		if !v.closed && !win.IsDestroyed() && win.IsVisible() {
 			v.refreshFromEngine()
 		}
 	})

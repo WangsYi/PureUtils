@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +30,13 @@ type Options struct {
 	ExcludePatterns         []string
 	EnablePinyin            bool
 	USNPollInterval         time.Duration
+	MinMergeInterval        time.Duration
+	MaxDirtyAge             time.Duration
+	MergeQuietPeriod        time.Duration
+	EmergencyMergeCooldown  time.Duration
+	MinMergeDeltaNodes      int
+	MaxDeltaNodes           int
+	MaxDeltaBytes           int64
 	OnChanged               func()
 }
 
@@ -59,6 +68,13 @@ type Manager struct {
 	started       bool
 	stopped       bool
 	snapshotDirty atomic.Bool
+	frecencyDirty atomic.Bool
+
+	dirtyMu        sync.Mutex
+	dirtySince     time.Time
+	lastMutationAt time.Time
+	lastPersistAt  time.Time
+	persistCount   atomic.Int64
 }
 
 // NewManager initializes a PureFind engine Manager.
@@ -69,6 +85,27 @@ func NewManager(opts Options) *Manager {
 	if opts.USNPollInterval <= 0 {
 		opts.USNPollInterval = 900 * time.Millisecond
 	}
+	if opts.MinMergeInterval <= 0 {
+		opts.MinMergeInterval = 15 * time.Minute
+	}
+	if opts.MaxDirtyAge <= 0 {
+		opts.MaxDirtyAge = 30 * time.Minute
+	}
+	if opts.MergeQuietPeriod <= 0 {
+		opts.MergeQuietPeriod = 30 * time.Second
+	}
+	if opts.EmergencyMergeCooldown <= 0 {
+		opts.EmergencyMergeCooldown = 2 * time.Minute
+	}
+	if opts.MinMergeDeltaNodes <= 0 {
+		opts.MinMergeDeltaNodes = 500
+	}
+	if opts.MaxDeltaNodes <= 0 {
+		opts.MaxDeltaNodes = 20000
+	}
+	if opts.MaxDeltaBytes <= 0 {
+		opts.MaxDeltaBytes = 8 << 20
+	}
 	m := &Manager{
 		opts:       opts,
 		index:      NewIndex(),
@@ -78,6 +115,32 @@ func NewManager(opts Options) *Manager {
 	m.nextFRN.Store(userFRNBase)
 	m.meta = NewMetaCache(opts.OnChanged)
 	return m
+}
+
+// PersistCount returns the number of full snapshot persist/merge writes performed in this session.
+func (m *Manager) PersistCount() int64 {
+	return m.persistCount.Load()
+}
+
+func (m *Manager) noteVolumeMutation() {
+	now := time.Now()
+	m.dirtyMu.Lock()
+	if m.dirtySince.IsZero() {
+		m.dirtySince = now
+	}
+	m.lastMutationAt = now
+	m.dirtyMu.Unlock()
+	m.snapshotDirty.Store(true)
+}
+
+func (m *Manager) markPersisted(now time.Time) {
+	m.dirtyMu.Lock()
+	m.dirtySince = time.Time{}
+	m.lastPersistAt = now
+	m.dirtyMu.Unlock()
+	m.snapshotDirty.Store(false)
+	m.frecencyDirty.Store(false)
+	m.persistCount.Add(1)
 }
 
 // Start loads any cached snapshot for instant startup responsiveness and launches
@@ -96,9 +159,16 @@ func (m *Manager) Start() error {
 
 	if snapPath != "" {
 		if err := m.index.LoadSnapshot(snapPath); err == nil {
+			now := time.Now()
 			m.mu.Lock()
-			m.lastSync = time.Now()
+			m.lastSync = now
 			m.mu.Unlock()
+			m.dirtyMu.Lock()
+			m.lastPersistAt = now
+			m.dirtySince = time.Time{}
+			m.dirtyMu.Unlock()
+			m.snapshotDirty.Store(false)
+			m.frecencyDirty.Store(false)
 			m.notifyChanged()
 		}
 	}
@@ -135,8 +205,15 @@ func (m *Manager) Stop() {
 	if m.meta != nil {
 		m.meta.Close()
 	}
-	if snapPath != "" && m.index != nil {
-		_ = m.index.SaveSnapshot(snapPath)
+	if m.index != nil {
+		_, deltaNodes, _ := m.index.MappingStats()
+		if snapPath != "" && (deltaNodes > 0 || m.snapshotDirty.Load() || m.frecencyDirty.Load()) {
+			if err := m.index.SaveAndClose(snapPath); err == nil {
+				m.markPersisted(time.Now())
+			}
+		} else {
+			m.index.Close()
+		}
 	}
 }
 
@@ -148,6 +225,27 @@ func (m *Manager) ApplyOptions(opts Options) {
 	}
 	if opts.USNPollInterval <= 0 {
 		opts.USNPollInterval = m.opts.USNPollInterval
+	}
+	if opts.MinMergeInterval <= 0 {
+		opts.MinMergeInterval = m.opts.MinMergeInterval
+	}
+	if opts.MaxDirtyAge <= 0 {
+		opts.MaxDirtyAge = m.opts.MaxDirtyAge
+	}
+	if opts.MergeQuietPeriod <= 0 {
+		opts.MergeQuietPeriod = m.opts.MergeQuietPeriod
+	}
+	if opts.EmergencyMergeCooldown <= 0 {
+		opts.EmergencyMergeCooldown = m.opts.EmergencyMergeCooldown
+	}
+	if opts.MinMergeDeltaNodes <= 0 {
+		opts.MinMergeDeltaNodes = m.opts.MinMergeDeltaNodes
+	}
+	if opts.MaxDeltaNodes <= 0 {
+		opts.MaxDeltaNodes = m.opts.MaxDeltaNodes
+	}
+	if opts.MaxDeltaBytes <= 0 {
+		opts.MaxDeltaBytes = m.opts.MaxDeltaBytes
 	}
 	if opts.SnapshotPath == "" {
 		opts.SnapshotPath = m.opts.SnapshotPath
@@ -203,7 +301,7 @@ func (m *Manager) TriggerReindex() {
 func (m *Manager) RecordLaunch(fullPath string) {
 	if m.index != nil {
 		m.index.RecordLaunch(fullPath)
-		m.snapshotDirty.Store(true)
+		m.frecencyDirty.Store(true)
 	}
 }
 
@@ -211,6 +309,13 @@ func (m *Manager) RecordLaunch(fullPath string) {
 func (m *Manager) InvalidateMeta(path string) {
 	if m.meta != nil {
 		m.meta.Invalidate(path)
+	}
+}
+
+// ClearMetaCache releases all cached file size/mtime metadata entries.
+func (m *Manager) ClearMetaCache() {
+	if m.meta != nil {
+		m.meta.Clear()
 	}
 }
 
@@ -248,6 +353,7 @@ func (m *Manager) LookupRowMeta(path string) (FileMeta, bool) {
 // Stats returns live index statistics, active mode, memory estimate, and per-volume counts.
 func (m *Manager) Stats() Stats {
 	files, dirs, volCnt, memBytes, vols := m.index.SnapshotStats()
+	mappedBytes, deltaNodes, _ := m.index.MappingStats()
 	m.mu.RLock()
 	mode := m.mode
 	indexing := m.indexing
@@ -261,6 +367,8 @@ func (m *Manager) Stats() Stats {
 		TotalDirs:      dirs,
 		VolumeCount:    volCnt,
 		ApproxMemBytes: memBytes,
+		MappedBytes:    mappedBytes,
+		DeltaNodes:     deltaNodes,
 		Mode:           mode,
 		Indexing:       indexing,
 		ServiceAvail:   svcAvail,
@@ -334,6 +442,7 @@ func (m *Manager) runCycle(ctx context.Context) {
 
 	excludes := m.excludeSet()
 	var indexedNTFSLetters []byte
+	didBulk := false
 
 	if src != nil {
 		vols, err := src.ListVolumes(ctx)
@@ -361,12 +470,25 @@ func (m *Manager) runCycle(ctx context.Context) {
 				indexedNTFSLetters = append(indexedNTFSLetters, v.Letter)
 
 				if cached, ok := snapMap[v.Letter]; ok && cached.Serial == v.Serial && cached.JournalID == v.JournalID && cached.JournalID != 0 {
+					appliedAny := false
 					nextUsn, rerr := src.ReadUSN(ctx, v.Letter, cached.JournalID, cached.NextUsn, func(evs []usn.USNEvent) error {
-						cached.ApplyUSNEvents(evs, enablePy, excludes)
+						if len(evs) > 0 {
+							appliedAny = true
+							m.index.MutateVolume(v.Letter, "", func(vi *VolumeIndex) {
+								vi.ApplyUSNEvents(evs, enablePy, excludes)
+							})
+						}
 						return nil
 					})
 					if rerr == nil {
-						cached.NextUsn = nextUsn
+						m.index.MutateVolume(v.Letter, "", func(vi *VolumeIndex) {
+							if nextUsn > vi.NextUsn {
+								vi.NextUsn = nextUsn
+							}
+						})
+						if appliedAny {
+							m.noteVolumeMutation()
+						}
 						nextVolumes = append(nextVolumes, cached)
 						continue
 					}
@@ -391,6 +513,7 @@ func (m *Manager) runCycle(ctx context.Context) {
 				}
 				vi.FinishBulkLoad(excludes)
 				nextVolumes = append(nextVolumes, vi)
+				didBulk = true
 				m.snapshotDirty.Store(true)
 			}
 
@@ -411,18 +534,10 @@ func (m *Manager) runCycle(ctx context.Context) {
 	// Index ExtraFolders (and UserFallback roots when NTFS backend is unavailable).
 	fallbackVols, watchers := m.buildFolderFallbacks(ctx, mode == ModeUserFallback, indexedNTFSLetters, excludes)
 	if len(fallbackVols) > 0 || src == nil {
-		m.index.mu.Lock()
-		var combined []*VolumeIndex
-		if src != nil {
-			for _, ev := range m.index.volumes {
-				if ev.IsNTFS {
-					combined = append(combined, ev)
-				}
-			}
+		if len(fallbackVols) > 0 {
+			didBulk = true
 		}
-		combined = append(combined, fallbackVols...)
-		m.index.volumes = combined
-		m.index.mu.Unlock()
+		m.index.ReplaceFallbackVolumes(src != nil, fallbackVols)
 		m.markSynced()
 	}
 
@@ -430,8 +545,17 @@ func (m *Manager) runCycle(ctx context.Context) {
 	m.setIndexing(false)
 	m.notifyChanged()
 
-	if snapPath := m.opts.SnapshotPath; snapPath != "" && m.snapshotDirty.Swap(false) {
-		_ = m.index.SaveSnapshot(snapPath)
+	if snapPath := m.opts.SnapshotPath; snapPath != "" && didBulk {
+		if err := m.index.SaveAndRemap(snapPath); err == nil {
+			m.markPersisted(time.Now())
+		}
+	}
+	if didBulk && m.index != nil {
+		files, dirs, _, _, _ := m.index.SnapshotStats()
+		if files+dirs >= 4096 {
+			runtime.GC()
+			debug.FreeOSMemory()
+		}
 	}
 
 	// Steady-state USN incremental sync loop.
@@ -439,7 +563,6 @@ func (m *Manager) runCycle(ctx context.Context) {
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 
-	lastSnapSave := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -494,7 +617,7 @@ func (m *Manager) runCycle(ctx context.Context) {
 								continue
 							}
 							seenFRN[ev.FRN] = struct{}{}
-							if idx, ok := vi.FRNToIdx[ev.FRN]; ok && int(idx) < len(vi.Nodes) && !vi.Nodes[idx].IsDeleted() {
+							if idx, ok := vi.FindByFRN(ev.FRN); ok {
 								invalidatePaths = append(invalidatePaths, vi.BuildPath(idx))
 							}
 						}
@@ -503,7 +626,7 @@ func (m *Manager) runCycle(ctx context.Context) {
 							vi.NextUsn = nextUsn
 						}
 						for frn := range seenFRN {
-							if idx, ok := vi.FRNToIdx[frn]; ok && int(idx) < len(vi.Nodes) && !vi.Nodes[idx].IsDeleted() {
+							if idx, ok := vi.FindByFRN(frn); ok {
 								invalidatePaths = append(invalidatePaths, vi.BuildPath(idx))
 							}
 						}
@@ -524,15 +647,71 @@ func (m *Manager) runCycle(ctx context.Context) {
 			}
 			if hadEvents {
 				m.markSynced()
-				m.snapshotDirty.Store(true)
+				m.noteVolumeMutation()
 				m.notifyChanged()
 			}
-			if m.snapshotDirty.Load() && m.opts.SnapshotPath != "" && time.Since(lastSnapSave) > 30*time.Second {
-				if err := m.index.SaveSnapshot(m.opts.SnapshotPath); err == nil {
-					m.snapshotDirty.Store(false)
-					lastSnapSave = time.Now()
-				}
-			}
+			m.maybeMergeAndPersist(time.Now())
+		}
+	}
+}
+
+func (m *Manager) maybeMergeAndPersist(now time.Time) {
+	m.mu.RLock()
+	snapPath := m.opts.SnapshotPath
+	minInterval := m.opts.MinMergeInterval
+	maxDirtyAge := m.opts.MaxDirtyAge
+	quietPeriod := m.opts.MergeQuietPeriod
+	emergencyCooldown := m.opts.EmergencyMergeCooldown
+	minDeltaNodes := m.opts.MinMergeDeltaNodes
+	maxDeltaNodes := m.opts.MaxDeltaNodes
+	maxDeltaBytes := m.opts.MaxDeltaBytes
+	m.mu.RUnlock()
+
+	if snapPath == "" || m.index == nil {
+		return
+	}
+	_, deltaOps, deltaBytes := m.index.MappingStats()
+	if deltaOps == 0 {
+		return
+	}
+
+	m.dirtyMu.Lock()
+	dirtySince := m.dirtySince
+	lastMutationAt := m.lastMutationAt
+	lastPersistAt := m.lastPersistAt
+	m.dirtyMu.Unlock()
+
+	shouldMerge := false
+	overDeltaCap := (maxDeltaNodes > 0 && deltaOps >= maxDeltaNodes) ||
+		(maxDeltaBytes > 0 && deltaBytes >= maxDeltaBytes)
+	if overDeltaCap {
+		emergencyQuiet := quietPeriod
+		if emergencyQuiet > 5*time.Second {
+			emergencyQuiet = 5 * time.Second
+		}
+		hardOverflow := maxDeltaNodes > 0 && deltaOps >= 2*maxDeltaNodes
+		if (lastPersistAt.IsZero() || now.Sub(lastPersistAt) >= emergencyCooldown) &&
+			(hardOverflow || lastMutationAt.IsZero() || now.Sub(lastMutationAt) >= emergencyQuiet) {
+			shouldMerge = true
+		}
+	} else {
+		quietOK := lastMutationAt.IsZero() || now.Sub(lastMutationAt) >= quietPeriod
+		intervalOK := lastPersistAt.IsZero() || now.Sub(lastPersistAt) >= minInterval
+		maxAgeTriggered := !dirtySince.IsZero() && maxDirtyAge > 0 && now.Sub(dirtySince) >= maxDirtyAge
+		hardAgeFallback := !dirtySince.IsZero() && maxDirtyAge > 0 && now.Sub(dirtySince) >= 2*maxDirtyAge && deltaOps >= minDeltaNodes
+		if intervalOK && ((quietOK && (deltaOps >= minDeltaNodes || maxAgeTriggered)) || hardAgeFallback) {
+			shouldMerge = true
+		}
+	}
+	if !shouldMerge {
+		return
+	}
+
+	if err := m.index.SaveAndRemap(snapPath); err == nil {
+		m.markPersisted(now)
+		if deltaOps >= 4096 {
+			runtime.GC()
+			debug.FreeOSMemory()
 		}
 	}
 }
@@ -666,7 +845,7 @@ func (m *Manager) buildFolderFallbacks(
 		vols = append(vols, vi)
 		if w, werr := startDirWatcher(ctx, root, m.index, pathMap, &m.nextFRN, enablePy, excludes, func() {
 			m.markSynced()
-			m.snapshotDirty.Store(true)
+			m.noteVolumeMutation()
 			m.notifyChanged()
 		}); werr == nil {
 			watchers = append(watchers, w)

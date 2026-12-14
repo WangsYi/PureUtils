@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,6 +107,9 @@ type App struct {
 	trimMu        sync.Mutex
 	trimTimer     *time.Timer
 	deepTrimTimer *time.Timer
+	trimStop      chan struct{}
+	trimHeapFn    func()
+	trimProcessFn func()
 
 	dropTarget   *platform.ShellDropTargetServer
 	comIdleMu    sync.Mutex
@@ -169,6 +173,12 @@ func NewApp(opts Options) (*App, error) {
 	}
 	if !compiled.Monitor {
 		installed.Monitor = false
+	}
+	if !compiled.Find {
+		installed.Find = false
+	}
+	if !compiled.Tune {
+		installed.Tune = false
 	}
 	active := installed
 	if opts.Plugins == nil {
@@ -391,6 +401,9 @@ func applyDisabledModules(installed core.ModuleConfig, hc config.HostConfig) cor
 	if hc.IsModuleDisabled(core.ModuleFind) {
 		out.Find = false
 	}
+	if hc.IsModuleDisabled(core.ModuleTune) {
+		out.Tune = false
+	}
 	return out
 }
 
@@ -459,6 +472,12 @@ func (a *App) applyPluginModules(hc config.HostConfig) (bool, error) {
 		if !desired.Monitor {
 			stoppedMods.Monitor = false
 		}
+		if !desired.Find {
+			stoppedMods.Find = false
+		}
+		if !desired.Tune {
+			stoppedMods.Tune = false
+		}
 		a.pluginMu.Lock()
 		a.plugins = kept
 		a.pluginByID = keptByID
@@ -524,6 +543,8 @@ func (a *App) applyPluginModules(hc config.HostConfig) (bool, error) {
 				actualMods.Monitor = false
 			case core.ModuleFind:
 				actualMods.Find = false
+			case core.ModuleTune:
+				actualMods.Tune = false
 			}
 			continue
 		}
@@ -712,9 +733,121 @@ func (a *App) NotifyWindowClosed() {
 }
 
 const (
-	idleTrimDelay     = 5 * time.Second
-	idleDeepTrimDelay = 45 * time.Second
+	idleTrimDelay            = 5 * time.Second
+	idleDeepTrimDelay        = 45 * time.Second
+	periodicHeapTrimInterval = 2 * time.Minute
+	periodicDeepTrimEvery    = 5
+	periodicFreeHeapMinBytes = uint64(2 << 20)
+	periodicGarbageMinBytes  = uint64(4 << 20)
 )
+
+func (a *App) canTrimIdleMemory() bool {
+	return !a.shuttingDown.Load() && !a.HasOpenWindows() && !a.IsGlobalHookSuppressed()
+}
+
+func (a *App) doTrimHeap() {
+	fn := a.trimHeapFn
+	if fn == nil {
+		fn = platform.TrimWorkingSet
+	}
+	fn()
+}
+
+func (a *App) doTrimProcess() {
+	fn := a.trimProcessFn
+	if fn == nil {
+		fn = platform.TrimProcessWorkingSet
+	}
+	fn()
+}
+
+func readHeapTrimMetrics() (freeBytes, garbageBytes uint64) {
+	samples := [3]metrics.Sample{
+		{Name: "/memory/classes/heap/free:bytes"},
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/gc/heap/live:bytes"},
+	}
+	metrics.Read(samples[:])
+	if samples[0].Value.Kind() == metrics.KindUint64 {
+		freeBytes = samples[0].Value.Uint64()
+	}
+	var objBytes, liveBytes uint64
+	if samples[1].Value.Kind() == metrics.KindUint64 {
+		objBytes = samples[1].Value.Uint64()
+	}
+	if samples[2].Value.Kind() == metrics.KindUint64 {
+		liveBytes = samples[2].Value.Uint64()
+	}
+	if objBytes > liveBytes {
+		garbageBytes = objBytes - liveBytes
+	}
+	return freeBytes, garbageBytes
+}
+
+func (a *App) runPeriodicMemoryTrimTick(tick int, freeBytes, garbageBytes uint64) (didHeap, didProcess bool) {
+	if !a.canTrimIdleMemory() {
+		return false, false
+	}
+	if tick > 0 && tick%periodicDeepTrimEvery == 0 {
+		a.doTrimProcess()
+		return false, true
+	}
+	if freeBytes >= periodicFreeHeapMinBytes || garbageBytes >= periodicGarbageMinBytes {
+		a.doTrimHeap()
+		return true, false
+	}
+	return false, false
+}
+
+func (a *App) startPeriodicMemoryTrim() {
+	if a.headless || a.shuttingDown.Load() {
+		return
+	}
+	a.trimMu.Lock()
+	if a.trimStop != nil {
+		a.trimMu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	a.trimStop = stop
+	a.trimMu.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(periodicHeapTrimInterval)
+		defer ticker.Stop()
+		tick := 0
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				tick++
+				if !a.canTrimIdleMemory() {
+					continue
+				}
+				freeBytes, garbageBytes := readHeapTrimMetrics()
+				a.runPeriodicMemoryTrimTick(tick, freeBytes, garbageBytes)
+			}
+		}
+	}()
+}
+
+func (a *App) stopPeriodicMemoryTrim() {
+	a.trimMu.Lock()
+	if a.trimTimer != nil {
+		a.trimTimer.Stop()
+		a.trimTimer = nil
+	}
+	if a.deepTrimTimer != nil {
+		a.deepTrimTimer.Stop()
+		a.deepTrimTimer = nil
+	}
+	if a.trimStop != nil {
+		close(a.trimStop)
+		a.trimStop = nil
+	}
+	a.trimMu.Unlock()
+}
 
 func (a *App) scheduleIdleMemoryTrim() {
 	if a.headless || a.shuttingDown.Load() {
@@ -728,16 +861,16 @@ func (a *App) scheduleIdleMemoryTrim() {
 		a.deepTrimTimer.Stop()
 	}
 	a.trimTimer = time.AfterFunc(idleTrimDelay, func() {
-		if a.shuttingDown.Load() || a.HasOpenWindows() {
+		if !a.canTrimIdleMemory() {
 			return
 		}
-		platform.TrimWorkingSet()
+		a.doTrimHeap()
 	})
 	a.deepTrimTimer = time.AfterFunc(idleDeepTrimDelay, func() {
-		if a.shuttingDown.Load() || a.HasOpenWindows() {
+		if !a.canTrimIdleMemory() {
 			return
 		}
-		platform.TrimProcessWorkingSet()
+		a.doTrimProcess()
 	})
 	a.trimMu.Unlock()
 }
@@ -798,7 +931,7 @@ func (a *App) HasOpenWindows() bool {
 // Start boots active plugins, hotkeys, tray, and initial command-line launch action.
 func (a *App) Start(args []string) {
 	if a.log != nil {
-		a.log.Infof("PureUtils 启动，数据目录 %s，模块 shot=%v record=%v clip=%v image=%v video=%v zip=%v monitor=%v find=%v",
+		a.log.Infof("PureUtils 启动，数据目录 %s，模块 shot=%v record=%v clip=%v image=%v video=%v zip=%v monitor=%v find=%v tune=%v",
 			a.paths.Home,
 			a.ModuleEnabled(core.ModuleCapture),
 			a.ModuleEnabled(core.ModuleRecord),
@@ -808,6 +941,7 @@ func (a *App) Start(args []string) {
 			a.ModuleEnabled(core.ModuleZip),
 			a.ModuleEnabled(core.ModuleMonitor),
 			a.ModuleEnabled(core.ModuleFind),
+			a.ModuleEnabled(core.ModuleTune),
 		)
 	}
 
@@ -830,6 +964,7 @@ func (a *App) Start(args []string) {
 			a.createTray()
 		}
 		if !isIsolatedTestInstance() {
+			a.startPeriodicMemoryTrim()
 			_ = a.applyStartupSetting(false)
 			if a.updater != nil {
 				go a.updater.CleanupOldDownloads()
@@ -858,6 +993,8 @@ func (a *App) Start(args []string) {
 			a.ExecuteCommand(core.CmdOpenMonitor)
 		case a.ModuleEnabled(core.ModuleFind):
 			a.ExecuteCommand(core.CmdOpenFind)
+		case a.ModuleEnabled(core.ModuleTune):
+			a.ExecuteCommand(core.CmdOpenTune)
 		case len(a.snapshotPlugins()) == 0:
 			a.ExecuteCommand(core.CmdShowSettings)
 		}
@@ -979,6 +1116,8 @@ func (a *App) HandleArgs(args []string) {
 		a.ExecuteCommand(core.CmdOpenMonitor)
 	case a.ModuleEnabled(core.ModuleFind):
 		a.ExecuteCommand(core.CmdOpenFind)
+	case a.ModuleEnabled(core.ModuleTune):
+		a.ExecuteCommand(core.CmdOpenTune)
 	default:
 		a.ExecuteCommand(core.CmdShowSettings)
 	}
@@ -1199,7 +1338,7 @@ func (a *App) applyStartupSetting(interactive bool) error {
 	hc := a.HostConfig()
 	args := ""
 	if !a.ModuleEnabled(core.ModuleCapture) && !a.ModuleEnabled(core.ModuleRecord) && !a.ModuleEnabled(core.ModuleHistory) && !a.ModuleEnabled(core.ModuleFind) &&
-		(a.ModuleEnabled(core.ModuleViewer) || a.ModuleEnabled(core.ModuleVideo) || a.ModuleEnabled(core.ModuleZip) || a.ModuleEnabled(core.ModuleMonitor)) {
+		(a.ModuleEnabled(core.ModuleViewer) || a.ModuleEnabled(core.ModuleVideo) || a.ModuleEnabled(core.ModuleZip) || a.ModuleEnabled(core.ModuleMonitor) || a.ModuleEnabled(core.ModuleTune)) {
 		args = "--background"
 	}
 	if hc.Advanced.RunOnStartup && hc.Advanced.RunElevatedOnStartup {
@@ -1356,16 +1495,7 @@ func (a *App) Shutdown() {
 	if a.shuttingDown.Swap(true) {
 		return
 	}
-	a.trimMu.Lock()
-	if a.trimTimer != nil {
-		a.trimTimer.Stop()
-		a.trimTimer = nil
-	}
-	if a.deepTrimTimer != nil {
-		a.deepTrimTimer.Stop()
-		a.deepTrimTimer = nil
-	}
-	a.trimMu.Unlock()
+	a.stopPeriodicMemoryTrim()
 	a.cancelLauncherIdleRelease()
 	a.stopCOMIdleTimer()
 	if a.dropTarget != nil {

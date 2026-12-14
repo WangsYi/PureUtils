@@ -36,6 +36,7 @@ const (
 	CmdToggleMonitorOverlay  Command = "toggle-monitor"
 	CmdToggleGameHUD         Command = "toggle-game-hud"
 	CmdOpenFind              Command = "open-find"
+	CmdOpenTune              Command = "open-tune"
 	CmdOpenZip               Command = "open-zip"
 	CmdExtractSmart          Command = "extract-smart"
 	CmdExtractHere           Command = "extract-here"
@@ -81,6 +82,7 @@ var Verbs = []Verb{
 	{"--toggle-game-hud", CmdToggleGameHUD, "Show or hide in-game FPS HUD"},
 	{"--toggle-space-preview", CmdToggleSpacePreview, "Toggle Explorer spacebar preview"},
 	{"--find", CmdOpenFind, "Open PureFind instant global search"},
+	{"--tune", CmdOpenTune, "Open PureTune system and Edge optimizer"},
 	{"--zip", CmdOpenZip, "Open PureZip archive manager (optional archive path)"},
 	{"--extract-smart", CmdExtractSmart, "Smart extract: auto-detect root folder"},
 	{"--extract-here", CmdExtractHere, "Extract to current archive directory"},
@@ -142,6 +144,8 @@ func (v Verb) LocalizedDescription() string {
 		return i18n.S("开启/关闭资源管理器空格预览", "Toggle Explorer spacebar preview")
 	case CmdOpenFind:
 		return i18n.S("打开 PureFind 极速全局搜索（可后接初始关键词）", "Open PureFind instant global search (optional initial query)")
+	case CmdOpenTune:
+		return i18n.S("打开 PureTune 系统与 Edge 清理优化", "Open PureTune system and Edge optimizer")
 	case CmdOpenZip:
 		return i18n.S("打开 PureZip 压缩管理器（可后接压缩文件路径）", "Open PureZip archive manager (optional archive path)")
 	case CmdExtractSmart:

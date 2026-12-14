@@ -124,6 +124,18 @@ func (mc *MetaCache) Invalidate(path string) {
 	mc.mu.Unlock()
 }
 
+// Clear drops all cached file metadata entries so idle resident memory shrinks cleanly.
+func (mc *MetaCache) Clear() {
+	if mc == nil {
+		return
+	}
+	mc.mu.Lock()
+	mc.items = make(map[string]*list.Element)
+	mc.lru.Init()
+	mc.pending = make(map[string]struct{})
+	mc.mu.Unlock()
+}
+
 // Close stops background workers and cancels any pending debounce timer.
 func (mc *MetaCache) Close() {
 	if mc == nil || mc.closed.Swap(true) {

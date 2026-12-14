@@ -113,7 +113,7 @@ if ($ExpectFull) {
 
 $manifestRaw = Get-Content -LiteralPath (Join-Path $targetDir 'modules.json') -Raw -Encoding UTF8
 $manifest = $manifestRaw | ConvertFrom-Json
-foreach ($mod in @('capture', 'record', 'history', 'viewer', 'video', 'zip', 'monitor', 'find')) {
+foreach ($mod in @('capture', 'record', 'history', 'viewer', 'video', 'zip', 'monitor', 'find', 'tune')) {
     if ($manifest.$mod -ne $true) {
         throw "Expected modules.json.$mod = true, got $($manifest.$mod)"
     }

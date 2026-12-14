@@ -53,29 +53,52 @@ const (
 
 	flagCatShift        = 5
 	flagCatMask  uint16 = 0x07 << flagCatShift
+
+	metaNameLenMask    uint32 = 0x3FF         // bits  0..9  (0..1023 bytes; NTFS max component <= 765 UTF-8 bytes)
+	metaPinyinLenShift        = 10
+	metaPinyinLenMask  uint32 = 0xFFF         // bits 10..21 (0..4095 bytes)
+	metaFlagsShift            = 22
+	metaFlagsMask      uint32 = 0x3FF         // bits 22..31 (10 flag bits)
+	maxNodeNameLen            = int(metaNameLenMask)
+	maxNodePinyinLen          = int(metaPinyinLenMask)
 )
 
-// Node is a 32-byte pointer-free filesystem entry stored sequentially in flat slices
+// Node is a 24-byte pointer-free filesystem entry stored sequentially in flat slices
 // so Go's garbage collector skips scanning 1M+ nodes.
 type Node struct {
 	FileID    uint64
 	ParentIdx uint32
 	NameOff   uint32
-	LowerOff  uint32
 	PinyinOff uint32
-	NameLen   uint16
-	LowerLen  uint16
-	PinyinLen uint16
-	Flags     uint16
+	Meta      uint32
 }
 
-func (n Node) IsDir() bool     { return n.Flags&flagIsDir != 0 }
-func (n Node) IsHidden() bool  { return n.Flags&flagHidden != 0 }
-func (n Node) IsDeleted() bool { return n.Flags&flagDeleted != 0 }
-func (n Node) IsRoot() bool    { return n.Flags&flagIsRoot != 0 }
-func (n Node) HasPinyin() bool { return n.Flags&flagHasPinyin != 0 }
+func packNodeMeta(nameLen, pinyinLen, flags uint16) uint32 {
+	nl := uint32(nameLen) & metaNameLenMask
+	pl := uint32(pinyinLen) & metaPinyinLenMask
+	fl := uint32(flags) & metaFlagsMask
+	return nl | (pl << metaPinyinLenShift) | (fl << metaFlagsShift)
+}
+
+func (n Node) NameLen() uint16   { return uint16(n.Meta & metaNameLenMask) }
+func (n Node) PinyinLen() uint16 { return uint16((n.Meta >> metaPinyinLenShift) & metaPinyinLenMask) }
+func (n Node) Flags() uint16     { return uint16((n.Meta >> metaFlagsShift) & metaFlagsMask) }
+
+func (n *Node) SetFlags(flags uint16) {
+	n.Meta = (n.Meta &^ (metaFlagsMask << metaFlagsShift)) | ((uint32(flags) & metaFlagsMask) << metaFlagsShift)
+}
+
+func (n *Node) OrFlags(flags uint16) {
+	n.Meta |= (uint32(flags) & metaFlagsMask) << metaFlagsShift
+}
+
+func (n Node) IsDir() bool     { return n.Flags()&flagIsDir != 0 }
+func (n Node) IsHidden() bool  { return n.Flags()&flagHidden != 0 }
+func (n Node) IsDeleted() bool { return n.Flags()&flagDeleted != 0 }
+func (n Node) IsRoot() bool    { return n.Flags()&flagIsRoot != 0 }
+func (n Node) HasPinyin() bool { return n.Flags()&flagHasPinyin != 0 }
 func (n Node) Category() Category {
-	return Category((n.Flags & flagCatMask) >> flagCatShift)
+	return Category((n.Flags() & flagCatMask) >> flagCatShift)
 }
 
 func encodeCategoryFlags(cat Category) uint16 {
@@ -133,6 +156,8 @@ type Stats struct {
 	TotalDirs      int
 	VolumeCount    int
 	ApproxMemBytes int64
+	MappedBytes    int64
+	DeltaNodes     int
 	Mode           IndexMode
 	Indexing       bool
 	ServiceAvail   bool

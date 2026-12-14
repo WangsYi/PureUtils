@@ -728,6 +728,7 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 			{"purezip", "PureZip", core.ModuleZip, "PureZip", i18n.S("浏览/智能解压/多线程压缩/加密/右键菜单与文件关联", "Browse, smart extract, multi-threaded compress, encrypt & shell integration"), h.app.compiled.Zip, &h.modDraft.Zip},
 			{"puremonitor", "PureMonitor", core.ModuleMonitor, "PureMonitor", i18n.S("任务栏/悬浮窗系统状态监控、硬件配置详情与游戏帧率 HUD", "Taskbar/floating system monitor, hardware specs & game FPS HUD"), h.app.compiled.Monitor, &h.modDraft.Monitor},
 			{"purefind", "PureFind", core.ModuleFind, "PureFind", i18n.S("全盘文件与应用极速搜索（自研 NTFS USN 引擎与拼音检索）", "Instant global file & app search with native NTFS USN engine & Pinyin"), h.app.compiled.Find, &h.modDraft.Find},
+			{"puretune", "PureTune", core.ModuleTune, "PureTune", i18n.S("系统与 Edge 优化精简（预配置清理、按需提权与快照还原）", "System & Edge optimizer (presets, on-demand elevation & snapshot rollback)"), h.app.compiled.Tune, &h.modDraft.Tune},
 		}
 		installed := h.app.InstalledModules()
 		seen := map[string]bool{}
@@ -1196,7 +1197,7 @@ func (h *settingsView) save(c *ui.Context) {
 	nextHost.Update.DownloadSource = h.hostDraft.Update.DownloadSource
 	if !h.app.custom {
 		installed := h.app.InstalledModules()
-		for _, mod := range []core.ModuleID{core.ModuleCapture, core.ModuleRecord, core.ModuleHistory, core.ModuleViewer, core.ModuleVideo, core.ModuleZip, core.ModuleMonitor, core.ModuleFind} {
+		for _, mod := range []core.ModuleID{core.ModuleCapture, core.ModuleRecord, core.ModuleHistory, core.ModuleViewer, core.ModuleVideo, core.ModuleZip, core.ModuleMonitor, core.ModuleFind, core.ModuleTune} {
 			if installed.Enabled(mod) {
 				nextHost.SetModuleDisabled(mod, !h.modDraft.Enabled(mod))
 			}
