@@ -256,14 +256,19 @@ func TestViewerHeadlessEmptyMenusToolbarAndPin(t *testing.T) {
 
 	var changedPrefs []config.PureImageConfig
 	var pinnedImg image.Image
+	var ocrImgs []image.Image
 	v := New(config.DefaultPureImageConfig(), Callbacks{
 		Headless: true,
 		CanPin:   func() bool { return true },
+		CanOCR:   func() bool { return true },
 		OnPrefsChange: func(vs config.PureImageConfig) {
 			changedPrefs = append(changedPrefs, vs)
 		},
 		OnPinImage: func(img image.Image) {
 			pinnedImg = img
+		},
+		OnOCRImage: func(img image.Image) {
+			ocrImgs = append(ocrImgs, img)
 		},
 	})
 	defer v.Shutdown()
@@ -350,6 +355,20 @@ func TestViewerHeadlessEmptyMenusToolbarAndPin(t *testing.T) {
 		t.Fatal("OnPinImage callback was not invoked")
 	}
 
+	// OCR extract text toolbar button + O shortcut
+	if err := tt.Click("提取文字 (OCR)"); err != nil {
+		t.Fatalf("click ocr: %v", err)
+	}
+	tt.Frame()
+	if len(ocrImgs) != 1 || ocrImgs[0] == nil {
+		t.Fatalf("expected OnOCRImage invoked once from toolbar, got %d", len(ocrImgs))
+	}
+	tt.Key(0, ui.KeyO)
+	tt.Frame()
+	if len(ocrImgs) != 2 || ocrImgs[1] == nil {
+		t.Fatalf("expected OnOCRImage invoked twice after O shortcut, got %d", len(ocrImgs))
+	}
+
 	// In-memory image viewer
 	memImg := image.NewRGBA(image.Rect(0, 0, 64, 32))
 	v.OpenImage("内存贴图", memImg)
@@ -433,12 +452,15 @@ func TestViewerContextMenuZHAndEN(t *testing.T) {
 	var copiedText string
 	var copiedPNG []byte
 	var pinnedImg image.Image
+	var ocrImg image.Image
 	var settingsOpened bool
 
 	v := New(config.DefaultPureImageConfig(), Callbacks{
 		Headless:       true,
 		CanPin:         func() bool { return true },
+		CanOCR:         func() bool { return true },
 		OnPinImage:     func(img image.Image) { pinnedImg = img },
+		OnOCRImage:     func(img image.Image) { ocrImg = img },
 		OnCopyText:     func(s string) { copiedText = s },
 		OnCopyImage:    func(b []byte) { copiedPNG = b },
 		OnOpenSettings: func() { settingsOpened = true },
@@ -581,6 +603,11 @@ func TestViewerContextMenuZHAndEN(t *testing.T) {
 	if pinnedImg == nil {
 		t.Fatal("Pin to screen callback not invoked")
 	}
+	ocrImg = nil
+	choose("提取文字 (OCR)")
+	if ocrImg == nil {
+		t.Fatal("OCR context menu item did not invoke OnOCRImage in ZH")
+	}
 
 	// Window & Options
 	choose("窗口置顶")
@@ -653,6 +680,11 @@ func TestViewerContextMenuZHAndEN(t *testing.T) {
 	choose("Sort", "Name ascending")
 	choose("Transform", "Flip vertically")
 	choose("Copy", "Copy file name")
+	ocrImg = nil
+	choose("Extract Text (OCR)")
+	if ocrImg == nil {
+		t.Fatal("OCR context menu item did not invoke OnOCRImage in EN")
+	}
 	choose("Options", "Preload count", "Preload 1")
 	choose("Options", "PureImage Settings…")
 	if !v.flipV || v.prefs.Sort != "name" || v.prefs.SortDesc || v.prefs.PreloadCount != 1 {

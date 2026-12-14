@@ -144,6 +144,25 @@ func TestPluginLifecycleCapabilitiesAndPinBus(t *testing.T) {
 		t.Fatalf("expected pinned image via Bus, got %v", pinned)
 	}
 
+	// Dynamic CapImageOCR discovery even when registered after PureImage.Init().
+	var ocrImg image.Image
+	if err := h.bus.Register(purekit.CapImageOCR, func(_ context.Context, raw any) (any, error) {
+		req := raw.(purekit.ImageOCRRequest)
+		if req.Action == "show_window" {
+			ocrImg = req.Image
+		}
+		return purekit.ImageOCRResponse{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click(tr(p.Viewer().prefs.Language, "extractText")); err != nil {
+		t.Fatalf("click ocr button: %v", err)
+	}
+	if ocrImg == nil || ocrImg.Bounds().Dx() != 16 {
+		t.Fatalf("expected OCR image via Bus, got %v", ocrImg)
+	}
+
 	if err := p.Stop(); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}

@@ -75,6 +75,14 @@ func (p *Plugin) Init(host purekit.Host) error {
 				_ = purekit.CallImagePinImage(context.Background(), host.Bus(), img, 0)
 			}
 		},
+		CanOCR: func() bool {
+			return host.Bus() != nil && host.Bus().Has(purekit.CapImageOCR)
+		},
+		OnOCRImage: func(img image.Image) {
+			if host.Bus() != nil && img != nil {
+				_ = purekit.CallImageOCRShowWindow(context.Background(), host.Bus(), img)
+			}
+		},
 		OnCopyText: func(text string) {
 			if cb := host.Clipboard(); cb != nil {
 				_ = cb.WriteText(text, PluginID)

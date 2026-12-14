@@ -300,3 +300,12 @@ func CallImageOCRRecognize(ctx context.Context, b *Bus, img image.Image, engine 
 	}
 	return res, nil
 }
+
+// CallImageOCRShowWindow asks PureShot (or another provider) to open the OCR result window for img.
+func CallImageOCRShowWindow(ctx context.Context, b *Bus, img image.Image) error {
+	_, err := b.Call(ctx, CapImageOCR, ImageOCRRequest{
+		Action: "show_window",
+		Image:  img,
+	})
+	return err
+}

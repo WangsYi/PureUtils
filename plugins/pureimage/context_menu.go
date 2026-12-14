@@ -216,6 +216,11 @@ func (v *Viewer) buildContextMenu(m *ui.Menu) {
 			v.pinCurrent()
 		}
 	}
+	if v.canOCR() {
+		if m.Item(tr(lang, "extractText")).Shortcut(0, ui.KeyO).Disabled(!hasImage).Chosen() {
+			v.ocrCurrent()
+		}
+	}
 	if m.Item(tr(lang, "saveAs")).Shortcut(ui.Ctrl, ui.KeyS).Disabled(!hasImage).Chosen() {
 		v.saveAs()
 	}

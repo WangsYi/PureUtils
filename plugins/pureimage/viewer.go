@@ -32,6 +32,7 @@ var viewerIconPNG []byte
 type Callbacks struct {
 	OnPrefsChange     func(config.PureImageConfig)
 	OnPinImage        func(image.Image)
+	OnOCRImage        func(image.Image)
 	OnCopyText        func(string)
 	OnCopyImage       func(png []byte)
 	OnOpenSettings    func()
@@ -42,6 +43,7 @@ type Callbacks struct {
 	Logf              func(format string, args ...any)
 	LogInfof          func(format string, args ...any)
 	CanPin            func() bool
+	CanOCR            func() bool
 	Headless          bool
 }
 
@@ -194,6 +196,10 @@ func New(prefs config.PureImageConfig, cb Callbacks) *Viewer {
 
 func (v *Viewer) canPin() bool {
 	return v.cb.CanPin != nil && v.cb.CanPin() && v.cb.OnPinImage != nil
+}
+
+func (v *Viewer) canOCR() bool {
+	return v.cb.CanOCR != nil && v.cb.CanOCR() && v.cb.OnOCRImage != nil
 }
 
 func normalizeViewerPrefs(p config.PureImageConfig) config.PureImageConfig {
@@ -2252,6 +2258,9 @@ func (v *Viewer) drawToolbar(c *ui.Context) {
 						if v.canPin() {
 							v.toolButton(c, "pin", iconPin, tr(lang, "pinToScreen"), false, false, v.pinCurrent)
 						}
+						if v.canOCR() {
+							v.toolButton(c, "ocr", pureui.IconScanText, tr(lang, "extractText"), false, false, v.ocrCurrent)
+						}
 						v.toolButton(c, "delete", iconTrash, tr(lang, "delete"), false, !hasFile, v.deleteCurrent)
 						v.toolbarSep(c)
 						v.toolButton(c, "openFile", iconOpenFile, tr(lang, "open"), false, false, v.openDialog)
@@ -2693,6 +2702,9 @@ func (v *Viewer) handleKeys(c *ui.Context) {
 	if v.canPin() && c.Shortcut(0, ui.KeyP) {
 		v.pinCurrent()
 	}
+	if v.canOCR() && c.Shortcut(0, ui.KeyO) {
+		v.ocrCurrent()
+	}
 	if c.Shortcut(0, ui.KeyF11) || c.Shortcut(0, ui.KeyF) {
 		v.toggleFullscreen()
 	}
@@ -2746,6 +2758,18 @@ func (v *Viewer) pinCurrent() {
 		if v.cb.OnPinImage != nil {
 			v.cb.OnPinImage(img)
 			v.showToast(tr(v.prefs.Language, "pinned"))
+		}
+	})
+}
+
+func (v *Viewer) ocrCurrent() {
+	if !v.canOCR() || v.bmp == nil {
+		return
+	}
+	v.resolveFullImage(func(img image.Image) {
+		if v.cb.OnOCRImage != nil {
+			v.cb.OnOCRImage(img)
+			v.showToast(tr(v.prefs.Language, "ocrStarted"))
 		}
 	})
 }
