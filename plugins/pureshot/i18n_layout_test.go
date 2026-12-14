@@ -209,6 +209,28 @@ func TestEnglishPureShotLayout(t *testing.T) {
 	ht.Frame()
 	checkEnglishShotView(t, ht, float32(hudW), "")
 
+	imgPin := &pinWindow{
+		plugin:      p,
+		img:         makeShowcaseDesktopFrame(320, 180),
+		natW:        320,
+		natH:        180,
+		width:       320,
+		height:      180,
+		scale:       1.0,
+		opacity:     0.9,
+		alwaysOnTop: true,
+		pinHovered:  true,
+		hudHovered:  true,
+	}
+	imgHudW, imgHudH := imgPin.hudSize()
+	iht := ui.NewTester(imgPin.hudView, imgHudW, imgHudH)
+	iht.SetDark(true)
+	iht.Frame()
+	checkEnglishShotView(t, iht, float32(imgHudW), "pureshot_pin_hud_image")
+	iht.SetDark(false)
+	iht.Frame()
+	checkEnglishShotView(t, iht, float32(imgHudW), "")
+
 	scSess := newLayoutScrollSession(p)
 	st := ui.NewTester(scSess.view, scrollHUDWidthDIP, scrollHUDHeightDIP)
 	for _, vibrant := range []bool{true, false} {
@@ -337,6 +359,28 @@ func TestChinesePureShotLayout(t *testing.T) {
 	pt.SetDark(false)
 	pt.Frame()
 	checkLayoutBounds(t, pt, 320, "", false)
+
+	imgPin := &pinWindow{
+		plugin:      p,
+		img:         makeShowcaseDesktopFrame(320, 180),
+		natW:        320,
+		natH:        180,
+		width:       320,
+		height:      180,
+		scale:       1.0,
+		opacity:     0.9,
+		alwaysOnTop: true,
+		pinHovered:  true,
+		hudHovered:  true,
+	}
+	imgHudW, imgHudH := imgPin.hudSize()
+	iht := ui.NewTester(imgPin.hudView, imgHudW, imgHudH)
+	iht.SetDark(true)
+	iht.Frame()
+	checkLayoutBounds(t, iht, float32(imgHudW), "pureshot_pin_hud_image_zh", false)
+	iht.SetDark(false)
+	iht.Frame()
+	checkLayoutBounds(t, iht, float32(imgHudW), "", false)
 
 	scSess := newLayoutScrollSession(p)
 	st := ui.NewTester(scSess.view, scrollHUDWidthDIP, scrollHUDHeightDIP)

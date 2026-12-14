@@ -27,6 +27,7 @@ const (
 	pinHUDHeight        = 36
 	pinHUDStandardWidth = 208
 	pinHUDOpacityWidth  = 246
+	pinHUDOCRWidthDelta = 30
 	pinHUDGap           = 6
 	pinHUDHideGrace     = 260 * time.Millisecond
 )
@@ -312,8 +313,8 @@ func (p *pinWindow) view(c *ui.Context) {
 	if c.Shortcut(0, ui.KeyMinus) {
 		p.zoomBy(1 / 1.12)
 	}
-	if !isText && p.img != nil && p.plugin != nil && c.Shortcut(0, ui.KeyO) {
-		p.plugin.StartOCRForImage(p.img)
+	if p.canOCR() && c.Shortcut(0, ui.KeyO) {
+		p.ocrImage()
 	}
 
 	root := ui.Box(c).Fill().Cursor(ui.CursorMove).HandleInput(p.handleInput)
@@ -336,10 +337,12 @@ func (p *pinWindow) view(c *ui.Context) {
 		if m.Item(i18n.S("实际大小", "Actual Size")).Chosen() {
 			p.actualSize()
 		}
-		if !isText && p.plugin != nil && p.img != nil {
+		if p.canOCR() {
 			if m.Item(i18n.S("提取文字 (OCR)", "Extract Text (OCR)")).Shortcut(0, ui.KeyO).Chosen() {
-				p.plugin.StartOCRForImage(p.img)
+				p.ocrImage()
 			}
+		}
+		if !isText && p.plugin != nil && p.img != nil {
 			if p.plugin.canPreviewImage() {
 				if m.Item(i18n.S("在 PureImage 中查看", "Open in PureImage")).Chosen() {
 					_ = purekit.CallImagePreviewImage(context.Background(), p.plugin.host.Bus(), i18n.S("贴图预览", "Pin Preview"), p.img)
@@ -409,6 +412,18 @@ func (p *pinWindow) view(c *ui.Context) {
 	})
 }
 
+func (p *pinWindow) canOCR() bool {
+	return p.text == "" && p.img != nil && p.plugin != nil
+}
+
+func (p *pinWindow) ocrImage() {
+	if !p.canOCR() {
+		return
+	}
+	p.hideHUDImmediate()
+	p.plugin.StartOCRForImage(p.img)
+}
+
 func (p *pinWindow) hudBadgeText() string {
 	zoomPct := p.zoomPercent()
 	if p.opacity < 0.995 {
@@ -418,10 +433,14 @@ func (p *pinWindow) hudBadgeText() string {
 }
 
 func (p *pinWindow) hudSize() (int, int) {
+	w := pinHUDStandardWidth
 	if p.opacity < 0.995 {
-		return pinHUDOpacityWidth, pinHUDHeight
+		w = pinHUDOpacityWidth
 	}
-	return pinHUDStandardWidth, pinHUDHeight
+	if p.canOCR() {
+		w += pinHUDOCRWidthDelta
+	}
+	return w, pinHUDHeight
 }
 
 func (p *pinWindow) hudView(c *ui.Context) {
@@ -470,6 +489,10 @@ func (p *pinWindow) hudView(c *ui.Context) {
 				Size(26, 26).Radius(999).OnClick(p.copy)
 			pureui.HudIconButton(c, pureui.IconSave, i18n.S("另存为", "Save As"), i18n.S("另存为… (Ctrl+S)", "Save As… (Ctrl+S)"), false, false, false, pal).
 				Size(26, 26).Radius(999).OnClick(p.saveAs)
+			if p.canOCR() {
+				pureui.HudIconButton(c, pureui.IconScanText, i18n.S("提取文字", "Extract Text"), i18n.S("提取文字 (O)", "Extract text (O)"), false, false, false, pal).
+					Size(26, 26).Radius(999).OnClick(p.ocrImage)
+			}
 			ui.Box(c).Width(1).Height(14).Background(pal.HudDivider)
 			pureui.HudIconButton(c, pureui.IconClose, i18n.S("关闭", "Close"), i18n.S("关闭贴图 (双击 / Esc)", "Close pin (Double-click / Esc)"), false, false, true, pal).
 				Size(26, 26).Radius(999).OnClick(p.closeWindow)

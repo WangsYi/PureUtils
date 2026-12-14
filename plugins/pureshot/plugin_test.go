@@ -1063,3 +1063,142 @@ func TestHeadlessOCRWiringBusAndActions(t *testing.T) {
 		t.Fatalf("clipboard copy mode got %+v, err=%v", copied, err)
 	}
 }
+
+func TestPinHUDOCRButtonAndTextPinExclusion(t *testing.T) {
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	winStub := &fakeOCRBackend{
+		id:        ocr.EngineWindows,
+		label:     "Windows OCR",
+		available: true,
+		lines: []ocr.Line{
+			{Text: "Pinned OCR Line", Box: ocr.Box{X: 8, Y: 8, W: 140, H: 20}},
+		},
+	}
+	enhStub := &fakeOCRBackend{
+		id:        ocr.EngineEnhanced,
+		label:     ocr.NativeModelName,
+		available: false,
+	}
+	p.ocrSvc = ocr.NewServiceWithBackends(t.TempDir(), winStub, enhStub)
+
+	img := image.NewRGBA(image.Rect(0, 0, 200, 120))
+	imgPin := &pinWindow{
+		plugin:      p,
+		img:         img,
+		natW:        200,
+		natH:        120,
+		width:       200,
+		height:      120,
+		scale:       1,
+		opacity:     1.0,
+		alwaysOnTop: true,
+	}
+	if !imgPin.canOCR() {
+		t.Fatal("expected canOCR()=true for image pin")
+	}
+	if w, hPx := imgPin.hudSize(); w != pinHUDStandardWidth+pinHUDOCRWidthDelta || hPx != pinHUDHeight {
+		t.Fatalf("unexpected opaque image pin hudSize: (%d, %d)", w, hPx)
+	}
+
+	imgPin.opacity = 0.85
+	hw, hh := imgPin.hudSize()
+	if hw != pinHUDOpacityWidth+pinHUDOCRWidthDelta || hh != pinHUDHeight {
+		t.Fatalf("unexpected translucent image pin hudSize: (%d, %d)", hw, hh)
+	}
+
+	// EN HUD renders Extract Text within bounds and triggers OCR window.
+	i18n.SetPreference(i18n.PrefEN)
+	i18n.Set(i18n.LangEN)
+	tt := ui.NewTester(imgPin.hudView, hw, hh)
+	tt.SetDark(true)
+	tt.Frame()
+	rect, ok := tt.Find("Extract Text")
+	if !ok {
+		t.Fatalf("expected Extract Text button in image pin HUD, texts=%v", tt.Texts())
+	}
+	if rect.X < 0 || rect.X+rect.W > float32(hw) {
+		t.Fatalf("Extract Text button out of HUD bounds [0, %d]: %+v", hw, rect)
+	}
+	if err := tt.Click("Extract Text"); err != nil {
+		t.Fatalf("failed to click Extract Text in image pin HUD: %v", err)
+	}
+	tt.Frame()
+	if p.ocrWin == nil || p.ocrWin.text != "Pinned OCR Line" {
+		t.Fatalf("expected OCR window with recognized text, got ocrWin=%+v", p.ocrWin)
+	}
+	p.ocrWin.closeWindow()
+
+	// Copy-after-OCR preference also applies when invoked from the pin HUD button.
+	cfg := p.Config()
+	cfg.OCR.AfterRecognize = config.OCRActionCopy
+	if err := p.ApplyConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Extract Text"); err != nil {
+		t.Fatalf("failed to click Extract Text in copy mode: %v", err)
+	}
+	tt.Frame()
+	copied, err := h.io.Read()
+	if err != nil || copied == nil || copied.Text != "Pinned OCR Line" {
+		t.Fatalf("expected clipboard text from pin HUD OCR click, got %+v, err=%v", copied, err)
+	}
+
+	// ZH HUD renders localized label.
+	i18n.SetPreference(i18n.PrefZH)
+	i18n.Set(i18n.LangZH)
+	tt.Frame()
+	if _, ok := tt.Find("提取文字"); !ok {
+		t.Fatalf("expected 提取文字 button in ZH image pin HUD, texts=%v", tt.Texts())
+	}
+
+	// Text pins must exclude OCR button and preserve standard HUD width.
+	textPin := &pinWindow{
+		plugin:      p,
+		text:        "hello",
+		baseW:       180,
+		baseH:       64,
+		zoom:        1.0,
+		width:       180,
+		height:      64,
+		scale:       1,
+		opacity:     1.0,
+		alwaysOnTop: true,
+	}
+	if textPin.canOCR() {
+		t.Fatal("expected canOCR()=false for text pin")
+	}
+	tw, th := textPin.hudSize()
+	if tw != pinHUDStandardWidth || th != pinHUDHeight {
+		t.Fatalf("unexpected opaque text pin hudSize: (%d, %d)", tw, th)
+	}
+	textPin.opacity = 0.85
+	twOpacity, _ := textPin.hudSize()
+	if twOpacity != pinHUDOpacityWidth {
+		t.Fatalf("unexpected translucent text pin hudSize: %d", twOpacity)
+	}
+	ttt := ui.NewTester(textPin.hudView, twOpacity, th)
+	ttt.SetDark(true)
+	ttt.Frame()
+	if _, ok := ttt.Find("提取文字"); ok {
+		t.Fatal("did not expect 提取文字 button in ZH text pin HUD")
+	}
+	i18n.SetPreference(i18n.PrefEN)
+	i18n.Set(i18n.LangEN)
+	ttt.Frame()
+	if _, ok := ttt.Find("Extract Text"); ok {
+		t.Fatal("did not expect Extract Text button in EN text pin HUD")
+	}
+}
