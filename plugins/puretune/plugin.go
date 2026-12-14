@@ -32,10 +32,6 @@ type Plugin struct {
 	cfg     config.PureTuneConfig
 	mgr     *engine.Manager
 	engOpts *engine.Options // optional override used in tests
-	view    *tuneView
-	win     *mygo.Window
-
-	onClosed func()
 }
 
 // NewPlugin constructs an uninitialized PureTune plugin instance.
@@ -49,7 +45,7 @@ func (p *Plugin) Info() purekit.PluginInfo {
 	return purekit.PluginInfo{
 		ID:          PluginID,
 		Name:        "PureTune",
-		Description: i18n.S("系统与浏览器清理优化（支持 Edge 无用功能精简、快照精准还原与按需提权）", "System & browser optimizer with Microsoft Edge cleanup, baseline snapshot rollback & on-demand elevation"),
+		Description: i18n.S("系统与 Edge 优化，支持一键精简与快照还原", "System & Edge optimizer with snapshot rollback"),
 		Version:     core.AppVersion,
 		ModuleID:    core.ModuleTune,
 		IconPNG:     tuneIconPNG,
@@ -115,25 +111,16 @@ func (p *Plugin) Init(host purekit.Host) error {
 
 func (p *Plugin) Start() error { return nil }
 
-func (p *Plugin) Stop() error {
-	p.mu.Lock()
-	view := p.view
-	win := p.win
-	p.view = nil
-	p.win = nil
-	p.mu.Unlock()
+func (p *Plugin) Stop() error { return nil }
 
-	if view != nil {
-		view.close()
+// OpenWindow opens or focuses PureUtils Settings navigated directly to the PureTune tab.
+func (p *Plugin) OpenWindow() {
+	p.mu.RLock()
+	h := p.host
+	p.mu.RUnlock()
+	if h != nil {
+		h.OpenSettings(PluginID)
 	}
-	if win != nil && !p.headless() {
-		mygo.RunOnMain(func() {
-			if !win.IsDestroyed() {
-				win.Close()
-			}
-		})
-	}
-	return nil
 }
 
 func (p *Plugin) headless() bool {
@@ -185,20 +172,7 @@ func (p *Plugin) CopyEdgePolicyURL() error {
 	return nil
 }
 
-func (p *Plugin) HasOpenWindows() bool {
-	p.mu.RLock()
-	v := p.view
-	win := p.win
-	headless := p.host == nil || p.host.Headless()
-	p.mu.RUnlock()
-	if v == nil || v.closed {
-		return false
-	}
-	if headless {
-		return true
-	}
-	return win != nil && !win.IsDestroyed() && win.IsVisible()
-}
+func (p *Plugin) HasOpenWindows() bool { return false }
 
 func (p *Plugin) ShouldStayInTray() bool       { return false }
 func (p *Plugin) IsBusyForGlobalHooks() bool { return false }
@@ -219,7 +193,7 @@ func (p *Plugin) Features() []purekit.Feature {
 			ID:       "puretune.open",
 			PluginID: PluginID,
 			Title:    i18n.S("PureTune 系统与 Edge 优化", "PureTune Optimizer"),
-			Subtitle: i18n.S("一键清理 Edge 侧边栏、推广弹窗、后台常驻与遥测，支持快照精准还原", "Clean Edge sidebar, promos, background stay-resident & telemetry with snapshot rollback"),
+			Subtitle: i18n.S("清理 Edge 侧边栏、推广与遥测，支持一键还原", "Clean Edge sidebar, promos & telemetry with one-click rollback"),
 			Keywords: []string{
 				"tune", "puretune", "edge", "optimize", "cleanup", "debloat", "sidebar", "copilot", "telemetry", "policy",
 				"优化", "系统优化", "清理", "精简", "去广告", "还原", "侧边栏", "遥测", "启动增强",
@@ -243,8 +217,8 @@ func (p *Plugin) Matchers() []purekit.Matcher {
 func (p *Plugin) SettingsTab() *purekit.SettingsTab {
 	return &purekit.SettingsTab{
 		ID:       PluginID,
-		Title:    i18n.S("PureTune 系统优化", "PureTune Optimizer"),
-		Subtitle: i18n.S("管理优化默认预设与通知提示，或打开面板调整 Edge 清理项", "Configure optimizer presets, notifications, or launch Edge cleanup"),
+		Title:    i18n.S("PureTune · 系统优化", "PureTune · Optimizer"),
+		Subtitle: "",
 		Icon:     pureui.IconSliders,
 		Order:    80,
 		NewView: func(host purekit.Host) purekit.SettingsTabView {
@@ -343,7 +317,7 @@ func (m *tuneMatcher) Match(mc purekit.MatchContext) []purekit.MatchResult {
 			FeatureID: "puretune.open",
 			PluginID:  PluginID,
 			Title:     i18n.S("Edge 清理与系统优化", "Edge Cleanup & Optimizer"),
-			Subtitle:  i18n.S("通过组策略关闭 Edge 侧边栏、资讯推广、AI 附加项与遥测，支持一键还原", "Clean Edge sidebar, promos, AI add-ons & telemetry with one-click rollback"),
+			Subtitle:  i18n.S("通过组策略清理 Edge 冗余功能并支持一键还原", "Clean Edge features via Group Policy with one-click rollback"),
 			Score:     score,
 			PreScored: true,
 			Badge:     "PureTune",

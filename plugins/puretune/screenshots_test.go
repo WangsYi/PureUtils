@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"pureutils/pkg/purekit/i18n"
+	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/puretune/engine"
 )
 
@@ -53,11 +54,30 @@ func TestGeneratePureTuneScreenshots(t *testing.T) {
 	if _, err := p.Manager().ApplySelection(engine.CategoryEdge, rec); err != nil {
 		t.Fatal(err)
 	}
-	p.OpenWindow()
-	v := p.view
-	v.showRestartHint = true
+	sv := p.SettingsTab().NewView(h).(*settingsTabView)
+	sv.showRestartHint = true
 
-	tt := ui.NewTester(v.view, defaultTuneWinW, defaultTuneWinH)
+	tt := ui.NewTester(func(c *ui.Context) {
+		pal := pureui.ApplyTheme(c)
+		bg := pal.Bg
+		if pal.Vibrant {
+			bg = ui.Transparent
+		}
+		ui.Column(c).Fill().Background(bg).Children(func() {
+			pureui.WindowTitleBar(
+				c, pal,
+				pureui.IconSliders, pal.Accent, pal.AccentEnd,
+				i18n.S("PureTune · 系统优化", "PureTune · Optimizer"),
+				"Edge", 40, nil,
+			)
+			ui.Divider(c)
+			ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+				ui.Column(c).FillWidth().Padding(16, 20).Gap(12).Children(func() {
+					sv.Render(c, pal)
+				})
+			})
+		})
+	}, 920, 640)
 	tt.SetDark(true)
 	tt.Frame()
 	tt.Advance(500 * time.Millisecond)

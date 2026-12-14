@@ -4,6 +4,7 @@ package puretune
 
 import (
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,17 +17,19 @@ import (
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/storage"
+	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/puretune/engine"
 )
 
 type mockTuneHost struct {
-	mu       sync.Mutex
-	paths    core.Paths
-	cfgMgr   *config.Manager
-	storeMgr *storage.Manager
-	bus      *purekit.Bus
-	hostCfg  config.HostConfig
-	clip     *mockTuneClipService
+	mu             sync.Mutex
+	paths          core.Paths
+	cfgMgr         *config.Manager
+	storeMgr       *storage.Manager
+	bus            *purekit.Bus
+	hostCfg        config.HostConfig
+	clip           *mockTuneClipService
+	openedSettings []string
 }
 
 type mockTuneClipService struct {
@@ -103,7 +106,11 @@ func (h *mockTuneHost) SaveHostConfig(cfg config.HostConfig) error {
 	h.mu.Unlock()
 	return h.cfgMgr.SaveHost(cfg)
 }
-func (h *mockTuneHost) OpenSettings(string)                  {}
+func (h *mockTuneHost) OpenSettings(tabID string) {
+	h.mu.Lock()
+	h.openedSettings = append(h.openedSettings, tabID)
+	h.mu.Unlock()
+}
 func (h *mockTuneHost) Clipboard() clipboard.Service         { return h.clip }
 func (h *mockTuneHost) Log() *core.Logger                    { return nil }
 func (h *mockTuneHost) Notify(string, string)                {}
@@ -197,20 +204,23 @@ func TestPluginContractAndLifecycle(t *testing.T) {
 		t.Fatalf("expected no match for unrelated query, got %+v", hits)
 	}
 
-	// CLI --tune opens headless window and Stop closes it cleanly.
+	// CLI --tune routes straight to the integrated PureTune Settings tab; Stop is a no-op.
 	clis := p.CLICommands()
 	if len(clis) != 1 || clis[0].Command != core.CmdOpenTune {
 		t.Fatalf("unexpected CLI commands: %+v", clis)
 	}
 	clis[0].Execute(nil)
-	if !p.HasOpenWindows() {
-		t.Fatal("expected HasOpenWindows == true after CLI execute")
+	h.mu.Lock()
+	opened := append([]string(nil), h.openedSettings...)
+	h.mu.Unlock()
+	if len(opened) != 1 || opened[0] != PluginID {
+		t.Fatalf("openedSettings = %v, want [%s]", opened, PluginID)
+	}
+	if p.HasOpenWindows() {
+		t.Fatal("expected HasOpenWindows == false when hosted inside Settings")
 	}
 	if err := p.Stop(); err != nil {
 		t.Fatalf("Stop: %v", err)
-	}
-	if p.HasOpenWindows() {
-		t.Fatal("expected HasOpenWindows == false after Stop")
 	}
 }
 
@@ -226,41 +236,55 @@ func TestHeadlessWindowPresetApplyAndRestoreFlow(t *testing.T) {
 
 	h := newTestTuneHost(t)
 	p, store := newTestTunePlugin(t, h)
-	p.OpenWindow()
-	v := p.view
-	if v == nil {
-		t.Fatal("expected view initialized")
+	sv, ok := p.SettingsTab().NewView(h).(*settingsTabView)
+	if !ok || sv == nil {
+		t.Fatal("expected *settingsTabView initialized")
 	}
 
-	tt := ui.NewTester(v.view, defaultTuneWinW, 1800)
+	tt := ui.NewTester(func(c *ui.Context) {
+		pal := pureui.ApplyTheme(c)
+		ui.Scroll(c).Fill().Children(func() {
+			ui.Column(c).FillWidth().Padding(16).Gap(12).Children(func() {
+				sv.Render(c, pal)
+			})
+		})
+	}, 860, 2400)
 	tt.SetVibrancy(true)
 	tt.SetDark(true)
 	tt.Advance(500 * time.Millisecond)
 
-	// Select Deep Clean preset (all 25 policies) and click Apply.
+	// Verify redundant multi-line prose and raw policy keys are hidden in tooltips, not inline.
+	texts := tt.Texts()
+	for _, forbidden := range []string{"HubsSidebarEnabled", "Extensible Engine", "Initial Preset Profile", "Open PureTune Optimizer"} {
+		if slices.Contains(texts, forbidden) {
+			t.Fatalf("unexpected verbose/duplicate UI text %q found in settings view", forbidden)
+		}
+	}
+
+	// Select Deep Clean preset (all 35 policies, 45 snapshot ops) and click Apply.
 	if err := tt.Click("Deep Clean"); err != nil {
 		t.Fatalf("click Deep Clean: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Apply Optimizations"); err != nil {
-		t.Fatalf("click Apply Optimizations: %v", err)
+	if err := tt.Click("Apply"); err != nil {
+		t.Fatalf("click Apply: %v", err)
 	}
 	tt.Frame()
 
-	if !v.showRestartHint {
+	if !sv.showRestartHint {
 		t.Fatal("expected Edge restart hint banner shown after applying policies")
 	}
-	if v.appliedCount() != 25 || p.Manager().SnapshotCount() != 25 {
-		t.Fatalf("applied=%d snap=%d, want 25/25", v.appliedCount(), p.Manager().SnapshotCount())
+	if sv.appliedCount() != 35 || p.Manager().SnapshotCount() != 45 {
+		t.Fatalf("applied=%d snap=%d, want 35/45", sv.appliedCount(), p.Manager().SnapshotCount())
 	}
 
-	// Single-item restore button should revert one tweak (24 left).
+	// Single-item restore button should revert edge.sidebar (4 ops -> 34 left / 41 snapshots).
 	if err := tt.Click("Restore item"); err != nil {
 		t.Fatalf("click Restore item: %v", err)
 	}
 	tt.Frame()
-	if v.appliedCount() != 24 || p.Manager().SnapshotCount() != 24 {
-		t.Fatalf("after single restore applied=%d snap=%d, want 24/24", v.appliedCount(), p.Manager().SnapshotCount())
+	if sv.appliedCount() != 34 || p.Manager().SnapshotCount() != 41 {
+		t.Fatalf("after single restore applied=%d snap=%d, want 34/41", sv.appliedCount(), p.Manager().SnapshotCount())
 	}
 
 	// Restore All -> opens AlertDialog -> click confirm "Restore".
@@ -273,8 +297,8 @@ func TestHeadlessWindowPresetApplyAndRestoreFlow(t *testing.T) {
 	}
 	tt.Frame()
 
-	if v.appliedCount() != 0 || p.Manager().SnapshotCount() != 0 {
-		t.Fatalf("after Restore All applied=%d snap=%d, want 0/0", v.appliedCount(), p.Manager().SnapshotCount())
+	if sv.appliedCount() != 0 || p.Manager().SnapshotCount() != 0 {
+		t.Fatalf("after Restore All applied=%d snap=%d, want 0/0", sv.appliedCount(), p.Manager().SnapshotCount())
 	}
 	if store.HasKey(engine.HiveHKLM, engine.EdgePolicyKeyPath) {
 		t.Fatal("expected empty Edge policy key deleted cleanly after Restore All")

@@ -74,7 +74,7 @@ func DefaultRegistry() *Catalog {
 	c.RegisterGroup(GroupSpec{
 		ID:         "ai",
 		CategoryID: CategoryEdge,
-		Title:      func() string { return i18n.S("AI 附加组件", "AI Add-ons") },
+		Title:      func() string { return i18n.S("AI 与 Copilot", "AI & Copilot") },
 	})
 	c.RegisterGroup(GroupSpec{
 		ID:         "perf",
@@ -101,7 +101,7 @@ func DefaultRegistry() *Catalog {
 		CategoryID: CategoryEdge,
 		Title:      func() string { return i18n.S("深度精简", "Deep Clean") },
 		Summary: func() string {
-			return i18n.S("启用全部 25 项清理策略，进一步关闭启动增强、关窗后台驻留、本地 AI 模型下载、Drop、工作区与遥测诊断。", "Enables all 25 cleanup policies including Startup Boost, Background Mode, local GenAI model downloads, Drop, Workspaces, and diagnostic telemetry.")
+			return i18n.S("启用全部 35 项清理策略，进一步关闭启动增强、关窗后台驻留、本地 AI 模型下载、Drop、工作区、必应每日壁纸与遥测诊断。", "Enables all 35 cleanup policies including Startup Boost, Background Mode, local GenAI model downloads, Drop, Workspaces, New Tab wallpapers, and diagnostic telemetry.")
 		},
 	})
 
@@ -118,30 +118,44 @@ func DefaultRegistry() *Catalog {
 			DWORD:     val,
 		}}
 	}
+	edgeZero := func(valueNames ...string) []RegOp {
+		ops := make([]RegOp, len(valueNames))
+		for i, name := range valueNames {
+			ops[i] = RegOp{
+				Hive:      HiveHKLM,
+				KeyPath:   EdgePolicyKeyPath,
+				ValueName: name,
+				Action:    RegSet,
+				Type:      RegDWORD,
+				DWORD:     0,
+			}
+		}
+		return ops
+	}
 
 	recDeep := []PresetID{PresetRecommended, PresetDeep}
 	deepOnly := []PresetID{PresetDeep}
 
-	// Group: ui (8 tweaks)
+	// Group: ui (10 tweaks, 15 ops)
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.sidebar", CategoryID: CategoryEdge, GroupID: "ui",
 		Title:         func() string { return i18n.S("关闭右侧边栏与 Copilot 入口", "Disable Hubs Sidebar & Copilot") },
-		Description:   func() string { return i18n.S("隐藏浏览器右侧边栏工具栏（HubsSidebarEnabled = 0），释放网页可视宽度。", "Hides the Edge right sidebar (HubsSidebarEnabled = 0) to reclaim page space.") },
+		Description:   func() string { return i18n.S("隐藏右侧边栏、桌面独立侧边栏、自定义按钮与企业版工具栏 Copilot 聊天图标（HubsSidebarEnabled / Microsoft365CopilotChatIconEnabled / StandaloneHubsSidebarEnabled / EdgeSidebarCustomizeEnabled = 0）。Edge 141+ 未登录或个人账号若工具栏仍显示 Copilot 聊天按钮，可在该按钮上右键隐藏。", "Hides the Edge sidebar, standalone sidebar, customize control, and M365 Copilot Chat toolbar icon (HubsSidebarEnabled / Microsoft365CopilotChatIconEnabled / StandaloneHubsSidebarEnabled / EdgeSidebarCustomizeEnabled = 0). On Edge 141+ personal or signed-out profiles, right-click the toolbar Copilot button to hide it if still visible.") },
 		PolicyKey:     "HubsSidebarEnabled",
 		Presets:       recDeep,
 		RequiresAdmin: true,
 		RestartHint:   edgeRestart,
-		Ops:           edgeDWORD("HubsSidebarEnabled", 0),
+		Ops:           edgeZero("HubsSidebarEnabled", "Microsoft365CopilotChatIconEnabled", "StandaloneHubsSidebarEnabled", "EdgeSidebarCustomizeEnabled"),
 	})
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.open_in_sidebar", CategoryID: CategoryEdge, GroupID: "ui",
-		Title:         func() string { return i18n.S("关闭“在侧边栏中打开”", "Disable Open in Sidebar") },
-		Description:   func() string { return i18n.S("禁止网页与右键菜单在侧边栏中分屏打开链接（EdgeOpenInSidebarEnabled = 0）。", "Prevents opening links inside the sidebar pane (EdgeOpenInSidebarEnabled = 0).") },
+		Title:         func() string { return i18n.S("关闭“在侧边栏中打开”与侧边栏搜索", "Disable Open & Search in Sidebar") },
+		Description:   func() string { return i18n.S("禁止网页、右键菜单在侧边栏打开链接或从侧边栏发起搜索（EdgeOpenInSidebarEnabled / SearchInSidebarEnabled = 0）。", "Blocks opening links or searching inside the Edge sidebar pane (EdgeOpenInSidebarEnabled / SearchInSidebarEnabled = 0).") },
 		PolicyKey:     "EdgeOpenInSidebarEnabled",
 		Presets:       recDeep,
 		RequiresAdmin: true,
 		RestartHint:   edgeRestart,
-		Ops:           edgeDWORD("EdgeOpenInSidebarEnabled", 0),
+		Ops:           edgeZero("EdgeOpenInSidebarEnabled", "SearchInSidebarEnabled"),
 	})
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.shopping", CategoryID: CategoryEdge, GroupID: "ui",
@@ -175,13 +189,33 @@ func DefaultRegistry() *Catalog {
 	})
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.acrobat_upsell", CategoryID: CategoryEdge, GroupID: "ui",
-		Title:         func() string { return i18n.S("关闭 PDF 阅读器 Acrobat 订阅推广", "Hide Acrobat PDF Upsell") },
-		Description:   func() string { return i18n.S("隐藏内置 PDF 阅读器工具栏上的 Adobe Acrobat 付费推广按钮（ShowAcrobatSubscriptionButton = 0）。", "Hides the Adobe Acrobat subscription promotion inside the PDF viewer (ShowAcrobatSubscriptionButton = 0).") },
+		Title:         func() string { return i18n.S("关闭 PDF 阅读器推广与默认打开提醒", "Hide PDF Upsells & Prompts") },
+		Description:   func() string { return i18n.S("隐藏内置 PDF 阅读器工具栏的 Acrobat 付费推广与设为默认 PDF 阅读器提示（ShowAcrobatSubscriptionButton / ShowPDFDefaultRecommendationsEnabled = 0）。", "Hides the Acrobat subscription upsell and default PDF reader prompts inside Edge (ShowAcrobatSubscriptionButton / ShowPDFDefaultRecommendationsEnabled = 0).") },
 		PolicyKey:     "ShowAcrobatSubscriptionButton",
 		Presets:       recDeep,
 		RequiresAdmin: true,
 		RestartHint:   edgeRestart,
-		Ops:           edgeDWORD("ShowAcrobatSubscriptionButton", 0),
+		Ops:           edgeZero("ShowAcrobatSubscriptionButton", "ShowPDFDefaultRecommendationsEnabled"),
+	})
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.quick_search_menu", CategoryID: CategoryEdge, GroupID: "ui",
+		Title:         func() string { return i18n.S("关闭划词悬浮迷你菜单", "Disable Mini Menu on Text Select") },
+		Description:   func() string { return i18n.S("选中网页或 PDF 文字时不弹出复制/搜索/Copilot 迷你悬浮条（QuickSearchShowMiniMenu = 0）。", "Hides the floating mini action menu when selecting text on web pages or PDFs (QuickSearchShowMiniMenu = 0).") },
+		PolicyKey:     "QuickSearchShowMiniMenu",
+		Presets:       recDeep,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeZero("QuickSearchShowMiniMenu"),
+	})
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.favorites_apps", CategoryID: CategoryEdge, GroupID: "ui",
+		Title:         func() string { return i18n.S("隐藏收藏夹栏应用快捷图标", "Hide Favorites Bar Apps Icon") },
+		Description:   func() string { return i18n.S("移除收藏夹栏最左侧的多余“应用”快捷图标（ShowAppsShortcutInFavoritesBar = 0）。", "Removes the extra Apps shortcut icon on the left side of the Favorites bar (ShowAppsShortcutInFavoritesBar = 0).") },
+		PolicyKey:     "ShowAppsShortcutInFavoritesBar",
+		Presets:       recDeep,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeZero("ShowAppsShortcutInFavoritesBar"),
 	})
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.drop", CategoryID: CategoryEdge, GroupID: "ui",
@@ -204,7 +238,7 @@ func DefaultRegistry() *Catalog {
 		Ops:           edgeDWORD("EdgeWorkspacesEnabled", 0),
 	})
 
-	// Group: ntp (7 tweaks)
+	// Group: ntp (11 tweaks, 12 ops)
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.ntp_content", CategoryID: CategoryEdge, GroupID: "ntp",
 		Title:         func() string { return i18n.S("关闭新标签页 MSN 资讯与信息流", "Disable New Tab MSN Feed") },
@@ -214,6 +248,36 @@ func DefaultRegistry() *Catalog {
 		RequiresAdmin: true,
 		RestartHint:   edgeRestart,
 		Ops:           edgeDWORD("NewTabPageContentEnabled", 0),
+	})
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.ntp_app_launcher", CategoryID: CategoryEdge, GroupID: "ntp",
+		Title:         func() string { return i18n.S("隐藏新标签页左上角应用启动器", "Hide New Tab App Launcher") },
+		Description:   func() string { return i18n.S("关闭新标签页左上角 Microsoft 365 九宫格应用启动器图标（NewTabPageAppLauncherEnabled = 0）。", "Hides the Microsoft 365 nine-dot app launcher icon in the top-left corner of the New Tab page (NewTabPageAppLauncherEnabled = 0).") },
+		PolicyKey:     "NewTabPageAppLauncherEnabled",
+		Presets:       recDeep,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeZero("NewTabPageAppLauncherEnabled"),
+	})
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.ntp_bing_chat", CategoryID: CategoryEdge, GroupID: "ntp",
+		Title:         func() string { return i18n.S("关闭新标签页 Copilot 与 Bing 聊天", "Disable New Tab Copilot & Bing Chat") },
+		Description:   func() string { return i18n.S("移除新标签页搜索框与页面上的 Copilot / Bing 聊天入口及新标签页模式（NewTabPageBingChatEnabled / CopilotNewTabPageEnabled = 0）。", "Removes Copilot and Bing Chat entry points and workspace modes on the New Tab page (NewTabPageBingChatEnabled / CopilotNewTabPageEnabled = 0).") },
+		PolicyKey:     "NewTabPageBingChatEnabled",
+		Presets:       recDeep,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeZero("NewTabPageBingChatEnabled", "CopilotNewTabPageEnabled"),
+	})
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.addressbar_trending", CategoryID: CategoryEdge, GroupID: "ntp",
+		Title:         func() string { return i18n.S("关闭地址栏热门搜索建议", "Disable Address Bar Trending Search") },
+		Description:   func() string { return i18n.S("在新标签页聚焦地址栏时不下拉展示必应热搜词条（AddressBarTrendingSuggestEnabled = 0）。", "Stops Bing trending search suggestions from appearing in the New Tab address bar dropdown (AddressBarTrendingSuggestEnabled = 0).") },
+		PolicyKey:     "AddressBarTrendingSuggestEnabled",
+		Presets:       recDeep,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeZero("AddressBarTrendingSuggestEnabled"),
 	})
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.recommendations", CategoryID: CategoryEdge, GroupID: "ntp",
@@ -275,8 +339,38 @@ func DefaultRegistry() *Catalog {
 		RestartHint:   edgeRestart,
 		Ops:           edgeDWORD("NewTabPageQuickLinksEnabled", 0),
 	})
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.ntp_bg", CategoryID: CategoryEdge, GroupID: "ntp",
+		Title:         func() string { return i18n.S("关闭新标签页每日必应壁纸", "Disable New Tab Daily Wallpaper") },
+		Description:   func() string { return i18n.S("禁止新标签页加载每日必应背景图与自定义背景渲染（NewTabPageAllowedBackgroundTypes = 3）。", "Disables daily Bing background images and custom backgrounds on the New Tab page (NewTabPageAllowedBackgroundTypes = 3).") },
+		PolicyKey:     "NewTabPageAllowedBackgroundTypes",
+		Presets:       deepOnly,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeDWORD("NewTabPageAllowedBackgroundTypes", 3),
+	})
 
-	// Group: ai (4 tweaks)
+	// Group: ai (7 tweaks, 11 ops)
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.copilot_addressbar", CategoryID: CategoryEdge, GroupID: "ai",
+		Title:         func() string { return i18n.S("关闭地址栏 Copilot 对话建议", "Disable Address Bar Copilot Suggestions") },
+		Description:   func() string { return i18n.S("输入网址或关键词时禁止在地址栏下拉框插入 Copilot 提问建议（CopilotAddressBarSuggestionsEnabled = 0）。", "Blocks Copilot chat suggestions inside the Edge address bar dropdown (CopilotAddressBarSuggestionsEnabled = 0).") },
+		PolicyKey:     "CopilotAddressBarSuggestionsEnabled",
+		Presets:       recDeep,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeZero("CopilotAddressBarSuggestionsEnabled"),
+	})
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.copilot_context", CategoryID: CategoryEdge, GroupID: "ai",
+		Title:         func() string { return i18n.S("禁止 Copilot 读取网页内容与历史", "Block Copilot Page Context & History") },
+		Description:   func() string { return i18n.S("禁止 Copilot 读取当前打开网页、PDF 内容及共享浏览历史（CopilotPageContext / CopilotPageContextEnabled / EdgeEntraCopilotPageContext / ShareBrowsingHistoryWithCopilotSearchAllowed = 0）。", "Prevents Copilot from reading active web/PDF content or sharing browsing history (CopilotPageContext / CopilotPageContextEnabled / EdgeEntraCopilotPageContext / ShareBrowsingHistoryWithCopilotSearchAllowed = 0).") },
+		PolicyKey:     "CopilotPageContext",
+		Presets:       recDeep,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeZero("CopilotPageContext", "CopilotPageContextEnabled", "EdgeEntraCopilotPageContext", "ShareBrowsingHistoryWithCopilotSearchAllowed"),
+	})
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.compose_inline", CategoryID: CategoryEdge, GroupID: "ai",
 		Title:         func() string { return i18n.S("关闭输入框内联 AI 写作提示", "Disable Inline AI Compose") },
@@ -296,6 +390,16 @@ func DefaultRegistry() *Catalog {
 		RequiresAdmin: true,
 		RestartHint:   edgeRestart,
 		Ops:           edgeDWORD("AIGenThemesEnabled", 0),
+	})
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.copilot_actions", CategoryID: CategoryEdge, GroupID: "ai",
+		Title:         func() string { return i18n.S("禁止 Copilot 跨标签页与自动操作", "Disable Copilot Multitab & Actions") },
+		Description:   func() string { return i18n.S("禁止 Copilot 跨多个标签页收集上下文及代表用户自动执行网页操作（CopilotMultitabEnabled / CopilotCoworkToolActionsEnabled = 0）。", "Blocks Copilot cross-tab context access and automated Cowork browser tool actions (CopilotMultitabEnabled / CopilotCoworkToolActionsEnabled = 0).") },
+		PolicyKey:     "CopilotMultitabEnabled",
+		Presets:       deepOnly,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeZero("CopilotMultitabEnabled", "CopilotCoworkToolActionsEnabled"),
 	})
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.history_ai", CategoryID: CategoryEdge, GroupID: "ai",
@@ -318,7 +422,7 @@ func DefaultRegistry() *Catalog {
 		Ops:           edgeDWORD("GenAILocalFoundationalModelSettings", 1),
 	})
 
-	// Group: perf (2 tweaks)
+	// Group: perf (3 tweaks, 3 ops)
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.startup_boost", CategoryID: CategoryEdge, GroupID: "perf",
 		Title:         func() string { return i18n.S("关闭启动增强预加载（Startup Boost）", "Disable Startup Boost") },
@@ -338,6 +442,16 @@ func DefaultRegistry() *Catalog {
 		RequiresAdmin: true,
 		RestartHint:   edgeRestart,
 		Ops:           edgeDWORD("BackgroundModeEnabled", 0),
+	})
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.desktop_searchbar", CategoryID: CategoryEdge, GroupID: "perf",
+		Title:         func() string { return i18n.S("禁用 Edge 桌面悬浮搜索栏", "Disable Desktop Search Bar") },
+		Description:   func() string { return i18n.S("禁用并隐藏可在 Windows 桌面常驻显示的 Edge 悬浮搜索条（SearchbarAllowed = 0）。", "Disables the floating Edge desktop search bar widget (SearchbarAllowed = 0).") },
+		PolicyKey:     "SearchbarAllowed",
+		Presets:       deepOnly,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeZero("SearchbarAllowed"),
 	})
 
 	// Group: privacy (4 tweaks)

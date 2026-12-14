@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 	"unicode"
@@ -99,58 +100,36 @@ func TestEnglishPureTuneLayout(t *testing.T) {
 
 	h := newTestTuneHost(t)
 	p, _ := newTestTunePlugin(t, h)
-	// Seed applied state with restart banner visible so main window screenshot exercises full banner + badges.
+	// Seed applied state with restart banner visible so integrated Settings tab screenshot exercises full badges + restart hint.
 	rec := p.Manager().PresetDesiredMap(engine.CategoryEdge, engine.PresetRecommended)
 	if _, err := p.Manager().ApplySelection(engine.CategoryEdge, rec); err != nil {
 		t.Fatal(err)
 	}
-	p.OpenWindow()
-	v := p.view
-	v.showRestartHint = true
+	sv := p.SettingsTab().NewView(h).(*settingsTabView)
+	sv.showRestartHint = true
 
-	for _, sz := range []struct {
-		w, h int
-		shot string
-	}{
-		{920, 640, "puretune_main"},
-		{860, 620, ""},
-		{720, 540, ""},
-	} {
-		tt := ui.NewTester(v.view, sz.w, sz.h)
-		for _, vibrant := range []bool{true, false} {
-			tt.SetVibrancy(vibrant)
-			for _, dark := range []bool{true, false} {
-				tt.SetDark(dark)
-				tt.Advance(500 * time.Millisecond)
-				shot := ""
-				if !vibrant && dark && sz.shot != "" {
-					shot = sz.shot
-				}
-				checkLayoutBounds(t, tt, float32(sz.w), shot, true)
-			}
+	renderTab := func(c *ui.Context) {
+		pal := pureui.ApplyTheme(c)
+		bg := pal.Bg
+		if pal.Vibrant {
+			bg = ui.Transparent
 		}
+		ui.Scroll(c).Fill().Background(bg).Children(func() {
+			ui.Column(c).FillWidth().Padding(16).Gap(12).Children(func() {
+				sv.Render(c, pal)
+			})
+		})
 	}
 
-	sv := p.SettingsTab().NewView(h)
 	for _, sz := range []struct {
 		w, h int
 		shot string
 	}{
-		{860, 620, "puretune_settings"},
+		{860, 640, "puretune_settings"},
 		{720, 540, ""},
+		{648, 620, ""},
 	} {
-		st := ui.NewTester(func(c *ui.Context) {
-			pal := pureui.ApplyTheme(c)
-			bg := pal.Bg
-			if pal.Vibrant {
-				bg = ui.Transparent
-			}
-			ui.Scroll(c).Fill().Background(bg).Children(func() {
-				ui.Column(c).FillWidth().Padding(16).Gap(12).Children(func() {
-					sv.Render(c, pal)
-				})
-			})
-		}, sz.w, sz.h)
+		st := ui.NewTester(renderTab, sz.w, sz.h)
 		for _, vibrant := range []bool{true, false} {
 			st.SetVibrancy(vibrant)
 			for _, dark := range []bool{true, false} {
@@ -161,6 +140,12 @@ func TestEnglishPureTuneLayout(t *testing.T) {
 					shot = sz.shot
 				}
 				checkLayoutBounds(t, st, float32(sz.w), shot, true)
+				texts := st.Texts()
+				for _, forbidden := range []string{"HubsSidebarEnabled", "Initial Preset Profile", "Open PureTune Optimizer"} {
+					if slices.Contains(texts, forbidden) {
+						t.Fatalf("size=%dx%d: unexpected text %q", sz.w, sz.h, forbidden)
+					}
+				}
 			}
 		}
 	}
@@ -183,26 +168,10 @@ func TestChinesePureTuneLayout(t *testing.T) {
 	if _, err := p.Manager().ApplySelection(engine.CategoryEdge, rec); err != nil {
 		t.Fatal(err)
 	}
-	p.OpenWindow()
-	v := p.view
-	v.showRestartHint = true
+	sv := p.SettingsTab().NewView(h).(*settingsTabView)
+	sv.showRestartHint = true
 
-	tt := ui.NewTester(v.view, 920, 640)
-	for _, vibrant := range []bool{true, false} {
-		tt.SetVibrancy(vibrant)
-		for _, dark := range []bool{true, false} {
-			tt.SetDark(dark)
-			tt.Advance(500 * time.Millisecond)
-			shot := ""
-			if !vibrant && dark {
-				shot = "puretune_main_zh"
-			}
-			checkLayoutBounds(t, tt, 920, shot, false)
-		}
-	}
-
-	sv := p.SettingsTab().NewView(h)
-	st := ui.NewTester(func(c *ui.Context) {
+	renderTab := func(c *ui.Context) {
 		pal := pureui.ApplyTheme(c)
 		bg := pal.Bg
 		if pal.Vibrant {
@@ -213,17 +182,28 @@ func TestChinesePureTuneLayout(t *testing.T) {
 				sv.Render(c, pal)
 			})
 		})
-	}, 860, 620)
-	for _, vibrant := range []bool{true, false} {
-		st.SetVibrancy(vibrant)
-		for _, dark := range []bool{true, false} {
-			st.SetDark(dark)
-			st.Advance(500 * time.Millisecond)
-			shot := ""
-			if !vibrant && dark {
-				shot = "puretune_settings_zh"
+	}
+
+	for _, sz := range []struct {
+		w, h int
+		shot string
+	}{
+		{860, 640, "puretune_settings_zh"},
+		{720, 540, ""},
+		{648, 620, ""},
+	} {
+		st := ui.NewTester(renderTab, sz.w, sz.h)
+		for _, vibrant := range []bool{true, false} {
+			st.SetVibrancy(vibrant)
+			for _, dark := range []bool{true, false} {
+				st.SetDark(dark)
+				st.Advance(500 * time.Millisecond)
+				shot := ""
+				if !vibrant && dark && sz.shot != "" {
+					shot = sz.shot
+				}
+				checkLayoutBounds(t, st, float32(sz.w), shot, false)
 			}
-			checkLayoutBounds(t, st, 860, shot, false)
 		}
 	}
 }
@@ -251,7 +231,7 @@ func TestPureTuneWindowAndSettingsUI(t *testing.T) {
 			})
 		})
 	}
-	st := ui.NewTester(renderSettings, 860, 620)
+	st := ui.NewTester(renderSettings, 860, 2400)
 	st.Frame()
 
 	// Toggle apply notification switch and verify Dirty / Save / ResetDefaults.
@@ -272,16 +252,16 @@ func TestPureTuneWindowAndSettingsUI(t *testing.T) {
 		t.Fatal("expected ShowApplyNotification saved as false and Dirty reset")
 	}
 
-	// Copy edge://policy button inside settings card.
-	if err := st.Click("Copy edge://policy"); err != nil {
-		t.Fatalf("click Copy edge://policy: %v", err)
+	// Copy edge://policy button inside optimizer card.
+	if err := st.Click("edge://policy"); err != nil {
+		t.Fatalf("click edge://policy: %v", err)
 	}
 	st.Frame()
 	if len(h.clip.texts) == 0 || h.clip.texts[len(h.clip.texts)-1] != "edge://policy" {
 		t.Fatalf("expected edge://policy copied, got %v", h.clip.texts)
 	}
 
-	// ResetDefaults dirties config and live ZH switch renders cleanly without stale labels.
+	// ResetDefaults dirties config and live ZH switch renders cleanly without removed controls.
 	sv.ResetDefaults()
 	if !sv.Dirty() {
 		t.Fatal("expected Dirty() == true after ResetDefaults")
@@ -292,5 +272,8 @@ func TestPureTuneWindowAndSettingsUI(t *testing.T) {
 	st.Advance(500 * time.Millisecond)
 	if !st.HasText("轻度精简（推荐）") {
 		t.Fatalf("expected live ZH preset label rendered, texts=%v", st.Texts())
+	}
+	if st.HasText("初始推荐方案") || st.HasText("打开 PureTune 优化面板") {
+		t.Fatalf("expected redundant preset/window controls removed, texts=%v", st.Texts())
 	}
 }
