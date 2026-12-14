@@ -383,6 +383,7 @@ func (v *Viewer) setZoom(scale float32) {
 	v.fit = false
 	v.zoom = max(0.05, min(32, scale))
 	v.off = ui.Point{}
+	v.resetPan()
 	v.showHUD()
 }
 
@@ -391,6 +392,7 @@ func (v *Viewer) rotateCCW() {
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
+	v.resetPan()
 	v.reloadTransformed()
 	v.showHUD()
 }
@@ -400,6 +402,7 @@ func (v *Viewer) rotate180() {
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
+	v.resetPan()
 	v.reloadTransformed()
 	v.showHUD()
 }
@@ -409,6 +412,7 @@ func (v *Viewer) flipVertical() {
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
+	v.resetPan()
 	v.reloadTransformed()
 	v.showHUD()
 }
@@ -423,6 +427,7 @@ func (v *Viewer) resetTransform() {
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
+	v.resetPan()
 	v.reloadTransformed()
 	v.showHUD()
 }

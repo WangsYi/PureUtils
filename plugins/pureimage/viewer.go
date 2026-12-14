@@ -159,9 +159,19 @@ type Viewer struct {
 	revealGen        int64
 	revealTimer      *time.Timer
 
-	wheel      wheelHook
 	space      *spaceHookManager
 	previewWin *mygo.Window
+
+	panning         bool
+	panMoved        bool
+	panStartPointer ui.Point
+	panStartOff     ui.Point
+	panStartZoom    float32
+
+	wheelNavAccum float32
+	wheelNavAt    time.Time
+
+	toolbarRect ui.Rect
 
 	closed        atomic.Bool
 	shuttingDown  atomic.Bool
@@ -257,11 +267,11 @@ func (v *Viewer) OpenImage(title string, img image.Image) {
 	v.sizeBytes = 0
 	v.modTime = time.Time{}
 	v.exif = ExifData{Orientation: 1}
-	v.hasAlpha = ImageHasAlpha(img)
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
-	v.hudVisible = true
+	v.resetPan()
+	v.wheelNavAccum = 0
 	v.updateInfo()
 
 	if !v.cb.Headless {
@@ -431,7 +441,6 @@ func (v *Viewer) ensureWindow() {
 	v.win = win
 	v.winVisible = true
 	applyDarkTitleBar(win.NativeHandle())
-	v.wheel.Install(win.NativeHandle(), v.onWheel, v.cb.Logf)
 
 	if v.path != "" {
 		win.SetTitle("PureImage — " + filepath.Base(v.path))
@@ -456,7 +465,7 @@ func (v *Viewer) ensureWindow() {
 	win.OnClosed(func() {
 		v.cancelIdleRelease()
 		v.idleReleasing.Store(false)
-		v.wheel.Uninstall()
+		v.resetPan()
 		v.stopAnimation()
 		v.stopSlideshow()
 		if v.hudTimer != nil {
@@ -519,6 +528,8 @@ func (v *Viewer) hideWindow() {
 	v.sortOpen = false
 	v.menuSub = ""
 	v.openStartedAt = time.Time{}
+	v.resetPan()
+	v.wheelNavAccum = 0
 	if v.previewWin != nil {
 		pw := v.previewWin
 		v.previewWin = nil
@@ -734,7 +745,6 @@ func (v *Viewer) Shutdown() {
 	v.cancelPendingShow()
 	v.cancelCloakedReveal()
 	v.scanSeq.Add(1)
-	v.wheel.Uninstall()
 	if v.space != nil {
 		v.space.Shutdown()
 	}
@@ -1159,6 +1169,7 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
+	v.resetPan()
 	v.hudVisible = true
 	v.updateInfo()
 	if v.win != nil {
@@ -1227,6 +1238,7 @@ func (v *Viewer) applyAnimation(path string, seq int64, frames []*ui.Bitmap, fir
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
+	v.resetPan()
 	v.hudVisible = true
 	if !v.cb.Headless {
 		v.startAnimation()
@@ -1508,10 +1520,16 @@ func (v *Viewer) currentZoom() float32 {
 	return v.zoom
 }
 
+func (v *Viewer) resetPan() {
+	v.panning = false
+	v.panMoved = false
+}
+
 func (v *Viewer) fitView() {
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
+	v.resetPan()
 	v.showHUD()
 }
 
@@ -1519,6 +1537,7 @@ func (v *Viewer) actual() {
 	v.fit = false
 	v.zoom = 1
 	v.off = ui.Point{}
+	v.resetPan()
 	v.showHUD()
 }
 
@@ -1527,6 +1546,9 @@ func (v *Viewer) zoomBy(f float32) {
 }
 
 func (v *Viewer) zoomAt(x, y, f float32) {
+	if v.bmp == nil || v.srcW <= 0 || v.srcH <= 0 || f <= 0 {
+		return
+	}
 	old := v.currentZoom()
 	if old <= 0 {
 		return
@@ -1546,21 +1568,153 @@ func (v *Viewer) zoomAt(x, y, f float32) {
 	v.showHUD()
 }
 
-func (v *Viewer) onWheel(delta int, ctrl bool) {
-	if v.prefs.WheelZoom || ctrl {
-		factor := float32(math.Pow(1.25, float64(delta)/120.0))
-		x, y := v.viewW/2, v.viewH/2
-		if v.pointerKnown {
-			x, y = v.lastPointer.X, v.lastPointer.Y
-		}
-		v.zoomAt(x, y, factor)
+func (v *Viewer) toggleDoubleClickZoom(x, y float32) {
+	if v.bmp == nil || v.srcW <= 0 || v.srcH <= 0 {
 		return
 	}
-	if delta > 0 {
-		v.prev()
-	} else {
-		v.next()
+	if !v.fit {
+		v.fitView()
+		return
 	}
+	fit := v.fitScale()
+	if fit <= 0 {
+		return
+	}
+	target := float32(1.0)
+	if math.Abs(float64(fit-1.0)) < 0.08 {
+		target = 2.0
+	}
+	v.zoomAt(x, y, target/fit)
+}
+
+func (v *Viewer) handleWheelEvent(x, y float32, ev ui.InputEvent) bool {
+	if v.bmp == nil || v.settingsOpen || v.sortOpen {
+		return false
+	}
+	switch ev.Kind {
+	case ui.InputZoom:
+		if ev.Scale <= 0 || ev.Scale == 1 {
+			return false
+		}
+		v.lastPointer = ui.Point{X: x, Y: y}
+		v.pointerKnown = true
+		v.zoomAt(x, y, ev.Scale)
+		return true
+	case ui.InputScroll:
+		if ev.DY == 0 {
+			return false
+		}
+		notch := wheelNotchDIPs()
+		if notch <= 0 {
+			notch = 99
+		}
+		notches := -ev.DY / notch
+		if notches > 8 {
+			notches = 8
+		} else if notches < -8 {
+			notches = -8
+		}
+		v.lastPointer = ui.Point{X: x, Y: y}
+		v.pointerKnown = true
+		ctrl := ev.Mods&(ui.Ctrl|ui.Cmd) != 0
+		if v.prefs.WheelZoom || ctrl {
+			factor := float32(math.Pow(1.25, float64(notches)))
+			v.zoomAt(x, y, factor)
+			return true
+		}
+		v.resetPan()
+		if !ev.Precise {
+			v.wheelNavAccum = 0
+			if ev.DY < 0 {
+				v.prev()
+			} else {
+				v.next()
+			}
+			return true
+		}
+		now := ev.Time
+		if now.IsZero() {
+			now = time.Now()
+		}
+		if now.Sub(v.wheelNavAt) > 400*time.Millisecond ||
+			(v.wheelNavAccum > 0 && notches < 0) ||
+			(v.wheelNavAccum < 0 && notches > 0) {
+			v.wheelNavAccum = 0
+		}
+		v.wheelNavAt = now
+		v.wheelNavAccum += notches
+		if v.wheelNavAccum >= 1 {
+			v.prev()
+			v.wheelNavAccum = 0
+		} else if v.wheelNavAccum <= -1 {
+			v.next()
+			v.wheelNavAccum = 0
+		}
+		return true
+	}
+	return false
+}
+
+func (v *Viewer) handleCanvasInput(ev ui.InputEvent) bool {
+	switch ev.Kind {
+	case ui.InputScroll, ui.InputZoom:
+		return v.handleWheelEvent(ev.X, ev.Y, ev)
+	case ui.InputPointerDown:
+		if ev.Button != 0 {
+			return false
+		}
+		if v.settingsOpen || v.sortOpen {
+			v.closeMenus()
+			return true
+		}
+		if v.bmp == nil {
+			return false
+		}
+		if ev.Clicks >= 2 {
+			v.resetPan()
+			v.toggleDoubleClickZoom(ev.X, ev.Y)
+			return true
+		}
+		v.panning = true
+		v.panMoved = false
+		v.panStartPointer = ui.Point{X: ev.X, Y: ev.Y}
+		v.panStartOff = v.off
+		v.panStartZoom = v.currentZoom()
+		return true
+	case ui.InputPointerMove:
+		if !v.panning {
+			return false
+		}
+		dx, dy := ev.X-v.panStartPointer.X, ev.Y-v.panStartPointer.Y
+		if !v.panMoved && (math.Abs(float64(dx)) > 2 || math.Abs(float64(dy)) > 2) {
+			v.panMoved = true
+			v.fit = false
+			v.zoom = v.panStartZoom
+		}
+		if v.panMoved {
+			v.off = ui.Point{X: v.panStartOff.X + dx, Y: v.panStartOff.Y + dy}
+		}
+		return true
+	case ui.InputPointerUp:
+		if ev.Button == 0 && v.panning {
+			v.resetPan()
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func (v *Viewer) handleToolbarInput(ev ui.InputEvent) bool {
+	if ev.Kind != ui.InputScroll && ev.Kind != ui.InputZoom {
+		return false
+	}
+	x, y := v.viewW/2, v.viewH/2
+	if v.toolbarRect.W > 0 {
+		x = v.toolbarRect.X + ev.X
+		y = v.toolbarRect.Y + ev.Y
+	}
+	return v.handleWheelEvent(x, y, ev)
 }
 
 func (v *Viewer) rotate() {
@@ -1568,6 +1722,7 @@ func (v *Viewer) rotate() {
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
+	v.resetPan()
 	v.reloadTransformed()
 	v.showHUD()
 }
@@ -1577,6 +1732,7 @@ func (v *Viewer) flip() {
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
+	v.resetPan()
 	v.reloadTransformed()
 	v.showHUD()
 }
@@ -1780,7 +1936,11 @@ func (v *Viewer) View(c *ui.Context) {
 	}
 
 	root := ui.Box(c.Key("viewer-root")).Fill().Background(ui.Hex("#16181D")).Center().Clip().
-		ContextMenu(v.buildContextMenu)
+		ContextMenu(v.buildContextMenu).
+		HandleInput(v.handleCanvasInput)
+	if v.panning && v.panMoved {
+		root = root.Cursor(ui.CursorGrabbing)
+	}
 	if v.bmp != nil && v.prefs.Checkerboard && v.hasAlpha {
 		root = root.Draw(func(p *ui.Painter, r ui.Rect) {
 			dw, dh := v.displayDims()
@@ -1887,16 +2047,13 @@ func checkerBitmap(w, h int) *ui.Bitmap {
 }
 
 func (v *Viewer) drawImage(c *ui.Context, z float32) {
-	img := ui.Image(c, v.bmp).
-		Size(float32(v.srcW)*z, float32(v.srcH)*z).
-		Center().
-		Draggable(&v.off, ui.DraggableOptions{
-			Animation: ui.Animation{Duration: time.Nanosecond},
-		})
-	if img.Dragging() {
-		v.fit = false
-		v.zoom = z
-	}
+	iw, ih := float32(v.srcW)*z, float32(v.srcH)*z
+	ui.Image(c, v.bmp).
+		Absolute().
+		Left((v.viewW-iw)/2 + v.off.X).
+		Top((v.viewH-ih)/2 + v.off.Y).
+		Size(iw, ih).
+		PassThrough()
 }
 
 func (v *Viewer) drawLoading(c *ui.Context) {
@@ -1961,6 +2118,7 @@ func (v *Viewer) drawHUD(c *ui.Context) {
 			Material(pureui.HudGlass(ui.RGBA(18, 20, 26, 0.84))).
 			Border(1, ui.RGBA(255, 255, 255, 0.14)).
 			Radius(6).
+			IgnoreInput(true).
 			Children(func() {
 				ui.Text(c, v.info).FontSize(12).TextColor(ui.RGB(245, 247, 250))
 			})
@@ -1975,6 +2133,7 @@ func (v *Viewer) drawHUD(c *ui.Context) {
 					Border(1, ui.RGBA(255, 255, 255, 0.14)).
 					Radius(6).
 					Gap(2).
+					IgnoreInput(true).
 					Children(func() {
 						for _, line := range lines {
 							ui.Text(c, line).
@@ -2054,6 +2213,7 @@ func (v *Viewer) drawToolbar(c *ui.Context) {
 		ui.Row(c).
 			Absolute().Bottom(20).Left(0).Right(0).
 			Justify(ui.Center).
+			PassThrough().
 			Children(func() {
 				tbRow := ui.Row(c).
 					Padding(6).
@@ -2061,7 +2221,8 @@ func (v *Viewer) drawToolbar(c *ui.Context) {
 					Radius(12).
 					Border(1, ui.RGBA(255, 255, 255, 0.14)).
 					Gap(2).
-					AlignItems(ui.Center)
+					AlignItems(ui.Center).
+					HandleInput(v.handleToolbarInput)
 				if !pureui.UseReducedEffects() {
 					tbRow.Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.40))
 				}
@@ -2114,6 +2275,7 @@ func (v *Viewer) drawToolbar(c *ui.Context) {
 						})
 						v.settingsAnchor = settingsBtn.Bounds()
 					})
+				v.toolbarRect = tbRow.Bounds()
 			})
 	})
 }
@@ -2418,6 +2580,7 @@ func (v *Viewer) drawToast(c *ui.Context) {
 		ui.Row(c).
 			Absolute().Bottom(76).Left(0).Right(0).
 			Justify(ui.Center).
+			IgnoreInput(true).
 			Children(func() {
 				ui.Text(c, v.toast).
 					Padding(8, 14).

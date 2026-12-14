@@ -9,6 +9,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -957,4 +958,249 @@ func TestViewerStaleVisualClearAndRevealTimers(t *testing.T) {
 	if mgr.bmp != nil || mgr.srcW != 0 || mgr.srcH != 0 {
 		t.Fatalf("spaceHookManager.Show did not clear stale bitmap: bmp=%v dims=%dx%d", mgr.bmp != nil, mgr.srcW, mgr.srcH)
 	}
+}
+
+func TestViewerMouseWheelZoomPanAndPinch(t *testing.T) {
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	i18n.SetPreference(i18n.PrefZH)
+	i18n.Set(i18n.LangZH)
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01_quad.png")
+	p2 := filepath.Join(dir, "02_other.png")
+
+	quad := image.NewRGBA(image.Rect(0, 0, 400, 300))
+	for y := 0; y < 300; y++ {
+		for x := 0; x < 400; x++ {
+			switch {
+			case x < 200 && y < 150:
+				quad.SetRGBA(x, y, color.RGBA{R: 255, A: 255})
+			case x >= 200 && y < 150:
+				quad.SetRGBA(x, y, color.RGBA{G: 255, A: 255})
+			case x < 200 && y >= 150:
+				quad.SetRGBA(x, y, color.RGBA{B: 255, A: 255})
+			default:
+				quad.SetRGBA(x, y, color.RGBA{R: 255, G: 255, A: 255})
+			}
+		}
+	}
+	f, err := os.Create(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, quad); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	writeTestPNG(t, p2, 80, 120, color.RGBA{G: 255, A: 255})
+
+	v := New(config.DefaultPureImageConfig(), Callbacks{Headless: true})
+	defer v.Shutdown()
+
+	tt := ui.NewTester(v.View, 1100, 720)
+	tt.Frame()
+
+	notch := wheelNotchDIPs()
+	if notch <= 0 {
+		t.Fatalf("unexpected wheelNotchDIPs=%v", notch)
+	}
+
+	// 1. Empty state: wheel is a no-op and empty-state buttons stay clickable.
+	tt.Wheel(400, 300, 0, -notch)
+	if v.bmp != nil || v.zoom != 0 || v.off != (ui.Point{}) {
+		t.Fatalf("empty state modified by wheel: bmp=%v zoom=%v off=%+v", v.bmp != nil, v.zoom, v.off)
+	}
+	if err := tt.Click("设置"); err != nil {
+		t.Fatalf("click settings in empty state: %v", err)
+	}
+	tt.Frame()
+	if !v.settingsOpen {
+		t.Fatal("expected settings menu to open in empty state")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// 2. Loaded image: wheel zoom preserves cursor anchor & vertically centers oversized image.
+	v.Open(p1)
+	tt.Frame()
+	if !v.fit || v.bmp == nil {
+		t.Fatalf("expected fit=true and loaded bitmap, fit=%v bmp=%v", v.fit, v.bmp != nil)
+	}
+	fitZ := v.currentZoom()
+	oldCx := v.viewW/2 + v.off.X
+	oldCy := v.viewH/2 + v.off.Y
+	imgX0 := (320 - oldCx) / fitZ
+	imgY0 := (240 - oldCy) / fitZ
+
+	tt.Wheel(320, 240, 0, -notch)
+	if v.fit {
+		t.Fatal("expected fit=false after wheel zoom in")
+	}
+	z1 := v.currentZoom()
+	if math.Abs(float64(z1-fitZ*1.25)) > 1e-3 {
+		t.Fatalf("wheel zoom in = %v, want %v", z1, fitZ*1.25)
+	}
+	newCx := v.viewW/2 + v.off.X
+	newCy := v.viewH/2 + v.off.Y
+	imgX1 := (320 - newCx) / z1
+	imgY1 := (240 - newCy) / z1
+	if math.Abs(float64(imgX1-imgX0)) >= 0.01 || math.Abs(float64(imgY1-imgY0)) >= 0.01 {
+		t.Fatalf("cursor anchor drifted: before=(%.4f, %.4f) after=(%.4f, %.4f)", imgX0, imgY0, imgX1, imgY1)
+	}
+
+	// Zoom past viewport height at center and confirm vertical centering (no y=0 clamp).
+	v.fitView()
+	tt.Frame()
+	for range 3 {
+		tt.Wheel(550, 360, 0, -notch)
+	}
+	oversizeZ := v.currentZoom()
+	if oversizeZ <= 4.0 || float32(v.srcH)*oversizeZ <= v.viewH {
+		t.Fatalf("expected zoomed height > viewH: zoom=%v ih=%v viewH=%v", oversizeZ, float32(v.srcH)*oversizeZ, v.viewH)
+	}
+	frameImg := tt.Image()
+	tl := frameImg.RGBAAt(520, 330)
+	br := frameImg.RGBAAt(580, 390)
+	if tl.R < 200 || tl.G > 50 || tl.B > 50 {
+		t.Fatalf("top-left of centered zoomed image = %+v, want red", tl)
+	}
+	if br.R < 200 || br.G < 200 || br.B > 50 {
+		t.Fatalf("bottom-right of centered zoomed image = %+v, want yellow (not clamped to y=0)", br)
+	}
+
+	// Wheel down zooms back out.
+	beforeOut := v.currentZoom()
+	tt.Wheel(320, 240, 0, notch)
+	if v.currentZoom() >= beforeOut {
+		t.Fatalf("expected wheel down to zoom out: before=%v after=%v", beforeOut, v.currentZoom())
+	}
+
+	// 3. Wheel works over HUD, bottom toolbar strip, and toolbar pill without breaking toolbar clicks.
+	v.fitView()
+	v.showHUD()
+	tt.Frame()
+	beforeHUD := v.currentZoom()
+	tt.Wheel(40, 22, 0, -notch)
+	if v.fit || v.currentZoom() <= beforeHUD {
+		t.Fatalf("wheel over HUD did not zoom: fit=%v before=%v after=%v", v.fit, beforeHUD, v.currentZoom())
+	}
+	beforeStrip := v.currentZoom()
+	tt.Wheel(40, 690, 0, -notch)
+	if v.currentZoom() <= beforeStrip {
+		t.Fatalf("wheel over toolbar strip did not zoom: before=%v after=%v", beforeStrip, v.currentZoom())
+	}
+	beforePill := v.currentZoom()
+	tt.Wheel(550, 690, 0, -notch)
+	if v.currentZoom() <= beforePill {
+		t.Fatalf("wheel over toolbar pill did not zoom: before=%v after=%v", beforePill, v.currentZoom())
+	}
+	if err := tt.Click("适配窗口"); err != nil {
+		t.Fatalf("click fit after wheel over toolbar: %v", err)
+	}
+	tt.Frame()
+	if !v.fit {
+		t.Fatal("expected fit=true after clicking fit button")
+	}
+
+	// 4. Touchpad pinch-to-zoom around cursor.
+	baseZ := v.currentZoom()
+	pinchX0 := (600 - (v.viewW/2 + v.off.X)) / baseZ
+	pinchY0 := (300 - (v.viewH/2 + v.off.Y)) / baseZ
+	tt.Pinch(600, 300, 1.5)
+	pinchedZ := v.currentZoom()
+	if v.fit || math.Abs(float64(pinchedZ-baseZ*1.5)) > 1e-3 {
+		t.Fatalf("pinch zoom = %v, want %v (fit=%v)", pinchedZ, baseZ*1.5, v.fit)
+	}
+	pinchX1 := (600 - (v.viewW/2 + v.off.X)) / pinchedZ
+	pinchY1 := (300 - (v.viewH/2 + v.off.Y)) / pinchedZ
+	if math.Abs(float64(pinchX1-pinchX0)) >= 0.01 || math.Abs(float64(pinchY1-pinchY0)) >= 0.01 {
+		t.Fatalf("pinch anchor drifted: before=(%.4f, %.4f) after=(%.4f, %.4f)", pinchX0, pinchY0, pinchX1, pinchY1)
+	}
+
+	// 5. WheelZoom=false mode switches images (discrete & precision accumulator) + Ctrl+Wheel overrides.
+	v.prefs.WheelZoom = false
+	tt.Frame()
+	tt.Wheel(400, 300, 0, notch)
+	if filepath.Base(v.path) != "02_other.png" {
+		t.Fatalf("wheel down with WheelZoom=false opened %q, want 02_other.png", v.path)
+	}
+	tt.Wheel(400, 300, 0, -notch)
+	if filepath.Base(v.path) != "01_quad.png" {
+		t.Fatalf("wheel up with WheelZoom=false opened %q, want 01_quad.png", v.path)
+	}
+
+	tt.Scroll(400, 300, 0, notch*0.3)
+	tt.Scroll(400, 300, 0, notch*0.3)
+	if filepath.Base(v.path) != "01_quad.png" {
+		t.Fatalf("precision sub-notch scroll switched too early to %q", v.path)
+	}
+	tt.Scroll(400, 300, 0, notch*0.3)
+	tt.Scroll(400, 300, 0, notch*0.3)
+	if filepath.Base(v.path) != "02_other.png" {
+		t.Fatalf("precision accumulated scroll did not switch to 02_other.png, got %q", v.path)
+	}
+
+	preCtrlZ := v.currentZoom()
+	if !v.handleCanvasInput(ui.InputEvent{Kind: ui.InputScroll, X: 400, Y: 300, DY: -notch, Mods: ui.Ctrl}) {
+		t.Fatal("expected Ctrl+Wheel to be consumed when WheelZoom=false")
+	}
+	tt.Frame()
+	if v.fit || math.Abs(float64(v.currentZoom()-preCtrlZ*1.25)) > 1e-3 || filepath.Base(v.path) != "02_other.png" {
+		t.Fatalf("Ctrl+Wheel failed: fit=%v zoom=%v want=%v path=%q", v.fit, v.currentZoom(), preCtrlZ*1.25, v.path)
+	}
+
+	// 6. Wheel ignored when settings menu is open; clicking outside closes menu.
+	v.prefs.WheelZoom = true
+	if err := tt.Click("设置"); err != nil {
+		t.Fatalf("click settings: %v", err)
+	}
+	tt.Frame()
+	if !v.settingsOpen {
+		t.Fatal("expected settings menu open")
+	}
+	lockedZ, lockedFit := v.currentZoom(), v.fit
+	tt.Wheel(200, 200, 0, -notch)
+	if v.currentZoom() != lockedZ || v.fit != lockedFit || !v.settingsOpen {
+		t.Fatalf("wheel while settings open changed viewer: zoom=%v->%v fit=%v open=%v", lockedZ, v.currentZoom(), v.fit, v.settingsOpen)
+	}
+	tt.ClickAt(100, 100)
+	if v.settingsOpen {
+		t.Fatal("expected clicking outside settings menu to close it")
+	}
+
+	// 7. Drag-panning, double-click zoom toggle, and right-click context menu.
+	v.Open(p1)
+	tt.Frame()
+	tt.Press(400, 300)
+	tt.Move(460, 340)
+	tt.Release(460, 340)
+	if v.fit || math.Abs(float64(v.off.X-60)) > 0.01 || math.Abs(float64(v.off.Y-40)) > 0.01 || v.panning {
+		t.Fatalf("drag pan mismatch: fit=%v off=%+v panning=%v", v.fit, v.off, v.panning)
+	}
+
+	v.handleCanvasInput(ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, Clicks: 2, X: 400, Y: 300})
+	v.handleCanvasInput(ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, Clicks: 2, X: 400, Y: 300})
+	tt.Frame()
+	if !v.fit || v.off != (ui.Point{}) {
+		t.Fatalf("double-click from zoomed state did not reset to fit: fit=%v off=%+v", v.fit, v.off)
+	}
+
+	v.handleCanvasInput(ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, Clicks: 2, X: 400, Y: 300})
+	v.handleCanvasInput(ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, Clicks: 2, X: 400, Y: 300})
+	tt.Frame()
+	if v.fit || math.Abs(float64(v.currentZoom()-1.0)) > 0.01 {
+		t.Fatalf("double-click from fit state expected ~100%% zoom, got fit=%v zoom=%v", v.fit, v.currentZoom())
+	}
+
+	tt.RightClickAt(550, 360)
+	if len(tt.Menu()) == 0 {
+		t.Fatal("expected context menu to open on right click")
+	}
+	tt.CloseMenu()
 }
