@@ -52,9 +52,10 @@ type onboardingView struct {
 	app *App
 	win *mygo.Window
 
-	mu         sync.Mutex
-	closed     bool
-	step       int
+	mu                  sync.Mutex
+	closed              bool
+	skipCompleteOnClose bool
+	step                int
 	steps      []onboardingStep
 	items      []purekit.SetupGuideItem
 	providers  []purekit.SetupGuideProvider
@@ -127,12 +128,20 @@ func (a *App) InvalidateOnboarding() {
 
 // ShowOnboarding opens or focuses the First-Run / Setup Guide window.
 func (a *App) ShowOnboarding() {
+	a.ShowOnboardingStep("")
+}
+
+// ShowOnboardingStep opens or focuses the Setup Guide window directly on stepID when valid.
+func (a *App) ShowOnboardingStep(stepID string) {
 	if a.log != nil {
-		a.log.Infof("打开使用引导窗口: reuse=%v", a.onboardingWin != nil)
+		a.log.Infof("打开使用引导窗口: reuse=%v step=%q", a.onboardingWin != nil, stepID)
 	}
 	if a.onboardingWin != nil {
 		if a.onboardingView != nil {
 			a.onboardingView.refreshForLanguageChange()
+			if stepID != "" {
+				a.onboardingView.selectStepByID(stepID)
+			}
 		}
 		a.onboardingWin.Show()
 		a.onboardingWin.Focus()
@@ -142,8 +151,18 @@ func (a *App) ShowOnboarding() {
 		a.onboardingWin.Invalidate()
 		return
 	}
+	if a.headless && a.onboardingView != nil {
+		a.onboardingView.refreshForLanguageChange()
+		if stepID != "" {
+			a.onboardingView.selectStepByID(stepID)
+		}
+		return
+	}
 
 	v := newOnboardingView(a)
+	if stepID != "" {
+		v.selectStepByID(stepID)
+	}
 	a.onboardingView = v
 	if a.headless {
 		return
@@ -166,10 +185,13 @@ func (a *App) ShowOnboarding() {
 	win.OnClose(func(_ *mygo.CloseEvent) {
 		v.mu.Lock()
 		v.closed = true
+		skipComplete := v.skipCompleteOnClose
 		v.mu.Unlock()
 		v.clearPluginListeners()
-		// Persist completion while a.onboardingWin is still set so SaveHostConfig does not exit mid-close.
-		_ = a.MarkOnboardingCompleted()
+		// Persist completion unless closing due to app shutdown or elevated restart.
+		if !skipComplete && !a.shuttingDown.Load() {
+			_ = a.MarkOnboardingCompleted()
+		}
 		if a.onboardingWin == win {
 			a.onboardingWin = nil
 			a.onboardingView = nil
@@ -401,6 +423,46 @@ func (v *onboardingView) flushDirtyPathDrafts() {
 	}
 }
 
+func (v *onboardingView) setSkipCompleteOnClose(skip bool) {
+	v.mu.Lock()
+	v.skipCompleteOnClose = skip
+	v.mu.Unlock()
+}
+
+func (v *onboardingView) currentStepID() string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.steps) == 0 || v.step < 0 || v.step >= len(v.steps) {
+		return ""
+	}
+	return v.steps[v.step].id
+}
+
+func (v *onboardingView) selectStepByID(stepID string) bool {
+	target := strings.TrimSpace(stepID)
+	if target == "" {
+		return false
+	}
+	v.mu.Lock()
+	found := -1
+	for i, s := range v.steps {
+		if strings.EqualFold(s.id, target) {
+			found = i
+			break
+		}
+	}
+	if found >= 0 {
+		v.step = found
+		v.status = ""
+	}
+	v.mu.Unlock()
+	if found >= 0 {
+		v.invalidate()
+		return true
+	}
+	return false
+}
+
 func (v *onboardingView) setStep(idx int) {
 	v.flushDirtyPathDrafts()
 	v.mu.Lock()
@@ -453,7 +515,7 @@ func (a *App) collectSetupGuideItems(onChange func()) ([]purekit.SetupGuideItem,
 
 	privState := purekit.SetupStateOptional
 	privStatus := i18n.S("普通权限", "Standard")
-	privDetail := i18n.S("管理员模式下，聚焦高权限窗口（如任务管理器）时全局热键仍可生效。", "Elevated mode keeps global hotkeys working inside admin windows like Task Manager.")
+	privDetail := i18n.S("点击“提权重启”将以管理员身份重启 PureUtils，并自动回到当前引导页继续配置。管理员模式下，聚焦高权限窗口（如任务管理器）时全局热键仍可生效。", "Restarting as admin relaunches PureUtils elevated and automatically returns to this onboarding step. Elevated mode keeps global hotkeys working inside admin windows like Task Manager.")
 	if elevated {
 		privState = purekit.SetupStateReady
 		privStatus = i18n.S("已提权", "Admin")
@@ -471,7 +533,13 @@ func (a *App) collectSetupGuideItems(onChange func()) ([]purekit.SetupGuideItem,
 			Label:   i18n.S("提权重启", "Restart Admin"),
 			Primary: true,
 			Run: func() error {
-				return a.RestartAsAdmin()
+				stepID := "integration"
+				if a.onboardingView != nil {
+					if cur := a.onboardingView.currentStepID(); cur != "" {
+						stepID = cur
+					}
+				}
+				return a.RestartAsAdminToOnboarding(stepID)
 			},
 		})
 	}
@@ -497,7 +565,7 @@ func (a *App) collectSetupGuideItems(onChange func()) ([]purekit.SetupGuideItem,
 			Order:       10,
 			Icon:        pureui.IconShield,
 			Title:       i18n.S("管理员权限", "Admin Privileges"),
-			Summary:     i18n.S("让全局热键在管理员窗口内也能生效", "Keep global hotkeys working in admin apps"),
+			Summary:     i18n.S("让全局热键在管理员窗口内也能生效，提权重启后自动回到此页", "Keep hotkeys working in admin apps; resumes here after restart"),
 			Detail:      privDetail,
 			State:       privState,
 			StatusText:  privStatus,

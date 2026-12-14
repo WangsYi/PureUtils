@@ -840,6 +840,8 @@ func (a *App) Start(args []string) {
 
 	switch {
 	case a.routeLaunch(req):
+	case req.HasCommand && req.Command == core.CmdShowOnboarding && req.OnboardingStep != "":
+		a.ShowOnboardingStep(req.OnboardingStep)
 	case req.HasCommand:
 		a.ExecuteCommand(req.Command)
 	case !a.headless && !isIsolatedTestInstance() && a.shouldAutoShowOnboarding(req):
@@ -961,6 +963,8 @@ func (a *App) HandleArgs(args []string) {
 	}
 	switch {
 	case a.routeLaunch(req):
+	case req.HasCommand && req.Command == core.CmdShowOnboarding && req.OnboardingStep != "":
+		a.ShowOnboardingStep(req.OnboardingStep)
 	case req.HasCommand:
 		a.ExecuteCommand(req.Command)
 	case a.ModuleEnabled(core.ModuleHistory):
@@ -1112,13 +1116,37 @@ func (a *App) IsElevated() bool {
 	return platform.IsElevated()
 }
 
-// RestartAsAdmin prompts UAC elevation to relaunch PureUtils with administrator privileges.
-func (a *App) RestartAsAdmin() error {
-	if a.headless || platform.IsElevated() {
-		return nil
+func sanitizeOnboardingStepID(stepID string) string {
+	stepID = strings.TrimSpace(stepID)
+	if stepID == "" {
+		return ""
 	}
-	args := fmt.Sprintf("--wait-pid %d --settings", os.Getpid())
-	if err := platform.RelaunchElevated(args); err != nil {
+	var b strings.Builder
+	for i := 0; i < len(stepID); i++ {
+		ch := stepID[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
+func buildElevatedRelaunchArgs(pid int, extraArgs string) string {
+	extraArgs = strings.TrimSpace(extraArgs)
+	if extraArgs == "" {
+		return fmt.Sprintf("--wait-pid %d", pid)
+	}
+	return fmt.Sprintf("--wait-pid %d %s", pid, extraArgs)
+}
+
+func (a *App) relaunchAsAdmin(extraArgs string, launch func(string) error, quit func()) error {
+	if launch == nil {
+		launch = platform.RelaunchElevated
+	}
+	if quit == nil {
+		quit = a.Quit
+	}
+	if err := launch(buildElevatedRelaunchArgs(os.Getpid(), extraArgs)); err != nil {
 		if a.log != nil {
 			a.log.Warnf("以管理员身份重启失败: %v", err)
 		}
@@ -1130,7 +1158,40 @@ func (a *App) RestartAsAdmin() error {
 	if a.log != nil {
 		a.log.Infof("正在以管理员身份重启 PureUtils")
 	}
-	a.Quit()
+	quit()
+	return nil
+}
+
+// RestartAsAdmin prompts UAC elevation to relaunch PureUtils with administrator privileges.
+func (a *App) RestartAsAdmin() error {
+	if a.headless || platform.IsElevated() {
+		return nil
+	}
+	return a.relaunchAsAdmin("--settings", platform.RelaunchElevated, a.Quit)
+}
+
+// RestartAsAdminToOnboarding saves pending onboarding drafts and relaunches elevated back to stepID.
+func (a *App) RestartAsAdminToOnboarding(stepID string) error {
+	if v := a.onboardingView; v != nil {
+		v.flushDirtyPathDrafts()
+	}
+	if a.headless || platform.IsElevated() {
+		return nil
+	}
+	extra := "--onboarding"
+	if clean := sanitizeOnboardingStepID(stepID); clean != "" {
+		extra = "--onboarding=" + clean
+	}
+	v := a.onboardingView
+	if v != nil {
+		v.setSkipCompleteOnClose(true)
+	}
+	if err := a.relaunchAsAdmin(extra, platform.RelaunchElevated, a.Quit); err != nil {
+		if v != nil {
+			v.setSkipCompleteOnClose(false)
+		}
+		return err
+	}
 	return nil
 }
 

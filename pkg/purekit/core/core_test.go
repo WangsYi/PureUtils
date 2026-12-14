@@ -158,6 +158,10 @@ func TestStripWaitPIDAndParseArgs(t *testing.T) {
 	if !onbReq.HasCommand || onbReq.Command != CmdShowOnboarding || len(onbReq.Paths) != 0 {
 		t.Fatalf("ParseArgs(--onboarding) = %+v, want CmdShowOnboarding", onbReq)
 	}
+	onbStepReq := ParseArgs([]string{"--wait-pid", "12345", "--onboarding=integration"})
+	if !onbStepReq.HasCommand || onbStepReq.Command != CmdShowOnboarding || onbStepReq.OnboardingStep != "integration" || len(onbStepReq.Paths) != 0 {
+		t.Fatalf("ParseArgs(--onboarding=integration) = %+v, want CmdShowOnboarding + OnboardingStep=integration", onbStepReq)
+	}
 	foundOnb := false
 	for _, v := range Verbs {
 		if v.Command == CmdShowOnboarding {

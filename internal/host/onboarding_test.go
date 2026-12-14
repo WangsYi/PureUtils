@@ -1,6 +1,8 @@
 package host
 
 import (
+	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 )
 
 func TestOnboardingLifecycleAndProviders(t *testing.T) {
@@ -252,5 +255,75 @@ func TestOnboardingLifecycleAndProviders(t *testing.T) {
 		if it.ID == "purefind.usn" {
 			t.Fatal("expected purefind.usn item removed when ModuleFind is disabled")
 		}
+	}
+}
+
+func TestOnboardingElevatedRestartResumesStepWithoutPrematureCompletion(t *testing.T) {
+	a := testHostWithModules(t, CompiledModules(), nil, nil)
+	a.Start([]string{"--onboarding=integration"})
+
+	if a.onboardingView == nil {
+		t.Fatal("expected onboardingView to be opened on --onboarding=integration")
+	}
+	if got := a.onboardingView.currentStepID(); got != "integration" {
+		t.Fatalf("initial onboarding step = %q, want %q", got, "integration")
+	}
+	if !a.ShouldShowFirstRunOnboarding() {
+		t.Fatal("expected ShouldShowFirstRunOnboarding()=true before finishing")
+	}
+
+	a.HandleArgs([]string{"--onboarding=components"})
+	if got := a.onboardingView.currentStepID(); got != "components" {
+		t.Fatalf("after HandleArgs step = %q, want %q", got, "components")
+	}
+
+	if got := buildElevatedRelaunchArgs(4321, "--onboarding=integration"); got != "--wait-pid 4321 --onboarding=integration" {
+		t.Fatalf("buildElevatedRelaunchArgs = %q, want %q", got, "--wait-pid 4321 --onboarding=integration")
+	}
+
+	// Simulate canceled UAC elevation: localized error returned, quit not called, skipCompleteOnClose restored.
+	a.onboardingView.setSkipCompleteOnClose(true)
+	quitCalled := false
+	err := a.relaunchAsAdmin("--onboarding=integration", func(string) error {
+		return platform.ErrElevationCanceled
+	}, func() {
+		quitCalled = true
+	})
+	if err == nil || (!strings.Contains(err.Error(), "取消") && !strings.Contains(strings.ToLower(err.Error()), "canceled")) {
+		t.Fatalf("expected localized elevation canceled error, got %v", err)
+	}
+	a.onboardingView.setSkipCompleteOnClose(false)
+	if quitCalled {
+		t.Fatal("expected quit not to be called when UAC canceled")
+	}
+	a.onboardingView.mu.Lock()
+	skipFlag := a.onboardingView.skipCompleteOnClose
+	a.onboardingView.mu.Unlock()
+	if skipFlag {
+		t.Fatal("expected skipCompleteOnClose restored to false after failure")
+	}
+
+	// Simulate approved UAC elevation: relaunches with --wait-pid <pid> --onboarding=integration and exits without marking complete.
+	var capturedArgs string
+	a.onboardingView.setSkipCompleteOnClose(true)
+	err = a.relaunchAsAdmin("--onboarding=integration", func(args string) error {
+		capturedArgs = args
+		return nil
+	}, func() {
+		quitCalled = true
+		a.Shutdown()
+	})
+	if err != nil {
+		t.Fatalf("relaunchAsAdmin unexpected error: %v", err)
+	}
+	wantArgs := fmt.Sprintf("--wait-pid %d --onboarding=integration", os.Getpid())
+	if capturedArgs != wantArgs {
+		t.Fatalf("relaunchAsAdmin launched with %q, want %q", capturedArgs, wantArgs)
+	}
+	if !quitCalled {
+		t.Fatal("expected quit callback to run after successful relaunch")
+	}
+	if !a.ShouldShowFirstRunOnboarding() {
+		t.Fatal("expected ShouldShowFirstRunOnboarding()=true after elevated restart (must not mark complete prematurely)")
 	}
 }

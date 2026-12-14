@@ -173,12 +173,13 @@ func (v Verb) LocalizedDescription() string {
 
 // LaunchRequest captures parsed CLI flags, command verbs, and optional paths.
 type LaunchRequest struct {
-	Command    Command
-	ViewPath   string
-	Paths      []string
-	Background bool
-	COMServer  bool
-	HasCommand bool
+	Command        Command
+	ViewPath       string
+	OnboardingStep string
+	Paths          []string
+	Background     bool
+	COMServer      bool
+	HasCommand     bool
 }
 
 // StripWaitPID extracts any `--wait-pid <pid>` or `--wait-pid=<pid>` flag and returns remaining args.
@@ -243,6 +244,12 @@ func ParseArgs(args []string) LaunchRequest {
 			req.Command = CmdOpenFind
 			req.HasCommand = true
 			req.Paths = append(req.Paths, strings.TrimSpace(arg[len("--find="):]))
+			continue
+		}
+		if len(arg) > len("--onboarding=") && strings.EqualFold(arg[:len("--onboarding=")], "--onboarding=") {
+			req.Command = CmdShowOnboarding
+			req.HasCommand = true
+			req.OnboardingStep = strings.TrimSpace(arg[len("--onboarding="):])
 			continue
 		}
 		matched := false
