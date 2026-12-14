@@ -1,13 +1,13 @@
-﻿# PureUtils（PureShot + PureRecord + PureClip + PureImage + PureVideo + PureZip + PureMonitor + PureFind）Go/MyGo 开发与打包脚本：build / test / run / publish / pack / clean
+﻿# PureUtils（PureShot + PureRecord + PureClip + PureImage + PureVideo + PureZip + PureMonitor + PureFind + PureTune）Go/MyGo 开发与打包脚本：build / test / run / publish / pack / clean
 param(
     [ValidateSet('build', 'test', 'ui', 'e2e', 'coverage', 'ci', 'run', 'publish', 'pack', 'clean', 'help')]
     [string]$Command = 'build',
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
-    [string]$Version = '1.10.3',
+    [string]$Version = '1.11.0',
     [switch]$CoreOnly,
     [switch]$Full,
-    [ValidateSet('pureshot', 'purerecord', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor', 'purefind')]
+    [ValidateSet('pureshot', 'purerecord', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor', 'purefind', 'puretune')]
     [string[]]$Exclude = @(),
     [string]$ShotDir = '',
     [string]$CovDir = '',
@@ -241,6 +241,7 @@ try {
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/purezip', '-run', '^(TestEnglishPureZipLayout|TestChinesePureZipLayout|TestZipView|TestCompressAndExtractDialogsHeadless|TestZipJobViewsAndSettingsTabPersistence)')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/puremonitor', '-run', '^(TestEnglishPureMonitorLayout|TestChinesePureMonitorLayout|TestPureMonitorPluginContractAndSettingsUI)')
             Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/purefind', '-run', '^(TestEnglishPureFindLayout|TestChinesePureFindLayout|TestPureFindWindowAndSettingsUI)$')
+            Invoke-Go @('test', '-buildvcs=false', '-count=1', '-v', './plugins/puretune', '-run', '^(TestEnglishPureTuneLayout|TestChinesePureTuneLayout|TestPureTuneWindowAndSettingsUI)$')
 
             $enPngs = @(Get-ChildItem -LiteralPath $enDir -Filter '*.png' -File)
             $zhPngs = @(Get-ChildItem -LiteralPath $zhDir -Filter '*.png' -File)
@@ -468,6 +469,8 @@ try {
             Copy-Item -Force (Join-Path $root 'resources\monitor.png') (Join-Path $out 'resources\monitor.png')
             Copy-Item -Force (Join-Path $root 'resources\find.ico') (Join-Path $out 'resources\find.ico')
             Copy-Item -Force (Join-Path $root 'resources\find.png') (Join-Path $out 'resources\find.png')
+            Copy-Item -Force (Join-Path $root 'resources\tune.ico') (Join-Path $out 'resources\tune.ico')
+            Copy-Item -Force (Join-Path $root 'resources\tune.png') (Join-Path $out 'resources\tune.png')
             $codecsDll = Ensure-PureImageCodecs
             Copy-Item -Force $codecsDll (Join-Path $out 'pureimage_codecs.dll')
             $mpvDll = Ensure-LibMPV
@@ -489,11 +492,13 @@ try {
             Copy-Item -Force (Join-Path $root 'resources\monitor.png') (Join-Path $outCore 'resources\monitor.png')
             Copy-Item -Force (Join-Path $root 'resources\find.ico') (Join-Path $outCore 'resources\find.ico')
             Copy-Item -Force (Join-Path $root 'resources\find.png') (Join-Path $outCore 'resources\find.png')
+            Copy-Item -Force (Join-Path $root 'resources\tune.ico') (Join-Path $outCore 'resources\tune.ico')
+            Copy-Item -Force (Join-Path $root 'resources\tune.png') (Join-Path $outCore 'resources\tune.png')
             Copy-Item -Force $mpvDll (Join-Path $outCore 'libmpv-2.dll')
             if ($recDll) {
                 Copy-Item -Force $recDll (Join-Path $outCore 'purerecord_engine.dll')
             }
-            Set-Content -Encoding UTF8 (Join-Path $outCore 'modules.json') "{`n  `"capture`": true,`n  `"record`": true,`n  `"history`": true,`n  `"viewer`": false,`n  `"video`": true,`n  `"zip`": true,`n  `"monitor`": true,`n  `"find`": true`n}"
+            Set-Content -Encoding UTF8 (Join-Path $outCore 'modules.json') "{`n  `"capture`": true,`n  `"record`": true,`n  `"history`": true,`n  `"viewer`": false,`n  `"video`": true,`n  `"zip`": true,`n  `"monitor`": true,`n  `"find`": true,`n  `"tune`": true`n}"
 
             Write-Host "已发布完整版到 $out，精简版到 $outCore" -ForegroundColor Green
         }
@@ -526,6 +531,8 @@ try {
             Copy-Item -Force (Join-Path $root 'resources\monitor.png') (Join-Path $resStage 'monitor.png')
             Copy-Item -Force (Join-Path $root 'resources\find.ico') (Join-Path $resStage 'find.ico')
             Copy-Item -Force (Join-Path $root 'resources\find.png') (Join-Path $resStage 'find.png')
+            Copy-Item -Force (Join-Path $root 'resources\tune.ico') (Join-Path $resStage 'tune.ico')
+            Copy-Item -Force (Join-Path $root 'resources\tune.png') (Join-Path $resStage 'tune.png')
             $codecsDll = Ensure-PureImageCodecs
             Copy-FileIfChanged $codecsDll (Join-Path $stage 'pureimage_codecs.dll')
             $mpvDll = Ensure-LibMPV
@@ -591,14 +598,14 @@ try {
             Write-Host '已清理构建产物' -ForegroundColor Green
         }
         'help' {
-            Write-Host '用法: .\build.ps1 [-Command build|test|ui|e2e|coverage|ci|run|publish|pack|clean] [-Version 1.10.3] [-CoreOnly] [-Full] [-Exclude pureshot,purerecord,pureclip,pureimage,purevideo,purezip,puremonitor,purefind] [-ShotDir ...] [-CovDir ...] [-MinCoverage 50] [-AppArgs ...]'
+            Write-Host '用法: .\build.ps1 [-Command build|test|ui|e2e|coverage|ci|run|publish|pack|clean] [-Version 1.11.0] [-CoreOnly] [-Full] [-Exclude pureshot,purerecord,pureclip,pureimage,purevideo,purezip,puremonitor,purefind,puretune] [-ShotDir ...] [-CovDir ...] [-MinCoverage 50] [-AppArgs ...]'
             Write-Host '  build     编译 PureUtils.exe（加 -CoreOnly 不含 PureImage 看图，或用 -Exclude 裁剪指定插件）'
             Write-Host '  test      运行 go test -count=1 ./...（支持 -CoreOnly 与 -Exclude）'
             Write-Host '  ui        运行中英文/深浅色 UI 布局、交互与 i18n 审计测试并导出截图'
             Write-Host '  e2e       运行无头跨插件 E2E 与真实编译二进制 IPC/打包解压 E2E 测试'
             Write-Host '  coverage  采集单测 + UI + 无头 E2E + 实机二进制 GOCOVERDIR 合并覆盖率并生成报告'
             Write-Host '  ci        按顺序执行全套 CI 检查（vet / 双版本 test / ui / e2e）'
-            Write-Host '  run       直接运行（可传 AppArgs，例如 --launcher、--history、--find、--view、--video 或 --zip）'
+            Write-Host '  run       直接运行（可传 AppArgs，例如 --launcher、--history、--find、--tune、--view、--video 或 --zip）'
             Write-Host '  publish   输出完整版到 artifacts\publish 与精简版到 artifacts\publish-core'
             Write-Host '  pack      构建并用 Inno Setup 打包安装程序（加 -Full 生成集成全部可选组件的离线大包）'
             Write-Host '  clean     删除构建与打包产物'

@@ -75,6 +75,13 @@ var iconTargets = []iconTarget{
 			filepath.Join("docs", "assets", "find.png"),
 		},
 	},
+	{
+		name: "tune",
+		extraPNGs: []string{
+			filepath.Join("plugins", "puretune", "tune.png"),
+			filepath.Join("docs", "assets", "tune.png"),
+		},
+	},
 }
 
 func main() {
@@ -117,7 +124,7 @@ func run(videoOnly, monitorOnly bool) error {
 	if err := os.WriteFile("rsrc_windows_amd64.syso", syso, 0o644); err != nil {
 		return err
 	}
-	fmt.Println("Generated resources/{icon,setup,image,video,zip,monitor,find}.{png,ico}, plugin & docs PNG assets, resources/btn-primary.png, rsrc_windows_amd64.syso")
+	fmt.Println("Generated resources/{icon,setup,image,video,zip,monitor,find,tune}.{png,ico}, plugin & docs PNG assets, resources/btn-primary.png, rsrc_windows_amd64.syso")
 	return nil
 }
 
@@ -390,7 +397,7 @@ func sortedKeys[V any](m map[uint16]V) []uint16 {
 func buildManifest() string {
 	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="com.pureutils.app" version="1.10.3.0" processorArchitecture="*"/>
+  <assemblyIdentity type="win32" name="com.pureutils.app" version="1.11.0.0" processorArchitecture="*"/>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
@@ -417,8 +424,8 @@ func buildVersionInfo() []byte {
 	le := binary.LittleEndian
 	le.PutUint32(fixed[0:], 0xFEEF04BD)
 	le.PutUint32(fixed[4:], 0x00010000)
-	le.PutUint32(fixed[8:], uint32(1)<<16|uint32(10))
-	le.PutUint32(fixed[12:], uint32(3)<<16|uint32(0))
+	le.PutUint32(fixed[8:], uint32(1)<<16|uint32(11))
+	le.PutUint32(fixed[12:], uint32(0)<<16|uint32(0))
 	copy(fixed[16:24], fixed[8:16])
 	le.PutUint32(fixed[24:], 0x3F)
 	le.PutUint32(fixed[32:], 0x00040004)
@@ -428,12 +435,12 @@ func buildVersionInfo() []byte {
 	for _, s := range [][2]string{
 		{"CompanyName", "PureUtils"},
 		{"FileDescription", "PureUtils"},
-		{"FileVersion", "1.10.3"},
+		{"FileVersion", "1.11.0"},
 		{"InternalName", "PureUtils.exe"},
 		{"LegalCopyright", "© 2026 PureUtils"},
 		{"OriginalFilename", "PureUtils.exe"},
 		{"ProductName", "PureUtils"},
-		{"ProductVersion", "1.10.3"},
+		{"ProductVersion", "1.11.0"},
 		{"MyGoIdentifier", "com.pureutils.app"},
 	} {
 		text := utf16.Encode([]rune(s[1] + "\x00"))

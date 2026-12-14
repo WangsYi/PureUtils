@@ -5,7 +5,7 @@
 # PureUtils
 
 **Modular Native GPU-Rendered Desktop Utility Suite for Windows**  
-Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video Browser · Archive Manager · Monitor · Instant Search
+Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video Browser · Archive Manager · Monitor · Instant Search · Optimizer
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](go.mod)
@@ -25,7 +25,7 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 
 ## Key Features
 
-### Eight Decoupled Built-in Plugins (Zero Cross-Plugin Imports)
+### Nine Decoupled Built-in Plugins (Zero Cross-Plugin Imports)
 
 | Plugin | Module ID | Capabilities |
 |---|---|---|
@@ -36,14 +36,15 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 | **PureVideo** | `video` | Bundled Tier 1 trimmed **`libmpv` hardware decoding engine**, supporting 21 video formats (MP4, MKV, MOV, HEVC, FLV, WebM, etc.), external subtitles, frame-step, speed/loop controls, and HKCU file associations |
 | **PureZip** | `zip` | Pure-Go archive manager (read/write `ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.ZST`; read `RAR v4/v5` & single-file `GZ/BZ2/XZ/ZST`), folder tree, smart extract, AES-256 / `-mhe`, codepage switcher, Explorer cascading context menu & file associations |
 | **PureMonitor** | `monitor` | Taskbar strip & edge-docked collapsible floating pill (selectable metrics), full hardware & sensor dashboard (optional PawnIO/elevated helper, AMD ADL & NVML), and zero-injection ETW game FPS overlay |
-| **PureFind** | `find` | Pure-Go NTFS MFT/USN + user-mode fallback indexing engine (with `PureUtilsUSN.exe` resident service), full/initial Pinyin matching, standalone Mica search window (`Alt+F`), and Launcher integration opening images/videos/archives natively |
+| **PureFind** | `find` | Pure-Go NTFS MFT/USN + user-mode fallback indexing engine (`PureUtilsUSN.exe` resident service), read-only Windows `mmap` + tiny heap delta layer for minimal private RAM & SSD-friendly merges, full/initial Pinyin matching, Mica search window (`Alt+F`), and Launcher handoff |
+| **PureTune** | `tune` | Extensible system & Edge cleanup module featuring **25** official Microsoft Edge Group Policy tweaks (sidebar, promos, AI add-ons, background stay-resident, telemetry), Recommended/Deep presets & custom toggles, baseline snapshot rollback, one-time on-demand UAC elevation, and gentle Edge restart prompts |
 
 ### Platform Capabilities
 
 - **Global Context-Aware Launcher (`Alt+Space`)**: Instantly captures selected Windows Explorer items and clipboard contents to surface relevant actions (*Smart Extract*, *Open in PureImage*, *Pin to Desktop*) alongside full plugin, clipboard history, and PureFind file search (`f <query>` to boost files, `Ctrl+1–9` quick run).
 - **Live Component Hot-Toggle & Low-Level `Win+` Hotkey Takeover**: Enable/disable built-in modules cleanly in Settings without restarting—dynamically rebuilding tray items, hotkeys, launcher matchers, and Capability Bus registrations. Optional `WH_KEYBOARD_LL` takeover suppresses the Windows Start menu when rebinding `Win+...` chords.
-- **Full Bilingual i18n (`zh-CN` / `en-US`)**: Supports Simplified Chinese, English, and automatic OS language detection (`Auto`) across tray menus, Launcher, Settings, and all eight plugins—applying live without restart.
-- **Windows 11 Mica UI & 5-Step Onboarding Wizard**: All windows and floating toolbars use adaptive Windows 11 Mica material (Obsidian dark / Porcelain light). The first-run wizard covers appearance/language, feature highlights, unified default save folders across five modules, mirror-first optional component downloads (`gh-proxy.org` → `hk.gh-proxy.org` → `ghfast.top` → `github.com`), and permissions/associations—automatically resuming the exact unfinished step across UAC elevation restarts (`--onboarding=<step>`).
+- **Full Bilingual i18n (`zh-CN` / `en-US`)**: Supports Simplified Chinese, English, and automatic OS language detection (`Auto`) across tray menus, Launcher, Settings, and all nine plugins—applying live without restart.
+- **Windows 11 Mica UI & 5-Step Onboarding Wizard**: All windows and floating toolbars use adaptive Windows 11 Mica material (Obsidian dark / Porcelain light). The first-run wizard covers appearance/language, all nine feature highlights, unified default save folders across five modules, mirror-first optional component downloads (`gh-proxy.org` → `hk.gh-proxy.org` → `ghfast.top` → `github.com`), and permissions/associations—automatically resuming the exact unfinished step across UAC elevation restarts (`--onboarding=<step>`).
 - **In-App Windows 11 Mica Notification Center**: Replaces all OS toast notifications with non-focus-stealing in-app Mica cards; clicking capture, recording, or archive completion alerts directly opens the file or reveals its folder.
 - **Zero-Coupling Capability Bus (`pkg/purekit`)**: Plugins interact solely via strongly typed bus contracts (`clipboard.history`, `image.preview`, `image.pin`, `image.ocr`) and source-aware clipboard events, degrading gracefully whenever a sibling module is disabled or omitted.
 
@@ -66,19 +67,23 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 | :---: | :---: | :---: | :---: |
 | ![PureShot Overlay](docs/screenshots/overlay.png) | ![PureImage Viewer](docs/screenshots/viewer.png) | ![PureZip Manager](docs/screenshots/zip.png) | ![PureMonitor Dashboard](docs/screenshots/monitor.png) |
 
-### Offline OCR, Screen Recording (PureRecord), Instant Search (PureFind) & First-Run Onboarding
-| Screenshot & Viewer OCR | PureRecord Screen Capture | PureFind Instant Search | 5-Step Mica Onboarding |
+### Offline OCR, Screen Recording (PureRecord), Instant Search (PureFind), Optimizer (PureTune) & Onboarding
+| Screenshot & Viewer OCR | PureRecord Screen Capture | PureFind Instant Search | PureTune System Optimizer |
 | :---: | :---: | :---: | :---: |
-| ![Offline OCR Window](docs/screenshots/ocr.png) | ![PureRecord Picker](docs/screenshots/record.png) | ![PureFind Search](docs/screenshots/find.png) | ![Onboarding Wizard](docs/screenshots/onboarding.png) |
+| ![Offline OCR Window](docs/screenshots/ocr.png) | ![PureRecord Picker](docs/screenshots/record.png) | ![PureFind Search](docs/screenshots/find.png) | ![PureTune Optimizer](docs/screenshots/tune.png) |
+
+| 5-Step Mica Onboarding |
+| :---: |
+| ![Onboarding Wizard](docs/screenshots/onboarding.png) |
 
 ---
 
 ## Installation
 
 - Download the installer that fits your setup from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases):
-  - **Standard Installer** `PureUtils-1.10.3-setup.exe` — lightweight modular package bundling the core binaries, trimmed `libmpv-2.dll`, `pureimage_codecs.dll`, and `purerecord_engine.dll`.
-  - **All-in-One Offline Bundle** `PureUtils-1.10.3-setup-full.exe` — zero-extra-download offline installer additionally bundling the `PP-OCRv5` enhanced OCR engine and signed `PawnIO` sensor driver + modules.
-- Installs per-user (`%LOCALAPPDATA%\Programs\PureUtils`, no UAC required) with customizable components: **Full Suite / PureShot+PureClip / PureImage only / PureVideo only / PureZip only**, `PureRecord`, `PureMonitor`, `PureFind`, Explorer context menus, and HKCU file associations.
+  - **Standard Installer** `PureUtils-1.11.0-setup.exe` — lightweight modular package bundling the core binaries, trimmed `libmpv-2.dll`, `pureimage_codecs.dll`, and `purerecord_engine.dll`.
+  - **All-in-One Offline Bundle** `PureUtils-1.11.0-setup-full.exe` — zero-extra-download offline installer additionally bundling the `PP-OCRv5` enhanced OCR engine and signed `PawnIO` sensor driver + modules.
+- Installs per-user (`%LOCALAPPDATA%\Programs\PureUtils`, no UAC required) with customizable components: **Full Suite / PureShot+PureClip / PureImage only / PureVideo only / PureZip only**, `PureRecord`, `PureMonitor`, `PureFind`, `PureTune`, Explorer context menus, and HKCU file associations.
 
 ---
 
@@ -87,13 +92,13 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 Prerequisites: Windows 10/11 (x64) + **Go 1.27.3+** (no cgo, no Node, no WebView2). Optional: Inno Setup 6/7 (`ISCC.exe`) for installer packaging.
 
 ```powershell
-# Build full binary with all 8 plugins (plus PureUtilsUSN.exe)
+# Build full binary with all 9 plugins (plus PureUtilsUSN.exe)
 .\build.ps1 build
 
 # Build binary without PureImage module (-tags nofreeimage)
 .\build.ps1 build -CoreOnly
 
-# Selectively exclude specific plugins at compile time (supports pureshot, purerecord, pureclip, pureimage, purevideo, purezip, puremonitor, purefind)
+# Selectively exclude specific plugins at compile time (supports pureshot, purerecord, pureclip, pureimage, purevideo, purezip, puremonitor, purefind, puretune)
 .\build.ps1 build -Exclude purezip,pureimage
 
 # Run full tests, bilingual UI/layout checks, E2E, and merged coverage report
@@ -132,6 +137,7 @@ Prerequisites: Windows 10/11 (x64) + **Go 1.27.3+** (no cgo, no Node, no WebView
 | Configurable | Open PureVideo Fast Video Browser | `--video [path]` |
 | Configurable | Open PureZip / Archive Operations | `--zip [path]` / `--extract-smart <file>` |
 | Configurable | Open PureMonitor Hardware Dashboard | `--monitor` |
+| Configurable | Open PureTune System & Edge Optimizer | `--tune` |
 
 Additional CLI flags: `--settings`, `--onboarding`, `--onboarding=<step>`, `--toggle-monitoring`, `--extract-here`, `--extract-to`, `--extract-dialog`, `--compress`, `--compress-zip`, `--compress-7z`, `--test-archive`, `--background`, `--perf`, `--exit`, or pass an image/archive/folder path directly.
 
@@ -168,7 +174,8 @@ plugins/
   ├─ purevideo/               Bundled libmpv hardware playback, controls & HKCU associations
   ├─ purezip/                 Pure-Go archive engine (archive/), Explorer shell integration (zipshell/)
   ├─ puremonitor/             Taskbar & floating overlays, hardware sensors & ETW game FPS HUD
-  └─ purefind/                Instant global file & app search (NTFS MFT/USN engine, Pinyin matching & suite integration)
+  ├─ purefind/                Instant global file & app search (read-only mmap + delta NTFS MFT/USN engine, Pinyin & suite integration)
+  └─ puretune/                System & Edge Group Policy optimizer, exact baseline snapshot rollback & on-demand UAC executor (engine/)
 internal/host/                Thin host shell (conditional builtin_*.go bridges, tray, hotkeys, launcher, settings, Mica onboarding, in-app Mica notifications, AST tests)
 installer/pureutils.iss       Inno Setup modular installer script
 docs/                         GitHub Pages showcase website, bilingual architecture docs & screenshots
