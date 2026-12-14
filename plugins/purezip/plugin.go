@@ -46,6 +46,7 @@ type zipExtractGroup struct {
 
 type zipExtractRequest struct {
 	Archive    string
+	Subject    string
 	Mode       zipExtractMode
 	Dest       string
 	Paths      []string
@@ -391,7 +392,11 @@ func (p *Plugin) openArchiveForJob(j *zipJob, path, pw string) (*archive.Archive
 
 // startExtract extracts an archive in the background with a progress window.
 func (p *Plugin) startExtract(req zipExtractRequest) {
-	j := newZipJob(p, "extract", filepath.Base(req.Archive))
+	subject := strings.TrimSpace(req.Subject)
+	if subject == "" {
+		subject = filepath.Base(req.Archive)
+	}
+	j := newZipJob(p, "extract", subject)
 	j.onDone = req.OnDone
 	p.startZipJob(j, func(j *zipJob) (string, error) {
 		arc, pw, err := p.openArchiveForJob(j, req.Archive, req.Password)

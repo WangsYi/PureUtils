@@ -556,6 +556,30 @@ func (d *zipDragData) getDropPaths() ([]string, error) {
 	return d.extractRealPaths()
 }
 
+const maxDragStubFiles = 64
+
+func sanitizeStubRelPath(rel string) string {
+	slash := filepath.ToSlash(strings.TrimSpace(rel))
+	parts := strings.Split(slash, "/")
+	clean := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		seg = strings.Map(func(r rune) rune {
+			if r < 32 || strings.ContainsRune(`<>:"|?*`, r) {
+				return '_'
+			}
+			return r
+		}, seg)
+		seg = strings.TrimRight(seg, ". ")
+		if seg != "" && seg != "." && seg != ".." {
+			clean = append(clean, seg)
+		}
+	}
+	return strings.Join(clean, "/")
+}
+
 func (d *zipDragData) ensureStubPaths() ([]string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -571,29 +595,68 @@ func (d *zipDragData) ensureStubPaths() ([]string, error) {
 		return nil, err
 	}
 	d.stubDir = dir
-	name := "purezip-item.tmp"
-	isDir := d.plan.isDirRoot || (len(d.plan.dirFlags) > 0 && d.plan.dirFlags[0])
-	if len(d.plan.outRels) > 0 && d.plan.outRels[0] != "" {
-		name = filepath.Base(d.plan.outRels[0])
-	} else if d.plan.rootFolder != "" {
-		name = d.plan.rootFolder
-	}
-	if name == "." || name == ".." || name == "" {
-		name = "purezip-item.tmp"
-	}
-	stubPath := filepath.Join(dir, name)
-	if isDir {
-		if err := os.MkdirAll(stubPath, 0o755); err != nil {
-			return nil, err
+
+	paths := make([]string, 0, min(len(d.plan.outRels), maxDragStubFiles)+1)
+	seen := make(map[string]bool, len(d.plan.outRels))
+	for i, rel := range d.plan.outRels {
+		if len(paths) >= maxDragStubFiles {
+			break
 		}
-	} else {
-		f, err := os.Create(stubPath)
-		if err != nil {
-			return nil, err
+		cleanRel := sanitizeStubRelPath(rel)
+		if cleanRel == "" {
+			continue
 		}
-		_ = f.Close()
+		key := strings.ToLower(cleanRel)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		stubPath := filepath.Join(dir, filepath.FromSlash(cleanRel))
+		isDir := (i < len(d.plan.dirFlags) && d.plan.dirFlags[i]) || (len(d.plan.outRels) == 1 && d.plan.isDirRoot)
+		if isDir {
+			if err := os.MkdirAll(stubPath, 0o755); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := os.MkdirAll(filepath.Dir(stubPath), 0o755); err != nil {
+				return nil, err
+			}
+			f, err := os.Create(stubPath)
+			if err != nil {
+				return nil, err
+			}
+			_ = f.Close()
+		}
+		paths = append(paths, stubPath)
 	}
-	d.stubPaths = []string{stubPath}
+
+	if len(paths) == 0 {
+		name := "purezip-item.tmp"
+		isDir := d.plan.isDirRoot || (len(d.plan.dirFlags) > 0 && d.plan.dirFlags[0])
+		if d.plan.rootFolder != "" {
+			if s := sanitizeStubRelPath(d.plan.rootFolder); s != "" {
+				name = filepath.Base(filepath.FromSlash(s))
+			}
+		}
+		if name == "." || name == ".." || name == "" {
+			name = "purezip-item.tmp"
+		}
+		stubPath := filepath.Join(dir, name)
+		if isDir {
+			if err := os.MkdirAll(stubPath, 0o755); err != nil {
+				return nil, err
+			}
+		} else {
+			f, err := os.Create(stubPath)
+			if err != nil {
+				return nil, err
+			}
+			_ = f.Close()
+		}
+		paths = append(paths, stubPath)
+	}
+
+	d.stubPaths = paths
 	return d.stubPaths, nil
 }
 
@@ -641,10 +704,7 @@ func (d *zipDragData) extractRealPaths() ([]string, error) {
 	var outErr error
 	doneCh := make(chan struct{})
 
-	subject := filepath.Base(d.plan.archivePath)
-	if len(d.plan.outRels) == 1 && d.plan.outRels[0] != "" {
-		subject = d.plan.outRels[0]
-	}
+	subject := zipDragPlanSubject(d.plan)
 	j := newZipJob(d.view.plugin, "extract", subject)
 	j.silent = true
 	d.view.plugin.startZipJob(j, func(j *zipJob) (string, error) {

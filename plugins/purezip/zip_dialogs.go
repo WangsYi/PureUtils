@@ -512,6 +512,7 @@ type extractDialog struct {
 	archives []string
 	paths    []string
 	baseDir  string
+	groups   []zipExtractGroup
 	password string
 
 	dest        string
@@ -542,10 +543,25 @@ func newExtractDialog(a *Plugin, archives, paths []string, baseDir, pw string) *
 // ShowExtractDialog asks where and how to extract archives (or a selection of
 // entries inside one archive when paths is set).
 func (a *Plugin) ShowExtractDialog(archives, paths []string, baseDir, pw string) {
+	a.ShowExtractDialogGroups(archives, paths, baseDir, nil, pw)
+}
+
+// ShowExtractDialogGroups opens the extract dialog with explicit multi-group
+// extraction paths and base directories.
+func (a *Plugin) ShowExtractDialogGroups(archives, paths []string, baseDir string, groups []zipExtractGroup, pw string) {
 	if len(archives) == 0 {
 		return
 	}
 	d := newExtractDialog(a, archives, paths, baseDir, pw)
+	if len(groups) > 0 {
+		d.groups = make([]zipExtractGroup, len(groups))
+		for i, g := range groups {
+			d.groups[i] = zipExtractGroup{
+				Paths:   append([]string(nil), g.Paths...),
+				BaseDir: g.BaseDir,
+			}
+		}
+	}
 	if a.headless() {
 		a.lastExtract = d
 		return
@@ -570,17 +586,29 @@ func (d *extractDialog) start() bool {
 		dest = abs
 	}
 	mode := []zipExtractMode{zipExtractSmart, zipExtractFolder, zipExtractCustom}[clampInt(d.modeIdx, 0, 2)]
-	if len(d.paths) > 0 {
+	selective := len(d.paths) > 0 || len(d.groups) > 0
+	if selective {
 		mode = zipExtractCustom
 	}
 	over := zipOverwriteMode(zipOverwriteKeys[clampInt(d.overIdx, 0, len(zipOverwriteKeys)-1)])
 	for _, arc := range d.archives {
 		d.plugin.startExtract(zipExtractRequest{
-			Archive: arc, Mode: mode, Dest: dest, Paths: d.paths, BaseDir: d.baseDir, Password: d.password,
-			Overwrite: over, OpenFolder: d.openFolder, DeleteArc: d.deleteAfter && len(d.paths) == 0,
+			Archive: arc, Mode: mode, Dest: dest, Paths: d.paths, BaseDir: d.baseDir, Groups: d.groups, Password: d.password,
+			Overwrite: over, OpenFolder: d.openFolder, DeleteArc: d.deleteAfter && !selective,
 		})
 	}
 	return true
+}
+
+func (d *extractDialog) selectedCount() int {
+	if len(d.paths) > 0 {
+		return len(d.paths)
+	}
+	n := 0
+	for _, g := range d.groups {
+		n += len(g.Paths)
+	}
+	return n
 }
 
 func (d *extractDialog) preview() string {
@@ -588,7 +616,7 @@ func (d *extractDialog) preview() string {
 	if dest == "" || len(d.archives) == 0 {
 		return ""
 	}
-	if len(d.paths) > 0 || d.modeIdx == 2 {
+	if d.selectedCount() > 0 || d.modeIdx == 2 {
 		return dest
 	}
 	if d.modeIdx == 1 {
@@ -602,13 +630,14 @@ func (d *extractDialog) view(c *ui.Context) {
 		return
 	}
 	pal := pureui.ApplyTheme(c)
+	selective := d.selectedCount() > 0
 	ui.Column(c).Fill().Background(pal.Bg).Children(func() {
 		sub := filepath.Base(d.archives[0])
 		if len(d.archives) > 1 {
 			sub = i18n.F("%s 等 %d 个压缩文件", "%s and %d archives", sub, len(d.archives))
 		}
-		if len(d.paths) > 0 {
-			sub += i18n.F(" · 选中的 %d 个项目", " · %d selected", len(d.paths))
+		if selCnt := d.selectedCount(); selCnt > 0 {
+			sub += i18n.F(" · 选中的 %d 个项目", " · %d selected", selCnt)
 		}
 		dialogHeader(c, pal, iconExtract, i18n.S("解压", "Extract"), sub)
 		ui.Scroll(c).Grow(1).Children(func() {
@@ -620,7 +649,7 @@ func (d *extractDialog) view(c *ui.Context) {
 							d.plugin.pickFiles(d.win, i18n.S("选择解压目标文件夹", "Select Destination Folder"), true, false, nil, func(p []string) { d.dest = p[0] })
 						}).Border(0, ui.Transparent)
 					})
-					if len(d.paths) == 0 {
+					if !selective {
 						pureui.SettingRow(c, i18n.S("解压方式", "Extract Mode"), "", pal, func() {
 							ui.Segmented(c, &d.modeIdx,
 								i18n.S("智能解压", "Smart"),
@@ -638,7 +667,7 @@ func (d *extractDialog) view(c *ui.Context) {
 					pureui.SettingRow(c, i18n.S("完成后打开文件夹", "Open Folder When Done"), "", pal, func() {
 						ui.Switch(c, &d.openFolder).Label(i18n.S("开关：完成后打开文件夹", "Toggle: Open Folder When Done"))
 					})
-					if len(d.paths) == 0 {
+					if !selective {
 						ui.Divider(c)
 						pureui.SettingRowTip(c, i18n.S("解压后删除压缩文件", "Delete Archive After Extract"), i18n.S("压缩文件移到回收站", "Move archive to Recycle Bin"), pal, func() {
 							ui.Switch(c, &d.deleteAfter).Label(i18n.S("开关：解压后删除压缩文件", "Toggle: Delete Archive After Extract"))

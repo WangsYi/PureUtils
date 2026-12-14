@@ -102,10 +102,11 @@ var zipDragNoPreviewOpts = transfer.DragOptions{
 
 func newZipView(a *Plugin) *zipView {
 	v := &zipView{
-		plugin:  a,
-		split:   230,
-		sort:    ui.SortOrder{Column: "name"},
-		treeRow: 0,
+		plugin:    a,
+		split:     230,
+		sort:      ui.SortOrder{Column: "name"},
+		anchorRow: -1,
+		treeRow:   0,
 	}
 	v.resetOpsCtx()
 	return v
@@ -279,7 +280,7 @@ func (v *zipView) load(path, pw string) {
 	if v.path != path {
 		v.cwd, v.query = "", ""
 		v.chosen.Clear()
-		v.current, v.anchorRow = 0, 0
+		v.current, v.anchorRow = 0, -1
 		v.backStack, v.fwdStack = nil, nil
 		v.treeOutline = ui.OutlineState[string]{}
 		v.treeRow = 0
@@ -362,6 +363,11 @@ func (v *zipView) loaded(path, pw string, seq uint64, res *zipLoadResult, err er
 	if _, ok := v.index[v.cwd]; !ok {
 		v.cwd = ""
 	}
+	v.rowsKey = ""
+	v.computeRows()
+	if !v.validAnchorRow() {
+		v.anchorRow = -1
+	}
 	v.treeOutline.Open.Add("")
 	for p := zipParent(v.cwd); p != ""; p = zipParent(p) {
 		v.treeOutline.Open.Add(p)
@@ -422,7 +428,7 @@ func (v *zipView) navigateWithHistory(dir string, recordHistory bool) {
 	v.query = ""
 	v.chosen.Clear()
 	v.current = 0
-	v.anchorRow = 0
+	v.anchorRow = -1
 	v.rowsKey = ""
 	v.list.ScrollTo(0, ui.Start)
 	v.treeOutline.Open.Add("")
@@ -514,11 +520,37 @@ func (v *zipView) openRow(row int) {
 	}
 }
 
+func (v *zipView) validAnchorRow() bool {
+	return v.anchorRow >= 0 && v.anchorRow < v.tableRowCount() && !v.isParentRow(v.anchorRow)
+}
+
+func (v *zipView) selectRange(from, to int, clearFirst bool) {
+	total := v.tableRowCount()
+	if total <= 0 {
+		return
+	}
+	lo, hi := min(from, to), max(from, to)
+	if lo < 0 {
+		lo = 0
+	}
+	if hi >= total {
+		hi = total - 1
+	}
+	if clearFirst {
+		v.chosen.Clear()
+	}
+	for r := lo; r <= hi; r++ {
+		if ent, ok := v.entryAtRow(r); ok {
+			v.chosen.Add(ent.Path)
+		}
+	}
+}
+
 func (v *zipView) clickTableRow(row int, mods ui.Modifiers) {
 	v.current = row
 	if v.isParentRow(row) {
 		v.chosen.Clear()
-		v.anchorRow = row
+		v.anchorRow = -1
 		return
 	}
 	e, ok := v.entryAtRow(row)
@@ -526,6 +558,13 @@ func (v *zipView) clickTableRow(row int, mods ui.Modifiers) {
 		return
 	}
 	switch {
+	case mods&ui.Shift != 0:
+		anchor := v.anchorRow
+		if !v.validAnchorRow() {
+			anchor = row
+			v.anchorRow = row
+		}
+		v.selectRange(anchor, row, mods&ui.Cmd == 0)
 	case mods&ui.Cmd != 0:
 		if v.chosen.Has(e.Path) {
 			v.chosen.Remove(e.Path)
@@ -533,28 +572,53 @@ func (v *zipView) clickTableRow(row int, mods ui.Modifiers) {
 			v.chosen.Add(e.Path)
 		}
 		v.anchorRow = row
-	case mods&ui.Shift != 0:
-		lo, hi := v.anchorRow, row
-		if lo > hi {
-			lo, hi = hi, lo
-		}
-		if lo < 0 {
-			lo = 0
-		}
-		if hi >= v.tableRowCount() {
-			hi = v.tableRowCount() - 1
-		}
-		v.chosen.Clear()
-		for r := lo; r <= hi; r++ {
-			if ent, ok := v.entryAtRow(r); ok {
-				v.chosen.Add(ent.Path)
-			}
-		}
 	default:
 		v.chosen.Clear()
 		v.chosen.Add(e.Path)
 		v.anchorRow = row
 	}
+}
+
+func (v *zipView) toggleCheckboxRow(row int, mods ui.Modifiers) {
+	if v.isParentRow(row) {
+		return
+	}
+	e, ok := v.entryAtRow(row)
+	if !ok {
+		return
+	}
+	v.current = row
+	if mods&ui.Shift != 0 && v.validAnchorRow() {
+		v.selectRange(v.anchorRow, row, false)
+		return
+	}
+	if v.chosen.Has(e.Path) {
+		v.chosen.Remove(e.Path)
+	} else {
+		v.chosen.Add(e.Path)
+	}
+	v.anchorRow = row
+}
+
+func (v *zipView) selectAllVisible() {
+	if len(v.rows) == 0 {
+		return
+	}
+	for _, idx := range v.rows {
+		v.chosen.Add(v.entries[idx].Path)
+	}
+	if !v.validAnchorRow() {
+		first := 0
+		if v.hasParentRow() {
+			first = 1
+		}
+		v.anchorRow = first
+	}
+}
+
+func (v *zipView) clearSelection() {
+	v.chosen.Clear()
+	v.anchorRow = -1
 }
 
 func (v *zipView) subdirs(dir string) []int {
@@ -689,23 +753,8 @@ func (v *zipView) selectedStats() (count int, total int64) {
 }
 
 func (v *zipView) selectedEntries() []archive.Entry {
-	n := v.chosen.Len()
-	if n == 0 {
+	if v.chosen.Len() == 0 {
 		return nil
-	}
-	if n*4 < len(v.rows) {
-		out := make([]archive.Entry, 0, n)
-		for p := range v.chosen.All() {
-			idx, ok := v.index[p]
-			if !ok {
-				continue
-			}
-			e := v.entries[idx]
-			if v.entryVisibleInCurrentView(e, idx) {
-				out = append(out, e)
-			}
-		}
-		return out
 	}
 	var out []archive.Entry
 	for _, idx := range v.rows {
@@ -788,6 +837,138 @@ func sanitizedArchiveFolderName(archivePath string) string {
 	return folderName
 }
 
+func pruneDescendantEntries(es []archive.Entry) []archive.Entry {
+	if len(es) == 0 {
+		return nil
+	}
+	dirSet := make(map[string]bool)
+	for _, e := range es {
+		if e.IsDir {
+			dirSet[strings.Trim(filepath.ToSlash(e.Path), "/")] = true
+		}
+	}
+	seen := make(map[string]bool, len(es))
+	out := make([]archive.Entry, 0, len(es))
+	for _, e := range es {
+		clean := strings.Trim(filepath.ToSlash(e.Path), "/")
+		if clean == "" || seen[clean] {
+			continue
+		}
+		hasAncestor := false
+		for p := zipParent(clean); p != ""; p = zipParent(p) {
+			if dirSet[p] {
+				hasAncestor = true
+				break
+			}
+		}
+		if hasAncestor {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, e)
+	}
+	return out
+}
+
+func commonParentDir(es []archive.Entry) string {
+	if len(es) == 0 {
+		return ""
+	}
+	firstParent := zipParent(es[0].Path)
+	if firstParent == "" {
+		return ""
+	}
+	prefix := strings.Split(firstParent, "/")
+	for _, e := range es[1:] {
+		p := zipParent(e.Path)
+		if p == "" {
+			return ""
+		}
+		parts := strings.Split(p, "/")
+		limit := min(len(prefix), len(parts))
+		match := 0
+		for match < limit && prefix[match] == parts[match] {
+			match++
+		}
+		prefix = prefix[:match]
+		if len(prefix) == 0 {
+			return ""
+		}
+	}
+	return strings.Join(prefix, "/")
+}
+
+func buildExtractGroups(es []archive.Entry) (groups []zipExtractGroup, pruned []archive.Entry, outRels []string, dirFlags []bool) {
+	pruned = pruneDescendantEntries(es)
+	if len(pruned) == 0 {
+		return nil, nil, nil, nil
+	}
+	nameCount := make(map[string]int, len(pruned))
+	hasCollision := false
+	for _, e := range pruned {
+		k := strings.ToLower(e.Name)
+		nameCount[k]++
+		if nameCount[k] > 1 {
+			hasCollision = true
+		}
+	}
+	if hasCollision {
+		base := commonParentDir(pruned)
+		groups = []zipExtractGroup{{
+			Paths:   entryPaths(pruned),
+			BaseDir: base,
+		}}
+		outRels = make([]string, 0, len(pruned))
+		dirFlags = make([]bool, 0, len(pruned))
+		basePrefix := ""
+		if base != "" {
+			basePrefix = base + "/"
+		}
+		for _, e := range pruned {
+			rel := strings.TrimPrefix(strings.Trim(filepath.ToSlash(e.Path), "/"), basePrefix)
+			outRels = append(outRels, rel)
+			dirFlags = append(dirFlags, e.IsDir)
+		}
+		return groups, pruned, outRels, dirFlags
+	}
+	order := make([]string, 0, 4)
+	groupsMap := make(map[string][]archive.Entry)
+	for _, e := range pruned {
+		p := zipParent(e.Path)
+		if _, ok := groupsMap[p]; !ok {
+			order = append(order, p)
+		}
+		groupsMap[p] = append(groupsMap[p], e)
+	}
+	groups = make([]zipExtractGroup, 0, len(order))
+	for _, parent := range order {
+		groups = append(groups, zipExtractGroup{
+			Paths:   entryPaths(groupsMap[parent]),
+			BaseDir: parent,
+		})
+	}
+	outRels = make([]string, 0, len(pruned))
+	dirFlags = make([]bool, 0, len(pruned))
+	for _, e := range pruned {
+		outRels = append(outRels, e.Name)
+		dirFlags = append(dirFlags, e.IsDir)
+	}
+	return groups, pruned, outRels, dirFlags
+}
+
+func zipDragPlanSubject(plan zipDragPlan) string {
+	if plan.isDirRoot {
+		return filepath.Base(plan.archivePath)
+	}
+	if len(plan.outRels) == 1 && plan.outRels[0] != "" {
+		return plan.outRels[0]
+	}
+	if len(plan.outRels) > 1 {
+		return i18n.F("%s（%d 个项目）", "%s (%d items)", filepath.Base(plan.archivePath), len(plan.outRels))
+	}
+	return filepath.Base(plan.archivePath)
+}
+
 func (v *zipView) buildEntriesDragPlan(es []archive.Entry) (zipDragPlan, bool) {
 	if len(es) == 0 {
 		return zipDragPlan{}, false
@@ -799,37 +980,16 @@ func (v *zipView) buildEntriesDragPlan(es []archive.Entry) (zipDragPlan, bool) {
 	if arc == nil {
 		return zipDragPlan{}, false
 	}
-	order := make([]string, 0, 4)
-	groupsMap := make(map[string][]archive.Entry)
+	groups, pruned, outRels, dirFlags := buildExtractGroups(es)
+	if len(pruned) == 0 {
+		return zipDragPlan{}, false
+	}
 	var total int64
 	hasDir := false
-	for _, e := range es {
+	for _, e := range pruned {
 		total += v.entrySize(e)
 		if e.IsDir {
 			hasDir = true
-		}
-		p := zipParent(e.Path)
-		if _, ok := groupsMap[p]; !ok {
-			order = append(order, p)
-		}
-		groupsMap[p] = append(groupsMap[p], e)
-	}
-	groups := make([]zipExtractGroup, 0, len(order))
-	for _, parent := range order {
-		groups = append(groups, zipExtractGroup{
-			Paths:   entryPaths(groupsMap[parent]),
-			BaseDir: parent,
-		})
-	}
-	seen := make(map[string]bool, len(es))
-	outRels := make([]string, 0, len(es))
-	dirFlags := make([]bool, 0, len(es))
-	for _, e := range es {
-		k := strings.ToLower(e.Name)
-		if !seen[k] {
-			seen[k] = true
-			outRels = append(outRels, e.Name)
-			dirFlags = append(dirFlags, e.IsDir)
 		}
 	}
 	return zipDragPlan{
@@ -842,7 +1002,7 @@ func (v *zipView) buildEntriesDragPlan(es []archive.Entry) (zipDragPlan, bool) {
 		groups:      groups,
 		outRels:     outRels,
 		dirFlags:    dirFlags,
-		itemCount:   len(es),
+		itemCount:   len(pruned),
 		totalSize:   total,
 	}, true
 }
@@ -1102,6 +1262,7 @@ func (v *zipView) startDragDirectExtract(plan zipDragPlan, destDir string) {
 	s := v.plugin.Config()
 	v.plugin.startExtract(zipExtractRequest{
 		Archive:    plan.archivePath,
+		Subject:    zipDragPlanSubject(plan),
 		Mode:       zipExtractCustom,
 		Dest:       targetDest,
 		Groups:     plan.groups,
@@ -1148,6 +1309,15 @@ func (v *zipView) startDragData(plan zipDragPlan) transfer.Data {
 
 // dragData initiates a non-blocking drag to Explorer or other applications.
 func (v *zipView) dragData(row int) transfer.Data {
+	if !v.isParentRow(row) {
+		if e, ok := v.entryAtRow(row); ok && !v.chosen.Has(e.Path) {
+			v.chosen.Clear()
+			v.chosen.Add(e.Path)
+			v.current = row
+			v.anchorRow = row
+			v.invalidate()
+		}
+	}
 	plan, ok := v.buildRowDragPlan(row)
 	if !ok {
 		return transfer.New()
@@ -1176,15 +1346,19 @@ func (v *zipView) extractDialog(row int) {
 	}
 	es := v.targetEntries(row)
 	var paths []string
+	var groups []zipExtractGroup
 	base := ""
 	if len(es) > 0 && (row >= 0 || len(v.selectedEntries()) > 0) {
-		paths = entryPaths(es)
-		base = v.cwd
-		if strings.TrimSpace(v.query) != "" {
-			base = zipParent(es[0].Path)
+		var pruned []archive.Entry
+		groups, pruned, _, _ = buildExtractGroups(es)
+		paths = entryPaths(pruned)
+		if len(groups) == 1 {
+			base = groups[0].BaseDir
+		} else {
+			base = v.cwd
 		}
 	}
-	v.plugin.ShowExtractDialog([]string{v.path}, paths, base, v.password)
+	v.plugin.ShowExtractDialogGroups([]string{v.path}, paths, base, groups, v.password)
 }
 
 func (v *zipView) quickExtract(mode zipExtractMode) {
@@ -1364,6 +1538,15 @@ func (v *zipView) view(c *ui.Context) {
 		v.load(v.path, v.password)
 	}
 	if v.arc != nil && !v.pwPrompt && !v.renameOpen && !v.infoOpen && !v.confirmDel {
+		if !v.searchHandle.Focused(c) {
+			if c.Shortcut(ui.Cmd, ui.KeyA) {
+				v.selectAllVisible()
+				v.list.Focus(c)
+			}
+			if c.Shortcut(0, ui.KeyEscape) && v.chosen.Len() > 0 {
+				v.clearSelection()
+			}
+		}
 		if c.Shortcut(ui.Alt, ui.KeyLeft) {
 			v.goBack()
 		}
@@ -1634,6 +1817,7 @@ func (v *zipView) treeMenu(m *ui.Menu, dir string) {
 
 func zipColumns() []ui.TableColumn {
 	return []ui.TableColumn{
+		{Title: "", ID: "select", Width: 38, Fixed: true, Align: ui.Center},
 		{Title: i18n.S("名称", "Name"), ID: "name", Sortable: true, MinWidth: 180},
 		{Title: i18n.S("大小", "Size"), ID: "size", Width: 92, Align: ui.End, Sortable: true},
 		{Title: i18n.S("压缩后", "Packed"), ID: "packed", Width: 92, Align: ui.End, Sortable: true},
@@ -1681,16 +1865,18 @@ func (v *zipView) tablePane(c *ui.Context, pal pureui.Palette, over bool) {
 		box.Border(2, pal.Accent)
 	}
 	box.Children(func() {
+		prevAnchor := v.anchorRow
+		pendingOpenRow := -1
 		totalRows := v.tableRowCount()
 		tbl := ui.Table(c, &v.list, zipColumns(), totalRows, func(row, col int) {
 			if v.isParentRow(row) {
 				switch col {
-				case 0:
+				case 1:
 					ui.Row(c).Gap(8).AlignItems(ui.Center).MinWidth(0).Children(func() {
 						ui.Icon(c, iconArrowUp).Size(15, 15).TextColor(pal.Accent).Shrink(0)
 						ui.Text(c, "..").FontWeight(600).SingleLine()
 					})
-				case 3:
+				case 4:
 					ui.Text(c, i18n.S("上级文件夹", "Parent Folder")).SingleLine().TextColor(pal.TextMuted)
 				}
 				return
@@ -1699,54 +1885,108 @@ func (v *zipView) tablePane(c *ui.Context, pal pureui.Palette, over bool) {
 			if !ok {
 				return
 			}
-			cell := ui.Row(c).FillWidth().AlignItems(ui.Center).MinWidth(0)
+			selected := v.chosen.Has(e.Path)
+			if col == 0 {
+				checked := selected
+				cb := ui.CheckboxBase(c, &checked).Size(16, 16).Center().
+					Label(i18n.F("选择 %s", "Select %s", e.Name)).FocusRing(false)
+				cb.Children(func() {
+					cbBox := ui.Box(c).Size(15, 15).Radius(4).Shrink(0)
+					if checked {
+						cbBox.Background(ui.Hex("#FFFFFF").Alpha(0.95))
+					} else {
+						borderC := pal.BorderStrong
+						if cb.Hovered() {
+							borderC = pal.Accent
+						}
+						cbBox.Background(pal.ControlBg).Border(1, borderC)
+					}
+					cbBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
+						if checked {
+							var path ui.Path
+							path.MoveTo(r.X+r.W*0.22, r.Y+r.H*0.52).
+								LineTo(r.X+r.W*0.42, r.Y+r.H*0.72).
+								LineTo(r.X+r.W*0.78, r.Y+r.H*0.30)
+							p.StrokePath(&path, 1.8, pal.Accent)
+						}
+					})
+				})
+				if cb.Changed() {
+					v.toggleCheckboxRow(row, cb.ClickModifiers())
+					v.list.Focus(c)
+				}
+				return
+			}
+			cell := ui.Row(c).FillWidth().MinHeight(20).AlignItems(ui.Center).MinWidth(0)
 			switch col {
-			case 0:
+			case 1:
 				cell.Gap(8)
-			case 1, 2:
+			case 2, 3:
 				cell.Justify(ui.End)
+			}
+			primaryFg := pal.Text
+			secondaryFg := pal.TextSecondary
+			mutedFg := pal.TextMuted
+			if selected {
+				primaryFg = ui.Hex("#FFFFFF")
+				secondaryFg = ui.Hex("#FFFFFF").Alpha(0.86)
+				mutedFg = ui.Hex("#FFFFFF").Alpha(0.80)
 			}
 			cell.Children(func() {
 				switch col {
-				case 0:
-					v.entryIcon(c, e, pal)
-					ui.Text(c, e.Name).SingleLine().Shrink(1).MinWidth(0)
+				case 1:
+					v.entryIcon(c, e, pal, selected)
+					ui.Text(c, e.Name).SingleLine().Shrink(1).MinWidth(0).TextColor(primaryFg)
 					if e.Encrypted {
-						ui.Icon(c, iconLock).Size(11, 11).TextColor(pal.Warning).Shrink(0)
+						lockFg := pal.Warning
+						if selected {
+							lockFg = ui.Hex("#FFFFFF")
+						}
+						ui.Icon(c, iconLock).Size(11, 11).TextColor(lockFg).Shrink(0)
 					}
 					if searching {
-						ui.Text(c, "/"+zipParent(e.Path)).FontSize(11).SingleLine().TextColor(pal.TextMuted).Shrink(1).MinWidth(0)
-					}
-				case 1:
-					if e.IsDir {
-						ui.Text(c, zipSize(v.dirSize[e.Path])).SingleLine().TextColor(pal.TextMuted)
-					} else {
-						ui.Text(c, zipSize(e.Size)).SingleLine()
+						ui.Text(c, "/"+zipParent(e.Path)).FontSize(11).SingleLine().TextColor(mutedFg).Shrink(1).MinWidth(0)
 					}
 				case 2:
-					if !e.IsDir {
-						ui.Text(c, zipSize(e.Packed)).SingleLine().TextColor(pal.TextSecondary)
+					if e.IsDir {
+						ui.Text(c, zipSize(v.dirSize[e.Path])).SingleLine().TextColor(mutedFg)
+					} else {
+						ui.Text(c, zipSize(e.Size)).SingleLine().TextColor(primaryFg)
 					}
 				case 3:
-					ui.Text(c, zipTypeLabel(e.Name, e.IsDir)).SingleLine().TextColor(pal.TextSecondary)
+					if !e.IsDir {
+						ui.Text(c, zipSize(e.Packed)).SingleLine().TextColor(secondaryFg)
+					}
 				case 4:
-					ui.Text(c, zipTime(e.Modified)).SingleLine().TextColor(pal.TextSecondary)
+					ui.Text(c, zipTypeLabel(e.Name, e.IsDir)).SingleLine().TextColor(secondaryFg)
 				case 5:
+					ui.Text(c, zipTime(e.Modified)).SingleLine().TextColor(secondaryFg)
+				case 6:
 					if e.HasCRC && !e.IsDir {
-						ui.Text(c, fmt.Sprintf("%08X", e.CRC32)).SingleLine().FontSize(11.5).TextColor(pal.TextMuted)
+						ui.Text(c, fmt.Sprintf("%08X", e.CRC32)).SingleLine().FontSize(11.5).TextColor(mutedFg)
 					}
 				}
 			})
 			cell.DragDataFrom(func() transfer.Data { return v.dragData(row) }, zipDragNoPreviewOpts)
 			if cell.DoubleClicked() {
-				v.clickTableRow(row, 0)
-				v.openRow(row)
+				pendingOpenRow = row
 			} else if cell.Clicked() {
-				v.clickTableRow(row, c.Modifiers())
+				v.clickTableRow(row, cell.ClickModifiers())
 				v.list.Focus(c)
 			}
 		}).Grow(1).Label(i18n.S("压缩包内容", "Archive Contents"))
 		v.chosen.Remove(zipParentRowKey)
+		if pendingOpenRow >= 0 {
+			v.clickTableRow(pendingOpenRow, 0)
+			v.openRow(pendingOpenRow)
+		} else if tbl.Changed() {
+			if c.Modifiers()&ui.Shift != 0 && prevAnchor >= 0 && !v.isParentRow(prevAnchor) && prevAnchor < totalRows && v.current >= 0 && v.current < totalRows {
+				v.selectRange(prevAnchor, v.current, c.Modifiers()&ui.Cmd == 0)
+				v.anchorRow = prevAnchor
+			} else if v.current >= 0 && v.current < totalRows && !v.isParentRow(v.current) {
+				v.anchorRow = v.current
+			}
+		}
 		if tbl.Submitted() && v.current >= 0 && v.current < totalRows {
 			v.openRow(v.current)
 		}
@@ -1767,6 +2007,55 @@ func (v *zipView) tablePane(c *ui.Context, pal pureui.Palette, over bool) {
 				v.confirmDel = true
 			}
 		}
+		if selCount, selBytes := v.selectedStats(); selCount > 0 {
+			allSel := len(v.rows) > 0 && selCount == len(v.rows)
+			ui.Box(c).Height(1).FillWidth().Background(pal.Border)
+			ui.Row(c).FillWidth().Padding(5, 10).Gap(8).AlignItems(ui.Center).Background(pal.AccentSoft).Children(func() {
+				togLabel := i18n.S("全选", "Select All")
+				if allSel {
+					togLabel = i18n.S("取消全选", "Deselect All")
+				}
+				tog := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label(togLabel).Shrink(0).Transition(pureui.HoverTransition)
+				if tog.Hovered() {
+					tog.Background(pal.CardHover)
+				}
+				tog.Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						cbBox := ui.Box(c).Size(15, 15).Radius(4).Shrink(0).Background(pal.Accent)
+						cbBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
+							var path ui.Path
+							if allSel {
+								path.MoveTo(r.X+r.W*0.22, r.Y+r.H*0.52).
+									LineTo(r.X+r.W*0.42, r.Y+r.H*0.72).
+									LineTo(r.X+r.W*0.78, r.Y+r.H*0.30)
+							} else {
+								path.MoveTo(r.X+r.W*0.24, r.Y+r.H*0.50).
+									LineTo(r.X+r.W*0.76, r.Y+r.H*0.50)
+							}
+							p.StrokePath(&path, 1.8, ui.Hex("#FFFFFF"))
+						})
+						ui.Text(c, togLabel).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+					})
+				})
+				tog.OnClick(func() {
+					if allSel {
+						v.clearSelection()
+					} else {
+						v.selectAllVisible()
+					}
+					v.list.Focus(c)
+				})
+				ui.Text(c, i18n.F("已选 %d 项（%s）· 拖拽任意选中项即可解压", "%d selected (%s) · Drag any selected item to extract", selCount, zipSize(selBytes))).
+					FontSize(11.5).SingleLine().Grow(1).MinWidth(0).TextColor(pal.Text)
+				ui.Button(c, i18n.S("解压选中", "Extract Selected")).Shrink(0).OnClick(func() {
+					v.extractDialog(-1)
+				})
+				ui.Button(c, i18n.S("取消选择", "Clear")).Shrink(0).OnClick(func() {
+					v.clearSelection()
+					v.list.Focus(c)
+				})
+			})
+		}
 		if len(v.rows) == 0 && (searching || !v.hasParentRow()) {
 			ui.Column(c).Absolute().Top(40).Left(0).Right(0).AlignItems(ui.Center).Children(func() {
 				msg := i18n.S("此文件夹为空", "This folder is empty")
@@ -1779,12 +2068,15 @@ func (v *zipView) tablePane(c *ui.Context, pal pureui.Palette, over bool) {
 	})
 }
 
-func (v *zipView) entryIcon(c *ui.Context, e archive.Entry, pal pureui.Palette) {
+func (v *zipView) entryIcon(c *ui.Context, e archive.Entry, pal pureui.Palette, selected bool) {
 	if bm := v.plugin.zipShellIcon(e.Name, e.IsDir); bm != nil {
 		ui.Image(c, bm).Size(16, 16).Shrink(0)
 		return
 	}
 	icon, fg := zipKindIcon(zipCategory(e.Name, e.IsDir), pal)
+	if selected {
+		fg = ui.Hex("#FFFFFF")
+	}
 	ui.Icon(c, icon).Size(16, 16).TextColor(fg).Shrink(0)
 }
 
@@ -1801,15 +2093,15 @@ func (v *zipView) rowMenu(m *ui.Menu, row int) {
 	}
 	if m.Item(i18n.S("解压到压缩文件所在位置", "Extract Here")).Chosen() {
 		s := v.plugin.Config()
-		baseDir := v.cwd
-		if strings.TrimSpace(v.query) != "" && len(es) > 0 {
-			baseDir = zipParent(es[0].Path)
-		}
+		groups, pruned, _, _ := buildExtractGroups(es)
 		v.plugin.startExtract(zipExtractRequest{Archive: v.path, Mode: zipExtractCustom, Dest: filepath.Dir(v.path),
-			Paths: entryPaths(es), BaseDir: baseDir, Password: v.password,
+			Paths: entryPaths(pruned), Groups: groups, Password: v.password,
 			Overwrite: zipOverwriteMode(s.OverwriteMode), OpenFolder: s.OpenFolderAfterExtract})
 	}
 	m.Separator()
+	if m.Item(i18n.S("全选", "Select All")).Disabled(len(v.rows) == 0).Chosen() {
+		v.selectAllVisible()
+	}
 	if m.Item(i18n.S("重命名", "Rename")).Disabled(!v.editable() || len(es) != 1).Chosen() {
 		v.startRename(es[0])
 	}

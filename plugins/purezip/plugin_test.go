@@ -792,3 +792,400 @@ func TestCapArchiveOpenBusContract(t *testing.T) {
 		t.Fatalf("CallArchiveOpenPath: %v", err)
 	}
 }
+
+func seedMultiSelectArchive(t *testing.T) string {
+	t.Helper()
+	stage := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(stage, "alpha"), 0o755)
+	_ = os.MkdirAll(filepath.Join(stage, "beta"), 0o755)
+	_ = os.MkdirAll(filepath.Join(stage, "docs", "sub"), 0o755)
+
+	files := map[string]string{
+		"alpha/README.md":  "alpha readme payload",
+		"alpha/a1.txt":     "a1 content",
+		"beta/README.md":   "beta readme payload",
+		"beta/b1.txt":      "b1 content",
+		"docs/notes.txt":   "doc notes payload",
+		"docs/notes2.txt":  "doc notes 2",
+		"docs/notes3.txt":  "doc notes 3",
+		"docs/sub/spec.md": "sub spec",
+		"top1.txt":         "top one",
+		"top2.txt":         "top two",
+		"top3.txt":         "top three",
+	}
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(stage, filepath.FromSlash(rel)), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	arc := filepath.Join(t.TempDir(), "multi.zip")
+	entries, err := os.ReadDir(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcs := make([]string, 0, len(entries))
+	for _, ent := range entries {
+		srcs = append(srcs, filepath.Join(stage, ent.Name()))
+	}
+	if err := archive.Create(context.Background(), arc, srcs, archive.CreateOptions{Format: archive.FormatZip}); err != nil {
+		t.Fatal(err)
+	}
+	return arc
+}
+
+func assertChosenSet(t *testing.T, v *zipView, want ...string) {
+	t.Helper()
+	got := make([]string, 0, v.chosen.Len())
+	for k := range v.chosen.All() {
+		got = append(got, k)
+	}
+	sort.Strings(got)
+	wantSorted := append([]string(nil), want...)
+	sort.Strings(wantSorted)
+	if strings.Join(got, "|") != strings.Join(wantSorted, "|") {
+		t.Fatalf("chosen = %v, want %v", got, wantSorted)
+	}
+}
+
+func rowIndexForPath(v *zipView, path string) int {
+	total := v.tableRowCount()
+	for r := 0; r < total; r++ {
+		if e, ok := v.entryAtRow(r); ok && e.Path == path {
+			return r
+		}
+	}
+	return -1
+}
+
+func tableCellCenter(t *testing.T, tt *ui.Tester, name string) (float32, float32) {
+	t.Helper()
+	r, ok := tt.Find("选择 " + name)
+	if !ok {
+		t.Fatalf("missing table row checkbox for %q in %v", name, tt.Texts())
+	}
+	return r.X + 60, r.Y + r.H/2
+}
+
+func TestZipMultiSelectCheckboxCtrlShiftAndKeyboard(t *testing.T) {
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	t.Cleanup(func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	})
+	i18n.SetPreference(i18n.PrefZH)
+	i18n.Set(i18n.LangZH)
+
+	p, _ := newTestPlugin(t)
+	arcPath := seedMultiSelectArchive(t)
+	v := newZipView(p)
+	t.Cleanup(func() { v.closed = true; v.closeArchive() })
+
+	tt := ui.NewTester(v.view, 1000, 660)
+	v.load(arcPath, "")
+	tt.Frame()
+
+	// 1. Mouse checkbox multi-select at root without modifiers.
+	if err := tt.Click("选择 top1.txt"); err != nil {
+		t.Fatalf("click checkbox top1.txt: %v", err)
+	}
+	if err := tt.Click("选择 top3.txt"); err != nil {
+		t.Fatalf("click checkbox top3.txt: %v", err)
+	}
+	tt.Frame()
+	assertChosenSet(t, v, "top1.txt", "top3.txt")
+	if !tt.HasText("已选 2 项") || !tt.HasText("全选") || !tt.HasText("解压选中") || !tt.HasText("取消选择") {
+		t.Fatalf("selection bar missing expected controls: %v", tt.Texts())
+	}
+
+	// Toggle one checkbox back off.
+	if err := tt.Click("选择 top1.txt"); err != nil {
+		t.Fatalf("uncheck top1.txt: %v", err)
+	}
+	assertChosenSet(t, v, "top3.txt")
+
+	// Clear selection via selection bar button.
+	if err := tt.Click("取消选择"); err != nil {
+		t.Fatalf("click clear button: %v", err)
+	}
+	assertChosenSet(t, v)
+
+	// 2. Double-click 'docs' table row from unselected state (verifying no row jump) and enter docs.
+	dx, dy := tableCellCenter(t, tt, "docs")
+	tt.ClickAt(dx, dy)
+	tt.ClickAt(dx, dy)
+	tt.Frame()
+	if v.cwd != "docs" {
+		t.Fatalf("double-clicking docs from unselected state cwd = %q, want docs", v.cwd)
+	}
+
+	if err := tt.Click("选择 sub"); err != nil {
+		t.Fatalf("click checkbox sub: %v", err)
+	}
+	if err := tt.ClickWith(ui.Shift, "选择 notes2.txt"); err != nil {
+		t.Fatalf("shift-click checkbox notes2.txt: %v", err)
+	}
+	assertChosenSet(t, v, "docs/sub", "docs/notes.txt", "docs/notes2.txt")
+
+	// Ctrl+A selects all visible entries in docs and excludes parent '..' row.
+	tt.Key(ui.Cmd, ui.KeyA)
+	assertChosenSet(t, v, "docs/sub", "docs/notes.txt", "docs/notes2.txt", "docs/notes3.txt")
+	if v.chosen.Has(zipParentRowKey) {
+		t.Fatal("Ctrl+A unexpectedly selected zipParentRowKey")
+	}
+	if !tt.HasText("取消全选") {
+		t.Fatalf("expected '取消全选' when all entries selected: %v", tt.Texts())
+	}
+
+	// Click '取消全选' clears selection, then click one checkbox and '全选'.
+	if err := tt.Click("取消全选"); err != nil {
+		t.Fatalf("click deselect all: %v", err)
+	}
+	assertChosenSet(t, v)
+	if err := tt.Click("选择 notes.txt"); err != nil {
+		t.Fatalf("click checkbox notes.txt: %v", err)
+	}
+	if err := tt.Click("全选"); err != nil {
+		t.Fatalf("click select all: %v", err)
+	}
+	assertChosenSet(t, v, "docs/sub", "docs/notes.txt", "docs/notes2.txt", "docs/notes3.txt")
+
+	// Escape clears selection when focus is not in search box.
+	tt.Key(0, ui.KeyEscape)
+	assertChosenSet(t, v)
+
+	// 3. Return to root and test Ctrl+Click, Shift+Click, Ctrl+Shift+Click, and Shift+Arrow sync.
+	v.navigate("")
+	tt.Frame()
+
+	xTop1, yTop1 := tableCellCenter(t, tt, "top1.txt")
+	xTop3, yTop3 := tableCellCenter(t, tt, "top3.txt")
+	xAlpha, yAlpha := tableCellCenter(t, tt, "alpha")
+	xBeta, yBeta := tableCellCenter(t, tt, "beta")
+
+	tt.ClickAt(xTop1, yTop1)
+	tt.ClickAtWith(ui.Cmd, xBeta, yBeta)
+	assertChosenSet(t, v, "beta", "top1.txt")
+
+	// Shift+Click extends from anchor (alpha) to beta, replacing others.
+	tt.ClickAt(xAlpha, yAlpha)
+	tt.ClickAtWith(ui.Shift, xBeta, yBeta)
+	assertChosenSet(t, v, "alpha", "beta")
+
+	// Ctrl+Click top1.txt sets new anchor while keeping {alpha, beta}, then Ctrl+Shift+Click top3.txt adds range.
+	tt.ClickAtWith(ui.Cmd, xTop1, yTop1)
+	tt.ClickAtWith(ui.Cmd|ui.Shift, xTop3, yTop3)
+	assertChosenSet(t, v, "alpha", "beta", "top1.txt", "top2.txt", "top3.txt")
+
+	// Clicking a cell then pressing Shift+Down preserves clicked cell as range start.
+	tt.ClickAt(xTop1, yTop1)
+	tt.Key(ui.Shift, ui.KeyDown)
+	assertChosenSet(t, v, "top1.txt", "top2.txt")
+}
+
+func TestZipMultiSelectDragOutExtraction(t *testing.T) {
+	p, _ := newTestPlugin(t)
+	arcPath := seedMultiSelectArchive(t)
+	v := newZipView(p)
+	t.Cleanup(func() { v.closed = true; v.closeArchive() })
+
+	tt := ui.NewTester(v.view, 1000, 660)
+	v.load(arcPath, "")
+	tt.Frame()
+
+	// 1. Multi-select a folder + 2 files via checkboxes and drag out from one of the selected rows.
+	if err := tt.Click("选择 docs"); err != nil {
+		t.Fatalf("select docs: %v", err)
+	}
+	if err := tt.Click("选择 top1.txt"); err != nil {
+		t.Fatalf("select top1.txt: %v", err)
+	}
+	if err := tt.Click("选择 top2.txt"); err != nil {
+		t.Fatalf("select top2.txt: %v", err)
+	}
+	tt.Frame()
+
+	rowTop2 := rowIndexForPath(v, "top2.txt")
+	if rowTop2 < 0 {
+		t.Fatal("top2.txt row not found")
+	}
+	data := v.dragData(rowTop2)
+	files, err := data.Files()
+	if err != nil {
+		t.Fatalf("dragData Files(): %v", err)
+	}
+	if len(files) != 3 {
+		t.Fatalf("dragData returned %d files (%v), want 3", len(files), files)
+	}
+	if filepath.Base(files[0]) != "docs" || filepath.Base(files[1]) != "top1.txt" || filepath.Base(files[2]) != "top2.txt" {
+		t.Fatalf("unexpected drag order/names: %v", files)
+	}
+	if got, err := os.ReadFile(filepath.Join(files[0], "sub", "spec.md")); err != nil || string(got) != "sub spec" {
+		t.Fatalf("extracted docs/sub/spec.md mismatch: %q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(files[1]); err != nil || string(got) != "top one" {
+		t.Fatalf("extracted top1.txt mismatch: %q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(files[2]); err != nil || string(got) != "top two" {
+		t.Fatalf("extracted top2.txt mismatch: %q err=%v", got, err)
+	}
+	// Multi-selection must remain intact after dragging a selected item.
+	assertChosenSet(t, v, "docs", "top1.txt", "top2.txt")
+
+	// 2. Real pointer drag gesture on a selected row preserves selection and triggers drag extraction.
+	rTop1, ok := tt.Find("top1.txt")
+	if !ok {
+		t.Fatal("missing top1.txt in view")
+	}
+	beforeTemps := len(v.tempDirs)
+	tt.Press(rTop1.X+rTop1.W/2, rTop1.Y+rTop1.H/2)
+	tt.Move(rTop1.X+rTop1.W/2+24, rTop1.Y+rTop1.H/2)
+	if len(v.tempDirs) != beforeTemps+1 {
+		t.Fatalf("pointer drag did not trigger extractPlanToTemp: tempDirs=%d want %d", len(v.tempDirs), beforeTemps+1)
+	}
+	draggedDir := v.tempDirs[beforeTemps]
+	if _, err := os.Stat(filepath.Join(draggedDir, "docs", "notes.txt")); err != nil {
+		t.Fatalf("pointer drag missing docs/notes.txt in %s: %v", draggedDir, err)
+	}
+	if _, err := os.Stat(filepath.Join(draggedDir, "top1.txt")); err != nil {
+		t.Fatalf("pointer drag missing top1.txt in %s: %v", draggedDir, err)
+	}
+	if _, err := os.Stat(filepath.Join(draggedDir, "top2.txt")); err != nil {
+		t.Fatalf("pointer drag missing top2.txt in %s: %v", draggedDir, err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Release(rTop1.X+rTop1.W/2+24, rTop1.Y+rTop1.H/2)
+	assertChosenSet(t, v, "docs", "top1.txt", "top2.txt")
+
+	// 3. Dragging an unselected row drags only that row and switches selection to it.
+	rowTop3 := rowIndexForPath(v, "top3.txt")
+	singleData := v.dragData(rowTop3)
+	singleFiles, err := singleData.Files()
+	if err != nil || len(singleFiles) != 1 || filepath.Base(singleFiles[0]) != "top3.txt" {
+		t.Fatalf("dragging unselected row returned (%v, %v), want [top3.txt]", singleFiles, err)
+	}
+	assertChosenSet(t, v, "top3.txt")
+
+	// 4. Ancestor + descendant deduplication.
+	planDedup, ok := v.buildEntriesDragPlan([]archive.Entry{
+		v.entries[v.index["docs"]],
+		v.entries[v.index["docs/notes.txt"]],
+		v.entries[v.index["top1.txt"]],
+	})
+	if !ok {
+		t.Fatal("buildEntriesDragPlan failed")
+	}
+	if len(planDedup.outRels) != 2 || planDedup.outRels[0] != "docs" || planDedup.outRels[1] != "top1.txt" {
+		t.Fatalf("ancestor/descendant dedup outRels = %v, want [docs top1.txt]", planDedup.outRels)
+	}
+	dedupPaths, err := v.extractPlanToTemp(context.Background(), planDedup, nil, nil)
+	if err != nil || len(dedupPaths) != 2 {
+		t.Fatalf("extractPlanToTemp dedup = (%v, %v)", dedupPaths, err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dedupPaths[0]), "notes.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected descendant docs/notes.txt NOT extracted flat at root, err=%v", err)
+	}
+
+	// 5. Cross-folder search multi-select with colliding basenames (alpha/README.md + beta/README.md).
+	v.query = "README"
+	v.clearSelection()
+	v.computeRows()
+	v.selectAllVisible()
+	tt.Frame()
+	searchFiles, err := v.dragData(0).Files()
+	if err != nil || len(searchFiles) != 2 {
+		t.Fatalf("search multi-drag files = (%v, %v), want 2", searchFiles, err)
+	}
+	gotA, errA := os.ReadFile(searchFiles[0])
+	gotB, errB := os.ReadFile(searchFiles[1])
+	if errA != nil || errB != nil {
+		t.Fatalf("reading colliding drag files: errA=%v errB=%v", errA, errB)
+	}
+	contents := string(gotA) + "|" + string(gotB)
+	if !strings.Contains(contents, "alpha readme payload") || !strings.Contains(contents, "beta readme payload") {
+		t.Fatalf("colliding search files overwrote each other: %q", contents)
+	}
+
+	// Direct Explorer extract + Extract Dialog multi-group also preserve colliding paths.
+	searchPlan, ok := v.buildRowDragPlan(0)
+	if !ok {
+		t.Fatal("buildRowDragPlan failed for search selection")
+	}
+	directDest := filepath.Join(t.TempDir(), "direct")
+	v.startDragDirectExtract(searchPlan, directDest)
+	if dA, err := os.ReadFile(filepath.Join(directDest, "alpha", "README.md")); err != nil || string(dA) != "alpha readme payload" {
+		t.Fatalf("direct extract alpha/README.md = (%q, %v)", dA, err)
+	}
+	if dB, err := os.ReadFile(filepath.Join(directDest, "beta", "README.md")); err != nil || string(dB) != "beta readme payload" {
+		t.Fatalf("direct extract beta/README.md = (%q, %v)", dB, err)
+	}
+
+	v.extractDialog(-1)
+	if p.lastExtract == nil || p.lastExtract.selectedCount() != 2 {
+		t.Fatalf("expected extract dialog with 2 selected colliding items, got %+v", p.lastExtract)
+	}
+	dlgDest := filepath.Join(t.TempDir(), "dlg")
+	p.lastExtract.dest = dlgDest
+	if !p.lastExtract.start() {
+		t.Fatalf("extract dialog start failed: %s", p.lastExtract.errText)
+	}
+	if dA, err := os.ReadFile(filepath.Join(dlgDest, "alpha", "README.md")); err != nil || string(dA) != "alpha readme payload" {
+		t.Fatalf("dialog extract alpha/README.md = (%q, %v)", dA, err)
+	}
+	if dB, err := os.ReadFile(filepath.Join(dlgDest, "beta", "README.md")); err != nil || string(dB) != "beta readme payload" {
+		t.Fatalf("dialog extract beta/README.md = (%q, %v)", dB, err)
+	}
+}
+
+func TestZipMultiSelectMicaAndBilingualLayout(t *testing.T) {
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	t.Cleanup(func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	})
+
+	p, _ := newTestPlugin(t)
+	arcPath := seedMultiSelectArchive(t)
+	v := newZipView(p)
+	t.Cleanup(func() { v.closed = true; v.closeArchive() })
+
+	v.load(arcPath, "")
+	v.chosen.Add("docs")
+	v.chosen.Add("top1.txt")
+	v.chosen.Add("top2.txt")
+
+	tt := ui.NewTester(v.view, 1000, 660)
+	tt.SetTitleBar(ui.TitleBar{Height: 38, Right: 138})
+
+	for _, lang := range []i18n.Lang{i18n.LangZH, i18n.LangEN} {
+		i18n.Set(lang)
+		if lang == i18n.LangEN {
+			i18n.SetPreference(i18n.PrefEN)
+		} else {
+			i18n.SetPreference(i18n.PrefZH)
+		}
+		for _, sz := range [][2]int{{1000, 660}, {720, 460}} {
+			tt.SetSize(sz[0], sz[1])
+			for _, vibrant := range []bool{true, false} {
+				tt.SetVibrancy(vibrant)
+				for _, dark := range []bool{true, false} {
+					tt.SetDark(dark)
+					tt.Advance(500 * time.Millisecond)
+					tt.Frame()
+
+					forbidHan := lang == i18n.LangEN
+					checkLayoutBounds(t, tt, float32(sz[0]), "", forbidHan)
+					if lang == i18n.LangEN {
+						if !tt.HasText("3 selected") || !tt.HasText("Extract Selected") {
+							t.Fatalf("EN selection bar missing at %dx%d vibrant=%v dark=%v: %v", sz[0], sz[1], vibrant, dark, tt.Texts())
+						}
+					} else if !tt.HasText("已选 3 项") || !tt.HasText("解压选中") {
+						t.Fatalf("ZH selection bar missing at %dx%d vibrant=%v dark=%v: %v", sz[0], sz[1], vibrant, dark, tt.Texts())
+					}
+				}
+			}
+		}
+	}
+}
