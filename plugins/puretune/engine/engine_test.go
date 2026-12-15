@@ -51,8 +51,8 @@ func TestEdgeCatalogIntegrity(t *testing.T) {
 	}
 
 	tweaks := cat.Tweaks(CategoryEdge)
-	if len(tweaks) != 35 {
-		t.Fatalf("expected 35 curated Edge tweaks, got %d", len(tweaks))
+	if len(tweaks) != 36 {
+		t.Fatalf("expected 36 curated Edge tweaks, got %d", len(tweaks))
 	}
 
 	retired := map[string]bool{
@@ -63,7 +63,7 @@ func TestEdgeCatalogIntegrity(t *testing.T) {
 
 	seenID := make(map[string]bool, len(tweaks))
 	seenPolicy := make(map[string]bool, len(tweaks))
-	seenOp := make(map[string]bool, 45)
+	seenOp := make(map[string]bool, 46)
 	recCount := 0
 	deepCount := 0
 
@@ -127,14 +127,14 @@ func TestEdgeCatalogIntegrity(t *testing.T) {
 		}
 	}
 
-	if recCount != 21 {
-		t.Fatalf("expected 21 recommended tweaks, got %d", recCount)
+	if recCount != 23 {
+		t.Fatalf("expected 23 recommended tweaks, got %d", recCount)
 	}
-	if deepCount != 35 {
-		t.Fatalf("expected 35 deep tweaks, got %d", deepCount)
+	if deepCount != 36 {
+		t.Fatalf("expected 36 deep tweaks, got %d", deepCount)
 	}
-	if len(seenOp) != 45 {
-		t.Fatalf("expected 45 unique policy ops, got %d", len(seenOp))
+	if len(seenOp) != 46 {
+		t.Fatalf("expected 46 unique policy ops, got %d", len(seenOp))
 	}
 }
 
@@ -181,17 +181,17 @@ func TestApplyAndRestoreCleanBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Apply recommended (21 tweaks, 30 registry ops).
+	// Apply recommended (23 tweaks, 32 registry ops).
 	recDesired := mgr.PresetDesiredMap(CategoryEdge, PresetRecommended)
 	rep, err := mgr.ApplySelection(CategoryEdge, recDesired)
 	if err != nil {
 		t.Fatalf("apply recommended: %v", err)
 	}
-	if rep.AppliedCount != 21 || rep.RestoredCount != 0 || rep.UsedElevation || !rep.NeedsEdgeRestart {
+	if rep.AppliedCount != 23 || rep.RestoredCount != 0 || rep.UsedElevation || !rep.NeedsEdgeRestart {
 		t.Fatalf("unexpected recommended report: %+v", rep)
 	}
-	if mgr.SnapshotCount() != 30 {
-		t.Fatalf("SnapshotCount = %d, want 30", mgr.SnapshotCount())
+	if mgr.SnapshotCount() != 32 {
+		t.Fatalf("SnapshotCount = %d, want 32", mgr.SnapshotCount())
 	}
 
 	// Re-applying identical selection reports NoChanges.
@@ -203,34 +203,34 @@ func TestApplyAndRestoreCleanBaseline(t *testing.T) {
 		t.Fatalf("expected NoChanges on identical selection, got %+v", repSame)
 	}
 
-	// Upgrade to Deep Clean (remaining 14 tweaks -> 45 total snapshot entries).
+	// Upgrade to Deep Clean (remaining 13 tweaks -> 46 total snapshot entries).
 	deepDesired := mgr.PresetDesiredMap(CategoryEdge, PresetDeep)
 	repDeep, err := mgr.ApplySelection(CategoryEdge, deepDesired)
 	if err != nil {
 		t.Fatalf("apply deep: %v", err)
 	}
-	if repDeep.AppliedCount != 14 || mgr.SnapshotCount() != 45 {
+	if repDeep.AppliedCount != 13 || mgr.SnapshotCount() != 46 {
 		t.Fatalf("unexpected deep apply: rep=%+v snap=%d", repDeep, mgr.SnapshotCount())
 	}
 
-	// Restore edge.sidebar (4 ops); 34 tweaks / 41 ops remain active and Edge key still exists.
+	// Restore edge.sidebar (4 ops); 35 tweaks / 42 ops remain active and Edge key still exists.
 	repOne, err := mgr.RestoreTweak("edge.sidebar")
 	if err != nil {
 		t.Fatalf("RestoreTweak: %v", err)
 	}
-	if repOne.RestoredCount != 1 || mgr.SnapshotCount() != 41 {
+	if repOne.RestoredCount != 1 || mgr.SnapshotCount() != 42 {
 		t.Fatalf("unexpected single restore: rep=%+v snap=%d", repOne, mgr.SnapshotCount())
 	}
 	if !store.HasKey(HiveHKLM, EdgePolicyKeyPath) {
 		t.Fatal("Edge key should still exist while remaining values are present")
 	}
 
-	// RestoreAll reverts remaining 34 tweaks and deletes empty Edge key cleanly.
+	// RestoreAll reverts remaining 35 tweaks and deletes empty Edge key cleanly.
 	repAll, err := mgr.RestoreAll(CategoryEdge)
 	if err != nil {
 		t.Fatalf("RestoreAll: %v", err)
 	}
-	if repAll.RestoredCount != 34 || mgr.SnapshotCount() != 0 {
+	if repAll.RestoredCount != 35 || mgr.SnapshotCount() != 0 {
 		t.Fatalf("unexpected RestoreAll: rep=%+v snap=%d", repAll, mgr.SnapshotCount())
 	}
 	if len(repAll.CleanupRemoved) == 0 || store.HasKey(HiveHKLM, EdgePolicyKeyPath) {
@@ -365,7 +365,7 @@ func TestOnDemandElevationCancelAndPartialError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("elevated apply: %v", err)
 	}
-	if elevCalls != 1 || !repOK.UsedElevation || repOK.AppliedCount != 21 {
+	if elevCalls != 1 || !repOK.UsedElevation || repOK.AppliedCount != 23 {
 		t.Fatalf("unexpected elevated batch result: calls=%d rep=%+v", elevCalls, repOK)
 	}
 

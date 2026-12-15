@@ -93,7 +93,7 @@ func DefaultRegistry() *Catalog {
 		CategoryID: CategoryEdge,
 		Title:      func() string { return i18n.S("轻度精简（推荐）", "Recommended") },
 		Summary: func() string {
-			return i18n.S("保留同步、扩展、密码与常用快捷键，清理侧边栏、购物提示、资讯流、AI 写作弹窗与推荐广告。", "Keeps sync, extensions, and passwords while disabling sidebar clutter, shopping promos, news feeds, inline AI prompts, and ad personalization.")
+			return i18n.S("保留同步、扩展、密码与常用快捷键，清理侧边栏、购物提示、资讯流、新标签页网站导航广告、AI 写作弹窗与推荐广告。", "Keeps sync, extensions, and passwords while disabling sidebar clutter, shopping promos, news feeds, New Tab promo links, inline AI prompts, and ad personalization.")
 		},
 	})
 	c.RegisterPreset(PresetSpec{
@@ -101,7 +101,7 @@ func DefaultRegistry() *Catalog {
 		CategoryID: CategoryEdge,
 		Title:      func() string { return i18n.S("深度精简", "Deep Clean") },
 		Summary: func() string {
-			return i18n.S("启用全部 35 项清理策略，进一步关闭启动增强、关窗后台驻留、本地 AI 模型下载、Drop、工作区、必应每日壁纸与遥测诊断。", "Enables all 35 cleanup policies including Startup Boost, Background Mode, local GenAI model downloads, Drop, Workspaces, New Tab wallpapers, and diagnostic telemetry.")
+			return i18n.S("启用全部 36 项清理策略，进一步关闭启动增强、关窗后台驻留、本地 AI 模型下载、Drop、工作区、必应每日壁纸与遥测诊断。", "Enables all 36 cleanup policies including Startup Boost, Background Mode, local GenAI model downloads, Drop, Workspaces, New Tab wallpapers, and diagnostic telemetry.")
 		},
 	})
 
@@ -324,17 +324,17 @@ func DefaultRegistry() *Catalog {
 		Title:         func() string { return i18n.S("隐藏新标签页默认预置网站磁贴", "Hide Default Top Sites") },
 		Description:   func() string { return i18n.S("移除新标签页中微软预设的导航推广站点图标（NewTabPageHideDefaultTopSites = 1）。", "Hides Microsoft default sponsored site shortcuts on the New Tab page (NewTabPageHideDefaultTopSites = 1).") },
 		PolicyKey:     "NewTabPageHideDefaultTopSites",
-		Presets:       deepOnly,
+		Presets:       recDeep,
 		RequiresAdmin: true,
 		RestartHint:   edgeRestart,
 		Ops:           edgeDWORD("NewTabPageHideDefaultTopSites", 1),
 	})
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.ntp_quick_links", CategoryID: CategoryEdge, GroupID: "ntp",
-		Title:         func() string { return i18n.S("彻底隐藏新标签页快捷链接栏", "Hide All New Tab Quick Links") },
-		Description:   func() string { return i18n.S("关闭新标签页整行常用网站快捷方式以获得极简空白首页（NewTabPageQuickLinksEnabled = 0）。", "Removes the entire quick-links row from the New Tab page for a clean blank canvas (NewTabPageQuickLinksEnabled = 0).") },
+		Title:         func() string { return i18n.S("隐藏新标签页快捷链接与网站导航广告", "Hide New Tab Quick Links & Promo Sites") },
+		Description:   func() string { return i18n.S("关闭新标签页快捷链接栏并隐藏国内版“网站导航”广告卡片（NewTabPageQuickLinksEnabled = 0）。若遇微软国内版新标签页缓存 bug 导致卡片仍偶现，点卡片右侧“...”→“关闭”即可永久隐藏。", "Hides the New Tab quick-links row and disables the sponsored recommended-sites card (NewTabPageQuickLinksEnabled = 0). If an MSN China SSR cache bug still shows the card, click its \"...\" menu and choose Off once.") },
 		PolicyKey:     "NewTabPageQuickLinksEnabled",
-		Presets:       deepOnly,
+		Presets:       recDeep,
 		RequiresAdmin: true,
 		RestartHint:   edgeRestart,
 		Ops:           edgeDWORD("NewTabPageQuickLinksEnabled", 0),
@@ -422,7 +422,7 @@ func DefaultRegistry() *Catalog {
 		Ops:           edgeDWORD("GenAILocalFoundationalModelSettings", 1),
 	})
 
-	// Group: perf (3 tweaks, 3 ops)
+	// Group: perf (4 tweaks, 4 ops)
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.startup_boost", CategoryID: CategoryEdge, GroupID: "perf",
 		Title:         func() string { return i18n.S("关闭启动增强预加载（Startup Boost）", "Disable Startup Boost") },
@@ -442,6 +442,16 @@ func DefaultRegistry() *Catalog {
 		RequiresAdmin: true,
 		RestartHint:   edgeRestart,
 		Ops:           edgeDWORD("BackgroundModeEnabled", 0),
+	})
+	c.RegisterTweak(TweakSpec{
+		ID: "edge.ntp_prerender", CategoryID: CategoryEdge, GroupID: "perf",
+		Title:         func() string { return i18n.S("关闭新标签页后台预加载", "Disable New Tab Page Preload") },
+		Description:   func() string { return i18n.S("禁止 Edge 在后台预先加载并渲染空白新标签页，降低常驻内存与后台网络占用（NewTabPagePrerenderEnabled = 0）。", "Stops Edge from preloading and pre-rendering New Tab pages in the background to reduce memory and network usage (NewTabPagePrerenderEnabled = 0).") },
+		PolicyKey:     "NewTabPagePrerenderEnabled",
+		Presets:       deepOnly,
+		RequiresAdmin: true,
+		RestartHint:   edgeRestart,
+		Ops:           edgeZero("NewTabPagePrerenderEnabled"),
 	})
 	c.RegisterTweak(TweakSpec{
 		ID: "edge.desktop_searchbar", CategoryID: CategoryEdge, GroupID: "perf",

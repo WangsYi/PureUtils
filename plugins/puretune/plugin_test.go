@@ -261,7 +261,7 @@ func TestHeadlessWindowPresetApplyAndRestoreFlow(t *testing.T) {
 		}
 	}
 
-	// Select Deep Clean preset (all 35 policies, 45 snapshot ops) and click Apply.
+	// Select Deep Clean preset (all 36 policies, 46 snapshot ops) and click Apply.
 	if err := tt.Click("Deep Clean"); err != nil {
 		t.Fatalf("click Deep Clean: %v", err)
 	}
@@ -274,17 +274,17 @@ func TestHeadlessWindowPresetApplyAndRestoreFlow(t *testing.T) {
 	if !sv.showRestartHint {
 		t.Fatal("expected Edge restart hint banner shown after applying policies")
 	}
-	if sv.appliedCount() != 35 || p.Manager().SnapshotCount() != 45 {
-		t.Fatalf("applied=%d snap=%d, want 35/45", sv.appliedCount(), p.Manager().SnapshotCount())
+	if sv.appliedCount() != 36 || p.Manager().SnapshotCount() != 46 {
+		t.Fatalf("applied=%d snap=%d, want 36/46", sv.appliedCount(), p.Manager().SnapshotCount())
 	}
 
-	// Single-item restore button should revert edge.sidebar (4 ops -> 34 left / 41 snapshots).
+	// Single-item restore button should revert edge.sidebar (4 ops -> 35 left / 42 snapshots).
 	if err := tt.Click("Restore item"); err != nil {
 		t.Fatalf("click Restore item: %v", err)
 	}
 	tt.Frame()
-	if sv.appliedCount() != 34 || p.Manager().SnapshotCount() != 41 {
-		t.Fatalf("after single restore applied=%d snap=%d, want 34/41", sv.appliedCount(), p.Manager().SnapshotCount())
+	if sv.appliedCount() != 35 || p.Manager().SnapshotCount() != 42 {
+		t.Fatalf("after single restore applied=%d snap=%d, want 35/42", sv.appliedCount(), p.Manager().SnapshotCount())
 	}
 
 	// Restore All -> opens AlertDialog -> click confirm "Restore".
