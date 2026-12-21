@@ -377,17 +377,24 @@ func TestFluentVibrancyAndTitleBarLayout(t *testing.T) {
 		Clipboard:     &core.ClipboardContent{ImagePNG: encodeTinyPNG(t)},
 	})
 	lt := ui.NewTester(lv.view, launcherWidth, launcherHeight)
-	lt.SetVibrancy(true)
-	for _, dark := range []bool{true, false} {
-		lt.SetDark(dark)
-		lt.Frame()
-		lt.Key(0, ui.KeyDown)
-		lt.Frame()
-		checkLayoutBounds(t, lt, launcherWidth, "", false)
+	for _, vibrant := range []bool{true, false} {
+		lt.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			lt.SetDark(dark)
+			lt.Advance(500 * time.Millisecond)
+			lt.Frame()
+			lt.Key(0, ui.KeyDown)
+			lt.Advance(500 * time.Millisecond)
+			lt.Frame()
+			checkLayoutBounds(t, lt, launcherWidth, "", false)
+		}
 	}
+	lt.SetVibrancy(true)
+	lt.Advance(500 * time.Millisecond)
 	if err := lt.Click("清除上下文"); err != nil {
 		t.Fatalf("click 清除上下文: %v", err)
 	}
+	lt.Advance(500 * time.Millisecond)
 	lt.Frame()
 	if lv.hasContext() {
 		t.Fatal("expected launcher context cleared")

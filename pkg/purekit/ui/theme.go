@@ -65,7 +65,7 @@ func PaletteFor(dark bool) Palette {
 }
 
 // PaletteForSurface returns light or dark design tokens tuned either for an
-// opaque window surface or a translucent Windows 11 Mica/Acrylic backdrop.
+// opaque window surface or a translucent Windows 11 Mica backdrop.
 func PaletteForSurface(dark, vibrant bool) Palette {
 	hud := struct {
 		HudTint      ui.Color
@@ -203,32 +203,32 @@ func PaletteForSurface(dark, vibrant bool) Palette {
 	pal.Vibrant = true
 	pal.Bg = ui.Transparent
 	if dark {
-		pal.BgSolid = ui.Hex("#191D28")
-		pal.SidebarBg = ui.RGBA(255, 255, 255, 0.028)
-		pal.BgElevated = ui.RGBA(255, 255, 255, 0.048)
-		pal.BgInset = ui.RGBA(0, 0, 0, 0.24)
-		pal.CardBg = ui.RGBA(255, 255, 255, 0.052)
-		pal.ControlBg = ui.RGBA(255, 255, 255, 0.072)
-		pal.CardHover = ui.RGBA(255, 255, 255, 0.095)
-		pal.CardActive = ui.RGBA(255, 255, 255, 0.13)
-		pal.Border = ui.RGBA(255, 255, 255, 0.075)
-		pal.BorderStrong = ui.RGBA(255, 255, 255, 0.14)
-		pal.Specular = ui.RGBA(255, 255, 255, 0.09)
+		pal.BgSolid = ui.Hex("#1A1D24")
+		pal.SidebarBg = ui.RGBA(0, 0, 0, 0.12)
+		pal.BgElevated = ui.RGBA(255, 255, 255, 0.024)
+		pal.BgInset = ui.RGBA(0, 0, 0, 0.22)
+		pal.CardBg = ui.RGBA(255, 255, 255, 0.048)
+		pal.ControlBg = ui.RGBA(255, 255, 255, 0.060)
+		pal.CardHover = ui.RGBA(255, 255, 255, 0.072)
+		pal.CardActive = ui.RGBA(255, 255, 255, 0.105)
+		pal.Border = ui.RGBA(255, 255, 255, 0.068)
+		pal.BorderStrong = ui.RGBA(255, 255, 255, 0.11)
+		pal.Specular = ui.RGBA(255, 255, 255, 0.07)
 		pal.Text = ui.Hex("#F8FAFC")
 		pal.TextSecondary = ui.RGBA(255, 255, 255, 0.78)
 		pal.TextMuted = ui.RGBA(255, 255, 255, 0.56)
 	} else {
-		pal.BgSolid = ui.Hex("#FCFCFD")
-		pal.SidebarBg = ui.RGBA(255, 255, 255, 0.44)
-		pal.BgElevated = ui.RGBA(255, 255, 255, 0.64)
-		pal.BgInset = ui.RGBA(15, 23, 42, 0.04)
-		pal.CardBg = ui.RGBA(255, 255, 255, 0.72)
-		pal.ControlBg = ui.RGBA(255, 255, 255, 0.80)
-		pal.CardHover = ui.RGBA(15, 23, 42, 0.048)
-		pal.CardActive = ui.RGBA(15, 23, 42, 0.078)
-		pal.Border = ui.RGBA(15, 23, 42, 0.075)
-		pal.BorderStrong = ui.RGBA(15, 23, 42, 0.13)
-		pal.Specular = ui.RGBA(255, 255, 255, 0.90)
+		pal.BgSolid = ui.Hex("#F6F7F9")
+		pal.SidebarBg = ui.RGBA(15, 23, 42, 0.032)
+		pal.BgElevated = ui.RGBA(255, 255, 255, 0.36)
+		pal.BgInset = ui.RGBA(15, 23, 42, 0.045)
+		pal.CardBg = ui.RGBA(255, 255, 255, 0.50)
+		pal.ControlBg = ui.RGBA(255, 255, 255, 0.62)
+		pal.CardHover = ui.RGBA(15, 23, 42, 0.045)
+		pal.CardActive = ui.RGBA(15, 23, 42, 0.075)
+		pal.Border = ui.RGBA(15, 23, 42, 0.068)
+		pal.BorderStrong = ui.RGBA(15, 23, 42, 0.12)
+		pal.Specular = ui.RGBA(255, 255, 255, 0.72)
 		pal.Text = ui.Hex("#111827")
 		pal.TextSecondary = ui.Hex("#374151")
 		pal.TextMuted = ui.Hex("#5B6475")
@@ -238,7 +238,7 @@ func PaletteForSurface(dark, vibrant bool) Palette {
 
 // ApplyTheme builds and applies PureUtils's customized MyGo Theme derived from
 // the current light/dark mode and window vibrancy so system/manual theme
-// changes, Mica/Acrylic surfaces, and tests all work seamlessly.
+// changes, Mica surfaces, and tests all work seamlessly.
 func ApplyTheme(c *ui.Context) Palette {
 	cur := c.Theme()
 	dark := cur != nil && cur.Dark
@@ -287,7 +287,7 @@ func ApplyTheme(c *ui.Context) Palette {
 	}
 	c.SetTheme(&t)
 	if vibrant {
-		// Leave the root surface clear after SetTheme so DWM Mica/Acrylic shows through.
+		// Leave the root surface clear after SetTheme so DWM Mica shows through.
 		c.Root().Background(ui.Transparent)
 	}
 	return pal

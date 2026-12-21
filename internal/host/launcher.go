@@ -126,6 +126,7 @@ func (a *App) ShowLauncher() {
 	}
 	if a.launcherOpen() {
 		a.launcherWin.Show()
+		_ = platform.FocusWindow(platform.HWND(a.launcherWin.NativeHandle()))
 		a.launcherWin.Focus()
 		a.launcherWin.Invalidate()
 		return
@@ -161,7 +162,7 @@ func (a *App) ShowLauncher() {
 			DisableMinimize:   true,
 			DisableMaximize:   true,
 			DisableFullScreen: true,
-			Vibrancy:          mygo.VibrancyAcrylic,
+			Vibrancy:          mygo.VibrancyMica,
 			CornerRadius:      8,
 			BackgroundColor:   "#00000000",
 			Content: ui.View(func(c *ui.Context) {
@@ -192,6 +193,7 @@ func (a *App) ShowLauncher() {
 	lv.win = win
 	placeLauncherWindow(win, launcherWidth, launcherHeight)
 	win.Show()
+	_ = platform.FocusWindow(platform.HWND(win.NativeHandle()))
 	win.Focus()
 	win.Invalidate()
 
@@ -857,11 +859,16 @@ func (l *launcherView) view(c *ui.Context) {
 		shellBg = ui.Transparent
 	}
 
+	headerBg := pal.BgElevated
+	if pal.Vibrant {
+		headerBg = ui.Transparent
+	}
+
 	ui.Column(c).Fill().Radius(shellRadius).Background(shellBg).
 		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().Children(func() {
 		// Seamless command search header
 		ui.Row(c).Height(54).Padding(10, 14).Gap(10).AlignItems(ui.Center).
-			Background(pal.BgElevated).DragWindow().Children(func() {
+			Background(headerBg).DragWindow().Children(func() {
 			field := ui.SearchField(c, &l.query).
 				Placeholder(i18n.S("搜索插件功能、剪贴板或全盘文件（f 关键词）…", "Search actions, clipboard, or files (f query)…")).
 				Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).
@@ -913,10 +920,7 @@ func (l *launcherView) view(c *ui.Context) {
 				selectedBg = pal.Bg.Mix(pal.Accent, 0.18)
 			}
 			if pal.Vibrant {
-				selectedBg = pal.AccentSoft
-				if pal.Dark {
-					selectedBg = ui.RGBA(59, 130, 246, 0.18)
-				}
+				selectedBg = pal.CardActive
 			}
 			listTheme := *c.Theme()
 			listTheme.Accent = selectedBg

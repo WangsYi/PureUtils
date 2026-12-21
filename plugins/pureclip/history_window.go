@@ -754,7 +754,11 @@ func (h *historyView) searchHeader(c *ui.Context, pal pureui.Palette) {
 		height = 46
 		placeholder = i18n.S("搜索剪贴板历史…", "Search clipboard history…")
 	}
-	ui.Row(c).Height(height).Padding(8, 12).Gap(7).AlignItems(ui.Center).Background(pal.BgElevated).DragWindow().Children(func() {
+	headerBg := pal.BgElevated
+	if pal.Vibrant {
+		headerBg = ui.Transparent
+	}
+	ui.Row(c).Height(height).Padding(8, 12).Gap(7).AlignItems(ui.Center).Background(headerBg).DragWindow().Children(func() {
 		field := ui.SearchField(c, &h.query).Placeholder(placeholder).Grow(1).MinWidth(120).Bind(&h.search).
 			Background(pal.ControlBg).Border(0, ui.Transparent).FocusRing(false)
 		if pal.Vibrant {
@@ -958,6 +962,9 @@ func (h *historyView) listPane(c *ui.Context, pal pureui.Palette) {
 	h.list.Selected = &h.selected
 
 	selectedBg := pal.AccentSoft
+	if pal.Vibrant {
+		selectedBg = pal.CardActive
+	}
 	listTheme := *c.Theme()
 	listTheme.Accent = selectedBg
 	listTheme.AccentText = pal.Text
@@ -1485,9 +1492,13 @@ func (h *historyView) previewPopoverView(c *ui.Context) {
 	if pal.Vibrant {
 		shellRadius = 8
 	}
+	headerBg := pal.BgElevated
+	if pal.Vibrant {
+		headerBg = ui.Transparent
+	}
 	ui.Column(c).Fill().Background(pal.Bg).Radius(shellRadius).Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().Children(func() {
 		// Header
-		ui.Row(c).Height(34).Padding(0, 12).Gap(6).AlignItems(ui.Center).Background(pal.BgElevated).Children(func() {
+		ui.Row(c).Height(34).Padding(0, 12).Gap(6).AlignItems(ui.Center).Background(headerBg).Children(func() {
 			ui.Text(c, kindLabel).FontSize(10.5).FontWeight(600).SingleLine().TextColor(kindFg)
 			ui.Text(c, timeAgo(rec.LastUsedUTC)).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
 			ui.Spacer(c)
@@ -2183,6 +2194,7 @@ func (a *Plugin) ShowHistory() {
 		}
 		a.win.Show()
 		a.placePanel(a.win, compactHistoryWidth, compactHistoryHeight)
+		_ = platform.FocusWindow(platform.HWND(a.win.NativeHandle()))
 		a.win.Focus()
 		a.win.SetAlwaysOnTop(true)
 		if a.previewWin != nil {
@@ -2209,7 +2221,7 @@ func (a *Plugin) ShowHistory() {
 		DisableMinimize:   true,
 		DisableMaximize:   true,
 		DisableFullScreen: true,
-		Vibrancy:          mygo.VibrancyAcrylic,
+		Vibrancy:          mygo.VibrancyMica,
 		CornerRadius:      8,
 		BackgroundColor:   "#00000000",
 		Content:           ui.View(h.view),
@@ -2248,6 +2260,7 @@ func (a *Plugin) ShowHistory() {
 	h.previousForeground = platform.ForegroundWindow()
 	a.placePanel(win, compactHistoryWidth, compactHistoryHeight)
 	win.Show()
+	_ = platform.FocusWindow(platform.HWND(win.NativeHandle()))
 	win.Focus()
 	win.SetAlwaysOnTop(true)
 	win.Update(func() {
@@ -2305,7 +2318,7 @@ func (a *Plugin) syncHistoryPreview(h *historyView) {
 			Focusable:    false,
 			Hidden:       true,
 			Shadow:       true,
-			Vibrancy:     mygo.VibrancyAcrylic,
+			Vibrancy:     mygo.VibrancyMica,
 			CornerRadius: 8,
 			Content:      ui.View(h.previewPopoverView),
 		})

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
 
@@ -182,22 +183,46 @@ func TestVibrantPaletteAndWindowTitleBar(t *testing.T) {
 	if gotVibrant {
 		t.Fatal("expected Vibrant=false before SetVibrancy(true)")
 	}
-	tt.SetVibrancy(true)
 	tt.SetTitleBar(mygoui.TitleBar{Height: 40, Right: 138})
-	for _, dark := range []bool{true, false} {
-		tt.SetDark(dark)
-		tt.Frame()
-		if !gotVibrant {
-			t.Fatalf("dark=%v expected ApplyTheme to detect vibrancy=true after SetVibrancy(true)", dark)
-		}
-		for _, want := range []string{"PureUtils Settings", "1.4.0", "Appearance", "Material"} {
-			if !tt.HasText(want) {
-				t.Fatalf("dark=%v vibrant view missing %q; got %v", dark, want, tt.Texts())
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			tt.SetDark(dark)
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+			if gotVibrant != vibrant {
+				t.Fatalf("vibrant=%v dark=%v expected ApplyTheme Vibrant=%v, got %v", vibrant, dark, vibrant, gotVibrant)
+			}
+			for _, want := range []string{"PureUtils Settings", "1.4.0", "Appearance", "Material"} {
+				if !tt.HasText(want) {
+					t.Fatalf("vibrant=%v dark=%v view missing %q; got %v", vibrant, dark, want, tt.Texts())
+				}
+			}
+			r, ok := tt.Find("PureUtils Settings")
+			if !ok || r.X+r.W > 720-138 {
+				t.Fatalf("vibrant=%v dark=%v titlebar text overlapped caption area: ok=%v rect=%+v", vibrant, dark, ok, r)
 			}
 		}
-		r, ok := tt.Find("PureUtils Settings")
-		if !ok || r.X+r.W > 720-138 {
-			t.Fatalf("dark=%v titlebar text overlapped caption area: ok=%v rect=%+v", dark, ok, r)
-		}
+	}
+
+	// Standard Windows 11 Mica surface tokens must avoid bright white washes.
+	darkMica := PaletteForSurface(true, true)
+	if darkMica.Bg != mygoui.Transparent {
+		t.Fatalf("dark Mica Bg must be transparent, got %+v", darkMica.Bg)
+	}
+	if darkMica.SidebarBg.R != 0 || darkMica.SidebarBg.G != 0 || darkMica.SidebarBg.B != 0 || darkMica.SidebarBg.A == 0 {
+		t.Fatalf("dark Mica SidebarBg should use a subtle dark tint, got %+v", darkMica.SidebarBg)
+	}
+	if darkMica.BgElevated.A > 10 {
+		t.Fatalf("dark Mica BgElevated alpha too bright: %d", darkMica.BgElevated.A)
+	}
+
+	lightMica := PaletteForSurface(false, true)
+	if lightMica.Bg != mygoui.Transparent {
+		t.Fatalf("light Mica Bg must be transparent, got %+v", lightMica.Bg)
+	}
+	if lightMica.SidebarBg.R >= 128 || lightMica.BgElevated.A > 110 || lightMica.CardBg.A > 140 || lightMica.ControlBg.A > 175 {
+		t.Fatalf("light Mica surface layers too bright: sidebar=%+v elevated=%+v card=%+v control=%+v",
+			lightMica.SidebarBg, lightMica.BgElevated, lightMica.CardBg, lightMica.ControlBg)
 	}
 }
