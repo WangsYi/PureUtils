@@ -31,13 +31,14 @@ type LauncherItem struct {
 	PluginID string
 	Title    string
 	Subtitle string
-	Badge    string
-	Shortcut string
-	Icon     *ui.SVG
-	Score    int
-	IsMatch  bool
-	Actions  []purekit.MatchAction
-	Run      func(context.Context) error
+	Badge      string
+	Shortcut   string
+	Icon       *ui.SVG
+	IconBitmap *ui.Bitmap
+	Score      int
+	IsMatch    bool
+	Actions    []purekit.MatchAction
+	Run        func(context.Context) error
 }
 
 type rankedLauncherItem struct {
@@ -146,6 +147,9 @@ func (a *App) ShowLauncher() {
 
 	lv := newLauncherView(a, ctx)
 	a.launcherView = lv
+	if a.apps != nil && !isIsolatedTestInstance() {
+		a.apps.EnsureFresh()
+	}
 
 	win := a.launcherWin
 	if win == nil || win.IsDestroyed() {
@@ -351,6 +355,17 @@ func (a *App) queryLauncherMerged(ctx purekit.MatchContext, includeAsync bool, e
 	}
 	if len(extraAsync) > 0 {
 		candidates, seq = appendLauncherMatchResults(candidates, seq, q, pathQuery, extraAsync)
+	}
+
+	// 1b. Query installed desktop & Microsoft Store (UWP) apps.
+	if q != "" && a.apps != nil {
+		for _, appItem := range a.apps.Search(q, maxResults) {
+			candidates = append(candidates, rankedLauncherItem{
+				order: seq,
+				item:  appItem,
+			})
+			seq++
+		}
 	}
 
 	// 2. Collect plugin Features.
@@ -626,9 +641,10 @@ type launcherView struct {
 	list      ui.ListState
 	needFocus bool
 
-	asyncGen    atomic.Uint64
-	asyncTimer  *time.Timer
-	asyncCancel context.CancelFunc
+	asyncGen         atomic.Uint64
+	asyncTimer       *time.Timer
+	asyncCancel      context.CancelFunc
+	lastAsyncResults []purekit.MatchResult
 }
 
 type launcherSelPill struct{}
@@ -659,6 +675,7 @@ func (l *launcherView) refresh() {
 	l.menuOpen = false
 	l.menuItemID = ""
 	l.menuSelected = 0
+	l.lastAsyncResults = nil
 	l.ctx.Query = l.query
 	if l.app == nil || l.app.headless {
 		if l.app != nil {
@@ -731,6 +748,7 @@ func (l *launcherView) startAsyncQuery(gen uint64) {
 			if l.closed || l.asyncGen.Load() != gen || l.app == nil {
 				return
 			}
+			l.lastAsyncResults = results
 			l.items = l.app.queryLauncherMerged(l.ctx, false, results)
 			if len(l.items) == 0 {
 				l.selected = -1
@@ -951,6 +969,37 @@ func (l *launcherView) invalidate() {
 	}
 }
 
+func (l *launcherView) refreshAppsAndInvalidate() {
+	if l == nil || l.closed || l.app == nil {
+		return
+	}
+	if strings.TrimSpace(l.query) != "" {
+		// Refresh cached items/icon bitmaps without cancelling an active async file query.
+		selectedID := ""
+		if l.selected >= 0 && l.selected < len(l.items) {
+			selectedID = l.items[l.selected].ID
+		}
+		l.items = l.app.queryLauncherMerged(l.ctx, l.app.headless, l.lastAsyncResults)
+		if l.menuOpen && (l.selected < 0 || l.selected >= len(l.items) || l.items[l.selected].ID != l.menuItemID) {
+			l.menuOpen = false
+			l.menuItemID = ""
+		} else if selectedID != "" {
+			for i := range l.items {
+				if l.items[i].ID == selectedID {
+					l.selected = i
+					break
+				}
+			}
+		}
+		if len(l.items) == 0 {
+			l.selected = -1
+		} else if l.selected < 0 || l.selected >= len(l.items) {
+			l.selected = 0
+		}
+	}
+	l.invalidate()
+}
+
 func (l *launcherView) hasContext() bool {
 	return len(l.ctx.SelectedFiles) > 0 || (l.ctx.Clipboard != nil && !l.ctx.Clipboard.IsEmpty())
 }
@@ -1033,7 +1082,7 @@ func (l *launcherView) view(c *ui.Context) {
 			Background(headerBg).DragWindow().Children(func() {
 			ui.Icon(c, pureui.IconSearch).Size(16, 16).TextColor(pal.TextMuted).Shrink(0)
 			field := ui.TextInputBase(c, &l.query).
-				Placeholder(i18n.S("搜索插件功能、剪贴板或全盘文件（f 关键词）…", "Search actions, clipboard, or files (f query)…")).
+				Placeholder(i18n.S("搜索应用、功能、剪贴板或文件（app / f 关键词）…", "Search apps, actions, clipboard, or files (app / f query)…")).
 				Label(i18n.S("搜索", "Search")).
 				Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).
 				Grow(1).MinWidth(120).Bind(&l.search).
@@ -1308,9 +1357,15 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 					Transition(ui.ElementTransition{Match: launcherSelPill{}, Animation: &pureui.NavPillSpring})
 			}
 		})
-		ui.Box(c).Size(30, 30).Radius(8).Background(iconBg).Center().Shrink(0).Children(func() {
-			ui.Icon(c, icon).Size(15, 15).TextColor(iconFg)
-		})
+		if item.IconBitmap != nil {
+			ui.Box(c).Size(30, 30).Radius(8).Background(ui.Transparent).Center().Shrink(0).Children(func() {
+				ui.Image(c, item.IconBitmap).Fit(ui.Contain).Size(24, 24)
+			})
+		} else {
+			ui.Box(c).Size(30, 30).Radius(8).Background(iconBg).Center().Shrink(0).Children(func() {
+				ui.Icon(c, icon).Size(15, 15).TextColor(iconFg)
+			})
+		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			weight := 500
 			if selected {

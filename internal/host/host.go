@@ -96,6 +96,7 @@ type App struct {
 
 	launcherWin         *mygo.Window
 	launcherView        *launcherView
+	apps                *appIndex
 	launcherCtxProvider func() purekit.MatchContext
 	launcherIdleMu      sync.Mutex
 	launcherIdleTimer   *time.Timer
@@ -207,6 +208,15 @@ func NewApp(opts Options) (*App, error) {
 		quitHook:        opts.QuitFunc,
 	}
 	a.notifs = newNotificationCenter(a)
+	a.apps = newAppIndex(opts.Paths.Home, opts.Headless, a.clip, opts.Logger, func() {
+		if cur := a.launcherView; cur != nil && !cur.closed {
+			mygo.RunOnMain(func() {
+				if lv := a.launcherView; lv != nil && !lv.closed {
+					lv.refreshAppsAndInvalidate()
+				}
+			})
+		}
+	})
 
 	var trayStatusMu sync.Mutex
 	var lastTrayStatus UpdateStatus
@@ -959,6 +969,9 @@ func (a *App) Start(args []string) {
 	if !a.headless {
 		if !isIsolatedTestInstance() {
 			a.registerHotkeys()
+			if a.apps != nil {
+				a.apps.Start()
+			}
 		}
 		if a.ShouldStayInTray() || (req.Background && !req.COMServer) {
 			a.createTray()
@@ -1497,6 +1510,9 @@ func (a *App) Shutdown() {
 	}
 	a.stopPeriodicMemoryTrim()
 	a.cancelLauncherIdleRelease()
+	if a.apps != nil {
+		a.apps.Stop()
+	}
 	a.stopCOMIdleTimer()
 	if a.dropTarget != nil {
 		a.dropTarget.Close()

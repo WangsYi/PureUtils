@@ -247,6 +247,9 @@ func isAllowedHanContext(relSlash string, stack []ast.Node) bool {
 
 		case *ast.ValueSpec:
 			for _, name := range p.Names {
+				if relSlash == "internal/host/apps.go" && name.Name == "appNoiseKeywords" {
+					return true
+				}
 				if name.Name == "zipEncodingPairs" {
 					// First field of zipLabelPair inside []zipLabelPair{...}
 					if cl, ok := stack[len(stack)-2].(*ast.CompositeLit); ok && len(cl.Elts) >= 2 && cl.Elts[0] == stack[len(stack)-1] {
