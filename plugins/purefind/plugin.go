@@ -767,6 +767,7 @@ func (m *findMatcher) MatchAsync(ctx context.Context, mc purekit.MatchContext) [
 			PreScored: true,
 			Badge:     categoryShortLabel(hit.Category),
 			Icon:      categoryIcon(hit.Category),
+			Actions:   m.plugin.launcherFileActions(hit),
 			Execute: func(_ context.Context) error {
 				return m.plugin.SmartOpen(targetPath)
 			},
@@ -792,6 +793,87 @@ func (m *findMatcher) MatchAsync(ctx context.Context, mc purekit.MatchContext) [
 		})
 	}
 	return out
+}
+
+func (p *Plugin) launcherFileActions(hit engine.SearchResult) []purekit.MatchAction {
+	targetPath := hit.FullPath
+	actions := make([]purekit.MatchAction, 0, 9)
+	actions = append(actions, purekit.MatchAction{
+		ID:       "open",
+		Label:    i18n.S("打开", "Open"),
+		Shortcut: "Enter",
+		Icon:     pureui.IconExternalLink,
+		Execute: func(_ context.Context) error {
+			return p.SmartOpen(targetPath)
+		},
+	})
+	p.mu.RLock()
+	h := p.host
+	p.mu.RUnlock()
+	if hit.Category == engine.CatImage && h != nil && h.Bus() != nil {
+		actions = append(actions, purekit.MatchAction{
+			ID:    "preview",
+			Label: i18n.S("空格预览", "Quick Preview"),
+			Icon:  pureui.IconEye,
+			Execute: func(_ context.Context) error {
+				return p.QuickPreview(targetPath)
+			},
+		})
+	}
+	actions = append(actions, purekit.MatchAction{
+		ID:       "reveal",
+		Label:    i18n.S("在资源管理器中定位", "Reveal in Explorer"),
+		Shortcut: "Ctrl+Enter",
+		Icon:     pureui.IconFolder,
+		Execute: func(_ context.Context) error {
+			if p.headless() {
+				return nil
+			}
+			return platform.RevealInFolder(targetPath)
+		},
+	})
+	actions = append(actions, purekit.MatchAction{Separator: true})
+	actions = append(actions, purekit.MatchAction{
+		ID:       "copy-path",
+		Label:    i18n.S("复制完整路径", "Copy Full Path"),
+		Shortcut: "Ctrl+Shift+C",
+		Icon:     pureui.IconCopy,
+		Execute: func(_ context.Context) error {
+			return p.CopyPathToClipboard(targetPath)
+		},
+	})
+	actions = append(actions, purekit.MatchAction{
+		ID:       "copy-file",
+		Label:    i18n.S("复制文件", "Copy File"),
+		Shortcut: "Ctrl+C",
+		Icon:     pureui.IconFiles,
+		Execute: func(_ context.Context) error {
+			return p.CopyFileToClipboard(targetPath)
+		},
+	})
+	if isExecutablePath(targetPath) {
+		actions = append(actions, purekit.MatchAction{
+			ID:    "admin",
+			Label: i18n.S("以管理员身份运行", "Run as Administrator"),
+			Icon:  pureui.IconShield,
+			Execute: func(_ context.Context) error {
+				return p.RunAsAdmin(targetPath)
+			},
+		})
+	}
+	actions = append(actions, purekit.MatchAction{Separator: true})
+	actions = append(actions, purekit.MatchAction{
+		ID:    "props",
+		Label: i18n.S("属性", "Properties"),
+		Icon:  pureui.IconInfo,
+		Execute: func(_ context.Context) error {
+			if p.headless() {
+				return nil
+			}
+			return platform.ShowFileProperties(0, targetPath)
+		},
+	})
+	return actions
 }
 
 func categoryShortLabel(cat engine.Category) string {

@@ -36,6 +36,7 @@ type LauncherItem struct {
 	Icon     *ui.SVG
 	Score    int
 	IsMatch  bool
+	Actions  []purekit.MatchAction
 	Run      func(context.Context) error
 }
 
@@ -299,6 +300,7 @@ func appendLauncherMatchResults(candidates []rankedLauncherItem, seq int, q stri
 				Icon:     icon,
 				Score:    score,
 				IsMatch:  true,
+				Actions:  res.Actions,
 				Run:      res.Execute,
 			},
 		})
@@ -616,6 +618,10 @@ type launcherView struct {
 	items    []LauncherItem
 	selected int
 
+	menuOpen     bool
+	menuSelected int
+	menuItemID   string
+
 	search    ui.Handle
 	list      ui.ListState
 	needFocus bool
@@ -650,6 +656,9 @@ func (l *launcherView) cancelAsync() {
 }
 
 func (l *launcherView) refresh() {
+	l.menuOpen = false
+	l.menuItemID = ""
+	l.menuSelected = 0
 	l.ctx.Query = l.query
 	if l.app == nil || l.app.headless {
 		if l.app != nil {
@@ -725,8 +734,15 @@ func (l *launcherView) startAsyncQuery(gen uint64) {
 			l.items = l.app.queryLauncherMerged(l.ctx, false, results)
 			if len(l.items) == 0 {
 				l.selected = -1
+				l.menuOpen = false
+				l.menuItemID = ""
 			} else if l.selected < 0 || l.selected >= len(l.items) {
 				l.selected = 0
+				l.menuOpen = false
+				l.menuItemID = ""
+			} else if l.menuOpen && l.items[l.selected].ID != l.menuItemID {
+				l.menuOpen = false
+				l.menuItemID = ""
 			}
 			l.invalidate()
 		})
@@ -778,8 +794,16 @@ func (l *launcherView) execute(idx int) {
 	if l.closed || idx < 0 || idx >= len(l.items) {
 		return
 	}
-	run := l.items[idx].Run
+	l.runAndClose(l.items[idx].Run)
+}
+
+func (l *launcherView) runAndClose(run func(context.Context) error) {
+	if l.closed {
+		return
+	}
 	l.executing = true
+	l.menuOpen = false
+	l.menuItemID = ""
 	l.closeWindow()
 	if run == nil {
 		return
@@ -793,11 +817,111 @@ func (l *launcherView) execute(idx int) {
 	})
 }
 
+func (l *launcherView) selectedActions() []purekit.MatchAction {
+	if l.selected < 0 || l.selected >= len(l.items) {
+		return nil
+	}
+	return l.items[l.selected].Actions
+}
+
+func firstSelectableAction(actions []purekit.MatchAction) int {
+	for i, a := range actions {
+		if !a.Separator && a.Execute != nil {
+			return i
+		}
+	}
+	return -1
+}
+
+func (l *launcherView) openActionMenu(idx int) bool {
+	if l.closed || idx < 0 || idx >= len(l.items) {
+		return false
+	}
+	first := firstSelectableAction(l.items[idx].Actions)
+	if first < 0 {
+		return false
+	}
+	l.selected = idx
+	l.menuOpen = true
+	l.menuSelected = first
+	l.menuItemID = l.items[idx].ID
+	l.invalidate()
+	return true
+}
+
+func (l *launcherView) closeActionMenu() {
+	if !l.menuOpen {
+		return
+	}
+	l.menuOpen = false
+	l.menuItemID = ""
+	l.menuSelected = 0
+	l.needFocus = true
+	l.invalidate()
+}
+
+func (l *launcherView) moveActionMenuSelection(delta int) {
+	actions := l.selectedActions()
+	if len(actions) == 0 {
+		return
+	}
+	n := len(actions)
+	cur := l.menuSelected
+	if cur < 0 || cur >= n {
+		cur = firstSelectableAction(actions)
+		if cur < 0 {
+			return
+		}
+		l.menuSelected = cur
+		l.invalidate()
+		return
+	}
+	for step := 1; step <= n; step++ {
+		next := (cur + delta*step) % n
+		if next < 0 {
+			next += n
+		}
+		if !actions[next].Separator && actions[next].Execute != nil {
+			l.menuSelected = next
+			l.invalidate()
+			return
+		}
+	}
+}
+
+func (l *launcherView) executeActionMenu(actionIdx int) bool {
+	actions := l.selectedActions()
+	if l.closed || actionIdx < 0 || actionIdx >= len(actions) {
+		return false
+	}
+	act := actions[actionIdx]
+	if act.Separator || act.Execute == nil {
+		return false
+	}
+	l.runAndClose(act.Execute)
+	return true
+}
+
+func (l *launcherView) executeItemAction(itemIdx int, actionID string) bool {
+	if l.closed || itemIdx < 0 || itemIdx >= len(l.items) {
+		return false
+	}
+	for _, act := range l.items[itemIdx].Actions {
+		if !act.Separator && act.ID == actionID && act.Execute != nil {
+			l.runAndClose(act.Execute)
+			return true
+		}
+	}
+	return false
+}
+
 func (l *launcherView) closeWindow() {
 	if l.closed {
 		return
 	}
 	l.closed = true
+	l.menuOpen = false
+	l.menuItemID = ""
 	l.cancelAsync()
 	if l.app != nil && l.app.launcherView == l {
 		l.app.launcherView = nil
@@ -834,21 +958,59 @@ func (l *launcherView) hasContext() bool {
 func (l *launcherView) view(c *ui.Context) {
 	pal := pureui.ApplyTheme(c)
 
-	if c.Shortcut(0, ui.KeyEscape) {
-		l.closeWindow()
-		return
-	}
-	if c.Shortcut(0, ui.KeyUp) {
-		l.moveSelection(-1)
-	}
-	if c.Shortcut(0, ui.KeyDown) {
-		l.moveSelection(1)
-	}
-	quickKeys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
-	for i, key := range quickKeys {
-		if i < len(l.items) && c.Shortcut(ui.Cmd, key) {
-			l.execute(i)
+	if l.menuOpen {
+		switch {
+		case c.Shortcut(0, ui.KeyEscape), c.Shortcut(ui.Alt, ui.KeyEnter):
+			l.closeActionMenu()
+		case c.Shortcut(0, ui.KeyUp):
+			l.moveActionMenuSelection(-1)
+		case c.Shortcut(0, ui.KeyDown):
+			l.moveActionMenuSelection(1)
+		case c.Shortcut(0, ui.KeyEnter):
+			l.executeActionMenu(l.menuSelected)
 			return
+		}
+	} else {
+		if c.Shortcut(0, ui.KeyEscape) {
+			if l.query != "" {
+				l.query = ""
+				l.refresh()
+				l.needFocus = true
+				l.invalidate()
+			} else {
+				l.closeWindow()
+				return
+			}
+		}
+		altEnter := c.Shortcut(ui.Alt, ui.KeyEnter)
+		ctrlEnter := c.Shortcut(ui.Cmd, ui.KeyEnter)
+		ctrlShiftC := c.Shortcut(ui.Cmd|ui.Shift, ui.KeyC)
+		switch {
+		case altEnter:
+			l.openActionMenu(l.selected)
+		case ctrlEnter:
+			if l.executeItemAction(l.selected, "reveal") {
+				return
+			}
+		case ctrlShiftC:
+			if l.executeItemAction(l.selected, "copy-path") {
+				return
+			}
+		}
+		if !l.menuOpen {
+			if c.Shortcut(0, ui.KeyUp) {
+				l.moveSelection(-1)
+			}
+			if c.Shortcut(0, ui.KeyDown) {
+				l.moveSelection(1)
+			}
+			quickKeys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8, ui.Key9}
+			for i, key := range quickKeys {
+				if i < len(l.items) && c.Shortcut(ui.Cmd, key) {
+					l.execute(i)
+					return
+				}
+			}
 		}
 	}
 
@@ -869,10 +1031,18 @@ func (l *launcherView) view(c *ui.Context) {
 		// Seamless command search header
 		ui.Row(c).Height(54).Padding(10, 14).Gap(10).AlignItems(ui.Center).
 			Background(headerBg).DragWindow().Children(func() {
-			field := ui.SearchField(c, &l.query).
+			ui.Icon(c, pureui.IconSearch).Size(16, 16).TextColor(pal.TextMuted).Shrink(0)
+			field := ui.TextInputBase(c, &l.query).
 				Placeholder(i18n.S("搜索插件功能、剪贴板或全盘文件（f 关键词）…", "Search actions, clipboard, or files (f query)…")).
+				Label(i18n.S("搜索", "Search")).
 				Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).
-				Grow(1).MinWidth(120).Bind(&l.search)
+				Grow(1).MinWidth(120).Bind(&l.search).
+				OnTextKey(func(k ui.TextKey) bool {
+					if !l.menuOpen && k.Mods == (ui.Cmd|ui.Shift) && k.Key == ui.KeyC {
+						return l.executeItemAction(l.selected, "copy-path")
+					}
+					return false
+				})
 			if l.needFocus {
 				l.search.Focus()
 				l.needFocus = false
@@ -881,7 +1051,11 @@ func (l *launcherView) view(c *ui.Context) {
 				l.refresh()
 			}
 			if field.Submitted() {
-				l.execute(l.selected)
+				if l.menuOpen {
+					l.executeActionMenu(l.menuSelected)
+				} else {
+					l.execute(l.selected)
+				}
 				return
 			}
 			if l.query != "" {
@@ -936,12 +1110,17 @@ func (l *launcherView) view(c *ui.Context) {
 					l.selected = 0
 				}
 				if list.Submitted() {
-					l.execute(l.selected)
+					if l.menuOpen {
+						l.executeActionMenu(l.menuSelected)
+					} else {
+						l.execute(l.selected)
+					}
+					return
 				}
 			})
 		})
 
-		if !l.closed && !l.executing && c.Shortcut(0, ui.KeyEnter) {
+		if !l.closed && !l.executing && !l.menuOpen && c.Shortcut(0, ui.KeyEnter) {
 			l.execute(l.selected)
 			return
 		}
@@ -949,9 +1128,102 @@ func (l *launcherView) view(c *ui.Context) {
 		// Footer bar
 		ui.Box(c).Height(1).FillWidth().Background(pal.Border)
 		ui.Row(c).Height(32).Padding(0, 14).Gap(8).AlignItems(ui.Center).Background(pal.SidebarBg).Children(func() {
-			ui.Text(c, i18n.S("↑↓ 选择 · Enter 执行 · Ctrl+1–9 快捷执行 · Esc 关闭", "↑↓ Select · Enter Run · Ctrl+1–9 Quick Run · Esc Close")).
+			hint := i18n.S("↑↓ 选择 · Enter 执行 · Ctrl+1–9 快捷执行 · Esc 关闭", "↑↓ Select · Enter Run · Ctrl+1–9 Quick Run · Esc Close")
+			if l.menuOpen {
+				hint = i18n.S("↑↓ 选择操作 · Enter 执行 · Esc 返回", "↑↓ Select Action · Enter Run · Esc Back")
+			} else if firstSelectableAction(l.selectedActions()) >= 0 {
+				hint = i18n.S("↑↓ 选择 · Enter 打开 · Alt+Enter 操作 · Ctrl+Enter 定位 · Esc 关闭", "↑↓ Select · Enter Open · Alt+Enter Actions · Ctrl+Enter Reveal · Esc Close")
+			}
+			ui.Text(c, hint).
 				FontSize(10.5).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0)
 			pureui.PillBadge(c, i18n.F("%d 项", "%d items", len(l.items)), pal.TextMuted, pal.ControlBg)
+		})
+	})
+
+	if l.menuOpen {
+		l.renderActionMenu(c, pal)
+	}
+}
+
+func (l *launcherView) renderActionMenu(c *ui.Context, pal pureui.Palette) {
+	if l.selected < 0 || l.selected >= len(l.items) {
+		l.menuOpen = false
+		return
+	}
+	item := l.items[l.selected]
+	actions := item.Actions
+	if firstSelectableAction(actions) < 0 {
+		l.menuOpen = false
+		return
+	}
+	shadowCol := ui.RGBA(0, 0, 0, 0.36)
+	if !pal.Dark {
+		shadowCol = ui.RGBA(15, 23, 42, 0.16)
+	}
+	ui.Overlay(c, func() {
+		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Children(func() {
+			// Full-window backdrop captures outside clicks to dismiss the action menu.
+			ui.ButtonBase(c.Key("launcher-menu-backdrop")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+				Background(ui.Transparent).FocusRing(false).Label(i18n.S("关闭操作菜单", "Close actions menu")).
+				OnClick(func() {
+					l.closeActionMenu()
+				})
+
+			ui.Column(c.Key("launcher-action-menu")).Absolute().Right(12).Bottom(40).Width(256).
+				Padding(5).Gap(2).Radius(10).Background(pal.BgSolid).
+				Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).
+				Shadow(0, 12, 32, 0, shadowCol).Children(func() {
+				ui.Row(c).Padding(4, 9, 5, 9).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, truncateLauncherMiddle(item.Title, 28)).
+						FontSize(10.5).FontWeight(600).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0)
+				})
+				ui.Box(c).Height(1).FillWidth().Background(pal.Border).Margin(0, 4, 2, 4)
+
+				for i, act := range actions {
+					i := i
+					act := act
+					if act.Separator {
+						ui.Box(c.Key(fmt.Sprintf("act-sep-%d", i))).Height(1).FillWidth().
+							Background(pal.Border).Margin(3, 6)
+						continue
+					}
+					if act.Execute == nil {
+						continue
+					}
+					active := i == l.menuSelected
+					row := ui.ButtonBase(c.Key(fmt.Sprintf("act-%d", i))).FillWidth().Height(30).
+						Padding(0, 9).Gap(8).Radius(6).AlignItems(ui.Center).Label(act.Label).
+						FocusRing(false).Transition(pureui.HoverTransition)
+					bg := ui.Transparent
+					fg := pal.Text
+					iconFg := pal.TextSecondary
+					if active {
+						bg = pal.CardActive
+						iconFg = pal.Accent
+						if pal.Dark {
+							iconFg = pal.AccentHover
+						}
+					} else if row.Hovered() {
+						bg = pal.CardActive
+						l.menuSelected = i
+					}
+					row.Background(bg)
+					row.Children(func() {
+						if act.Icon != nil {
+							ui.Icon(c, act.Icon).Size(14, 14).TextColor(iconFg).Shrink(0)
+						} else {
+							ui.Box(c).Size(14, 14).Shrink(0)
+						}
+						ui.Text(c, act.Label).FontSize(12).FontWeight(500).SingleLine().TextColor(fg).Grow(1).MinWidth(0)
+						if act.Shortcut != "" {
+							ui.Text(c, act.Shortcut).FontSize(10).SingleLine().TextColor(pal.TextMuted).Shrink(0)
+						}
+					})
+					row.OnClick(func() {
+						l.executeActionMenu(i)
+					})
+				}
+			})
 		})
 	})
 }
@@ -1005,7 +1277,10 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 		bg = pal.CardHover
 	}
 	r.Background(bg)
-	if r.Clicked() {
+	if r.RightClicked() && len(item.Actions) > 0 {
+		l.selected = idx
+		l.openActionMenu(idx)
+	} else if r.Clicked() {
 		l.selected = idx
 		l.execute(idx)
 		return

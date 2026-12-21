@@ -86,6 +86,17 @@ type MatchContext struct {
 	ActiveApp     string
 }
 
+// MatchAction represents one secondary action displayed in a launcher
+// result's context menu (opened via right-click or Alt+Enter).
+type MatchAction struct {
+	ID        string
+	Label     string
+	Shortcut  string
+	Icon      *mygoui.SVG
+	Separator bool
+	Execute   func(ctx context.Context) error
+}
+
 // MatchResult represents one scored item returned by a Matcher for the launcher.
 type MatchResult struct {
 	FeatureID string
@@ -98,6 +109,7 @@ type MatchResult struct {
 	Shortcut  string
 	Icon      *mygoui.SVG
 	Input     ActionInput
+	Actions   []MatchAction
 	Execute   func(ctx context.Context) error
 }
 

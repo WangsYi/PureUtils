@@ -305,6 +305,42 @@ func TestPluginHotkeysTrayCLIBusRoutingAndLauncherMatcher(t *testing.T) {
 	if !hits[0].PreScored || hits[len(hits)-1].FeatureID != "purefind.open_more" || hits[len(hits)-1].Shortcut != "Ctrl+Alt+F" {
 		t.Fatalf("unexpected last launcher item: %+v", hits[len(hits)-1])
 	}
+	actionIDs := make([]string, 0, len(hits[0].Actions))
+	for _, act := range hits[0].Actions {
+		if !act.Separator {
+			actionIDs = append(actionIDs, act.ID)
+		}
+	}
+	for _, wantID := range []string{"open", "reveal", "copy-path", "copy-file", "props"} {
+		found := false
+		for _, gotID := range actionIDs {
+			if gotID == wantID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("launcher file hit missing action %q; got %v", wantID, actionIDs)
+		}
+	}
+	if len(hits[len(hits)-1].Actions) != 0 {
+		t.Fatalf("expected open_more entry to have no file context actions, got %+v", hits[len(hits)-1].Actions)
+	}
+	for _, act := range hits[0].Actions {
+		switch act.ID {
+		case "copy-path":
+			if err := act.Execute(context.Background()); err != nil {
+				t.Fatalf("copy-path action failed: %v", err)
+			}
+		case "copy-file":
+			if err := act.Execute(context.Background()); err != nil {
+				t.Fatalf("copy-file action failed: %v", err)
+			}
+		}
+	}
+	if len(h.clip.texts) != 2 || len(h.clip.files) != 2 {
+		t.Fatalf("expected launcher file actions to copy path & file, got texts=%v files=%v", h.clip.texts, h.clip.files)
+	}
 
 	// Empty query returns nil, and CLI --find opens search window pre-filled.
 	if empty := m.MatchAsync(context.Background(), purekit.MatchContext{Query: ""}); len(empty) != 0 {

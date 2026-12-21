@@ -6,12 +6,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
 	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
+	"pureutils/pkg/purekit/i18n"
+	pureui "pureutils/pkg/purekit/ui"
 )
 
 func hasLauncherItem(items []LauncherItem, pluginID, titleSub string) bool {
@@ -401,5 +405,186 @@ func TestLauncherAsyncContextMergeGuard(t *testing.T) {
 	lv2.mergeAsyncContext([]string{`D:\docs\closed.zip`}, nil)
 	if lv2.hasContext() {
 		t.Fatal("expected async merge ignored when closed")
+	}
+}
+
+func TestLauncherFileActionsAndAltEnterMenu(t *testing.T) {
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	var calls []string
+	newView := func() *launcherView {
+		lv := &launcherView{
+			needFocus: true,
+			selected:  0,
+			items: []LauncherItem{{
+				ID:       "purefind.hit:demo.txt",
+				PluginID: "purefind",
+				Title:    "demo.txt",
+				Subtitle: `D:\Work`,
+				Badge:    i18n.S("文档", "Doc"),
+				Icon:     pureui.IconFileText,
+				IsMatch:  true,
+				Run: func(context.Context) error {
+					calls = append(calls, "open")
+					return nil
+				},
+				Actions: []purekit.MatchAction{
+					{
+						ID:       "open",
+						Label:    i18n.S("打开", "Open"),
+						Shortcut: "Enter",
+						Icon:     pureui.IconExternalLink,
+						Execute: func(context.Context) error {
+							calls = append(calls, "act:open")
+							return nil
+						},
+					},
+					{Separator: true},
+					{
+						ID:       "reveal",
+						Label:    i18n.S("在资源管理器中定位", "Reveal in Explorer"),
+						Shortcut: "Ctrl+Enter",
+						Icon:     pureui.IconFolder,
+						Execute: func(context.Context) error {
+							calls = append(calls, "act:reveal")
+							return nil
+						},
+					},
+					{
+						ID:       "copy-path",
+						Label:    i18n.S("复制完整路径", "Copy Full Path"),
+						Shortcut: "Ctrl+Shift+C",
+						Icon:     pureui.IconCopy,
+						Execute: func(context.Context) error {
+							calls = append(calls, "act:copy-path")
+							return nil
+						},
+					},
+				},
+			}},
+		}
+		return lv
+	}
+
+	// 1. Plain Enter opens primary action.
+	i18n.SetPreference(i18n.PrefZH)
+	i18n.Set(i18n.LangZH)
+	calls = nil
+	lvOpen := newView()
+	ttOpen := ui.NewTester(lvOpen.view, launcherWidth, launcherHeight)
+	ttOpen.SetVibrancy(true)
+	ttOpen.SetDark(true)
+	ttOpen.Frame()
+	ttOpen.Key(0, ui.KeyEnter)
+	ttOpen.Frame()
+	if !lvOpen.closed || len(calls) != 1 || calls[0] != "open" {
+		t.Fatalf("Enter open: closed=%v calls=%v, want closed=true calls=[open]", lvOpen.closed, calls)
+	}
+
+	// 2. Alt+Enter opens action menu, Down skips separator, Esc closes menu only,
+	// and Enter executes the selected action.
+	calls = nil
+	lv := newView()
+	tt := ui.NewTester(lv.view, launcherWidth, launcherHeight)
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			tt.SetDark(dark)
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+		}
+	}
+	tt.SetVibrancy(true)
+	tt.SetDark(true)
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("Alt+Enter 操作") {
+		t.Fatalf("expected footer hint with Alt+Enter 操作, got %v", tt.Texts())
+	}
+
+	tt.Key(ui.Alt, ui.KeyEnter)
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if lv.closed || !lv.menuOpen || len(calls) != 0 {
+		t.Fatalf("Alt+Enter should open menu without executing: closed=%v menuOpen=%v calls=%v", lv.closed, lv.menuOpen, calls)
+	}
+	if !tt.HasText("在资源管理器中定位") || !tt.HasText("复制完整路径") {
+		t.Fatalf("action menu missing expected items: %v", tt.Texts())
+	}
+
+	// Down must skip separator (index 1) and move to reveal (index 2).
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if lv.selected != 0 || lv.menuSelected != 2 {
+		t.Fatalf("menu Down: selected=%d menuSelected=%d, want 0, 2", lv.selected, lv.menuSelected)
+	}
+
+	// Esc closes only the menu, leaving launcher open.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if lv.closed || lv.menuOpen {
+		t.Fatalf("Esc in menu should close menu only: closed=%v menuOpen=%v", lv.closed, lv.menuOpen)
+	}
+
+	// Reopen menu, select reveal, press Enter.
+	tt.Key(ui.Alt, ui.KeyEnter)
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !lv.closed || len(calls) != 1 || calls[0] != "act:reveal" {
+		t.Fatalf("menu Enter reveal: closed=%v calls=%v, want closed=true calls=[act:reveal]", lv.closed, calls)
+	}
+
+	// 3. Direct shortcuts: Ctrl+Enter reveals, Ctrl+Shift+C copies path.
+	calls = nil
+	lvReveal := newView()
+	ttReveal := ui.NewTester(lvReveal.view, launcherWidth, launcherHeight)
+	ttReveal.Frame()
+	ttReveal.Key(ui.Cmd, ui.KeyEnter)
+	ttReveal.Frame()
+	if !lvReveal.closed || len(calls) != 1 || calls[0] != "act:reveal" {
+		t.Fatalf("Ctrl+Enter reveal: closed=%v calls=%v, want closed=true calls=[act:reveal]", lvReveal.closed, calls)
+	}
+
+	calls = nil
+	lvCopy := newView()
+	ttCopy := ui.NewTester(lvCopy.view, launcherWidth, launcherHeight)
+	ttCopy.Frame()
+	ttCopy.Key(ui.Cmd|ui.Shift, ui.KeyC)
+	ttCopy.Frame()
+	if !lvCopy.closed || len(calls) != 1 || calls[0] != "act:copy-path" {
+		t.Fatalf("Ctrl+Shift+C copy-path: closed=%v calls=%v, want closed=true calls=[act:copy-path]", lvCopy.closed, calls)
+	}
+
+	// 4. EN layout renders action menu with zero Han characters across Mica & fallback.
+	i18n.SetPreference(i18n.PrefEN)
+	i18n.Set(i18n.LangEN)
+	lvEN := newView()
+	ttEN := ui.NewTester(lvEN.view, launcherWidth, launcherHeight)
+	for _, vibrant := range []bool{true, false} {
+		ttEN.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			ttEN.SetDark(dark)
+			ttEN.Advance(500 * time.Millisecond)
+			ttEN.Frame()
+			lvEN.openActionMenu(0)
+			ttEN.Advance(500 * time.Millisecond)
+			ttEN.Frame()
+			for _, txt := range ttEN.Texts() {
+				for _, r := range txt {
+					if unicode.Is(unicode.Han, r) {
+						t.Fatalf("EN action menu contains Han text %q (vibrant=%v dark=%v)", txt, vibrant, dark)
+					}
+				}
+			}
+			lvEN.closeActionMenu()
+		}
 	}
 }
