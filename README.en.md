@@ -81,8 +81,8 @@ Screenshot & Pinning · Screen Recording · Clipboard History · Image & Video B
 ## Installation
 
 - Download the installer that fits your setup from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases):
-  - **Standard Installer** `PureUtils-1.11.2-setup.exe` — lightweight modular package bundling the core binaries, trimmed `libmpv-2.dll`, `pureimage_codecs.dll`, and `purerecord_engine.dll`.
-  - **All-in-One Offline Bundle** `PureUtils-1.11.2-setup-full.exe` — zero-extra-download offline installer additionally bundling the `PP-OCRv5` enhanced OCR engine and signed `PawnIO` sensor driver + modules.
+  - **Standard Installer** `PureUtils-1.11.3-setup.exe` — lightweight modular package bundling the core binaries, trimmed `libmpv-2.dll`, `pureimage_codecs.dll`, and `purerecord_engine.dll`.
+  - **All-in-One Offline Bundle** `PureUtils-1.11.3-setup-full.exe` — zero-extra-download offline installer additionally bundling the `PP-OCRv5` enhanced OCR engine and signed `PawnIO` sensor driver + modules.
 - Installs per-user (`%LOCALAPPDATA%\Programs\PureUtils`, no UAC required) with customizable components: **Full Suite / PureShot+PureClip / PureImage only / PureVideo only / PureZip only**, `PureRecord`, `PureMonitor`, `PureFind`, `PureTune`, Explorer context menus, and HKCU file associations.
 
 ---
