@@ -2,8 +2,10 @@ package host
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -856,10 +858,22 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 
 		if snap.Release != nil && strings.TrimSpace(snap.Release.Body) != "" &&
 			(snap.Status == UpdateAvailable || snap.Status == UpdateDownloading || snap.Status == UpdateReady) {
-			notes := truncateUpdateNotes(snap.Release.Body, 240)
-			ui.Column(c).FillWidth().Padding(8, 10).Radius(8).Background(pal.Bg).Children(func() {
-				ui.Text(c, notes).FontSize(11.5).TextColor(pal.TextSecondary)
-			})
+			highlights, totalHighlights := summarizeUpdateNotes(snap.Release.Body, i18n.Current() == i18n.LangEN, 3)
+			if len(highlights) > 0 {
+				ui.Column(c).FillWidth().Padding(10, 12).Gap(5).Radius(8).
+					Background(pal.BgInset).Border(1, pal.Border).Children(func() {
+					for _, item := range highlights {
+						ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Start).Children(func() {
+							ui.Box(c).Size(4, 4).Radius(2).Margin(6, 0, 0, 0).Background(pal.Accent).Shrink(0)
+							ui.Text(c, item).FontSize(11.5).LineHeight(1.45).TextColor(pal.TextSecondary).Grow(1).MinWidth(0)
+						})
+					}
+					if extra := totalHighlights - len(highlights); extra > 0 {
+						ui.Text(c, i18n.F("另有 %d 项变更，点击「查看详情」查看完整说明", "%d more change(s) — click View Details for full notes", extra)).
+							FontSize(10.5).TextColor(pal.TextMuted).Padding(2, 0, 0, 11)
+					}
+				})
+			}
 		}
 
 		if snap.Status == UpdateDownloading {
@@ -903,11 +917,13 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 				})
 				if snap.Release != nil && snap.Release.HTMLURL != "" {
 					urlStr := snap.Release.HTMLURL
-					ui.Button(c, i18n.S("查看发布页", "Release Notes")).OnClick(func() {
-						if !h.app.headless {
-							_ = mygo.Shell.OpenExternal(urlStr)
-						}
-					}).Border(0, ui.Transparent)
+					ui.Button(c, i18n.S("查看详情", "View Details")).
+						Tooltip(i18n.S("打开 GitHub Release 完整更新说明", "Open full release notes on GitHub")).
+						OnClick(func() {
+							if !h.app.headless {
+								_ = mygo.Shell.OpenExternal(urlStr)
+							}
+						}).Border(0, ui.Transparent)
 				}
 			case UpdateAvailable:
 				ui.PrimaryButton(c, i18n.S("下载更新", "Download Update")).OnClick(func() {
@@ -929,11 +945,13 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 				}
 				if snap.Release != nil && snap.Release.HTMLURL != "" {
 					urlStr := snap.Release.HTMLURL
-					ui.Button(c, i18n.S("查看发布页", "Release Notes")).OnClick(func() {
-						if !h.app.headless {
-							_ = mygo.Shell.OpenExternal(urlStr)
-						}
-					}).Border(0, ui.Transparent)
+					ui.Button(c, i18n.S("查看详情", "View Details")).
+						Tooltip(i18n.S("打开 GitHub Release 完整更新说明", "Open full release notes on GitHub")).
+						OnClick(func() {
+							if !h.app.headless {
+								_ = mygo.Shell.OpenExternal(urlStr)
+							}
+						}).Border(0, ui.Transparent)
 				}
 				ui.Button(c, i18n.S("重新检查", "Recheck")).OnClick(func() {
 					h.app.CheckForUpdatesWithConfig(h.draftUpdateConfig(), true)
@@ -1375,15 +1393,133 @@ func updateChannelFromIndex(idx int) string {
 	return UpdateChannelStable
 }
 
-func truncateUpdateNotes(body string, maxRunes int) string {
-	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(body), "\r\n", "\n"), "\n")
-	if len(lines) > 6 {
-		lines = append(lines[:6], "…")
+var (
+	mdLinkPattern     = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+	mdBoldLeadPattern = regexp.MustCompile(`^\*\*([^*]+)\*\*\s*[:：\-—]\s*(.+)$`)
+	mdListLeadPattern = regexp.MustCompile(`^(?:[-*•]|\d+\.)\s+`)
+)
+
+// summarizeUpdateNotes extracts up to maxItems short, clean, single-language
+// highlight lines from a GitHub Release markdown body, skipping alert callouts,
+// HTML comments, and installer/checksum footers.
+func summarizeUpdateNotes(body string, isEN bool, maxItems int) ([]string, int) {
+	if maxItems <= 0 {
+		maxItems = 3
 	}
-	s := strings.Join(lines, "\n")
-	r := []rune(s)
-	if len(r) > maxRunes {
-		return string(r[:maxRunes]) + "…"
+	normalized := strings.ReplaceAll(strings.TrimSpace(body), "\r\n", "\n")
+	if normalized == "" {
+		return nil, 0
 	}
-	return s
+
+	var zhItems, enItems []string
+	inComment := false
+	for _, rawLine := range strings.Split(normalized, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "<!--") {
+			if !strings.Contains(line, "-->") {
+				inComment = true
+			}
+			continue
+		}
+		if inComment {
+			if strings.Contains(line, "-->") {
+				inComment = false
+			}
+			continue
+		}
+		// Skip blockquote callouts ([!NOTE] / beta disclaimer), headings, and rules.
+		if strings.HasPrefix(line, ">") || strings.HasPrefix(line, "#") || isMarkdownRule(line) {
+			continue
+		}
+		// Skip installer asset / checksum / changelog footer lines.
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "sha-256") ||
+			strings.Contains(lower, "setup.exe") ||
+			strings.Contains(lower, "setup-full.exe") ||
+			strings.Contains(lower, "**changelog**") ||
+			strings.HasPrefix(lower, "changelog:") ||
+			(strings.Contains(lower, "https://github.com/") && strings.Contains(lower, "/compare/")) {
+			continue
+		}
+
+		if mdListLeadPattern.MatchString(line) {
+			line = mdListLeadPattern.ReplaceAllString(line, "")
+		}
+		// Prefer the bold lead-in headline so each line stays short and scannable.
+		if m := mdBoldLeadPattern.FindStringSubmatch(line); len(m) == 3 {
+			line = m[1]
+		}
+		line = cleanMarkdownInline(line)
+		if line == "" {
+			continue
+		}
+		line = trimSummaryLine(line, 64)
+		if containsHan(line) {
+			zhItems = append(zhItems, line)
+		} else {
+			enItems = append(enItems, line)
+		}
+	}
+
+	chosen := zhItems
+	if isEN {
+		if len(enItems) > 0 {
+			chosen = enItems
+		}
+	} else if len(zhItems) == 0 {
+		chosen = enItems
+	}
+	total := len(chosen)
+	if total == 0 {
+		return nil, 0
+	}
+	if total > maxItems {
+		return chosen[:maxItems], total
+	}
+	return chosen, total
+}
+
+func isMarkdownRule(line string) bool {
+	if len(line) < 3 {
+		return false
+	}
+	ch := line[0]
+	if ch != '-' && ch != '*' && ch != '_' {
+		return false
+	}
+	for i := 0; i < len(line); i++ {
+		if line[i] != ch && line[i] != ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+func cleanMarkdownInline(s string) string {
+	s = mdLinkPattern.ReplaceAllString(s, "$1")
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "__", "")
+	s = strings.ReplaceAll(s, "`", "")
+	s = strings.ReplaceAll(s, "*", "")
+	return strings.TrimSpace(s)
+}
+
+func trimSummaryLine(s string, maxRunes int) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) <= maxRunes {
+		return string(r)
+	}
+	return strings.TrimSpace(string(r[:maxRunes])) + "…"
+}
+
+func containsHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
 }
