@@ -68,8 +68,8 @@ Capture · Record · Clipboard · Image · Video · Archive · Monitor · Search
 
 Download from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases) (per-user install, no UAC required; pick modules, context menus, and associations):
 
-- **Standard Installer** `PureUtils-1.13.0-setup.exe`: core binaries plus bundled `libmpv-2.dll`, `pureimage_codecs.dll`, and `purerecord_engine.dll`.
-- **All-in-One Offline Bundle** `PureUtils-1.13.0-setup-full.exe`: additionally bundles `PP-OCRv5` and signed `PawnIO` sensor modules.
+- **Standard Installer** `PureUtils-1.13.1-setup.exe`: core binaries plus bundled `libmpv-2.dll`, `pureimage_codecs.dll`, and `purerecord_engine.dll`.
+- **All-in-One Offline Bundle** `PureUtils-1.13.1-setup-full.exe`: additionally bundles `PP-OCRv5` and signed `PawnIO` sensor modules.
 
 ## Default Shortcuts
 
