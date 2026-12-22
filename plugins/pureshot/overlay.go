@@ -1777,20 +1777,26 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 
 			ui.Box(c).Width(1).Height(20).Background(pal.HudDivider)
 
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				s.actionPill(c, pureui.IconScrollLong, i18n.S("长截图", "Scroll"), i18n.S("滚动长截图 (L)", "Scrolling capture (L)"), false, pal, s.startScrollFromSelection)
-				s.actionPill(c, pureui.IconScanText, i18n.S("提取文字", "OCR"), i18n.S("提取选中区域文字 (O)", "Extract text from selection (O)"), false, pal, s.startOCRFromSelection)
-				s.actionPill(c, pureui.IconQRCode, i18n.S("扫码", "QR"), i18n.S("识别选中区域二维码 (Q)", "Scan QR code in selection (Q)"), false, pal, s.startQRFromSelection)
-				pureui.HudIconButton(c, pureui.IconPipette, i18n.S("取色笔", "Color Picker"), i18n.S("取色笔 (I) · C 复制 · Tab 切换格式", "Color picker (I) · C copy · Tab format"), s.pickingColor, false, false, pal).
-					OnClick(s.toggleColorPicker)
+			ui.Row(c).Padding(3).Gap(2).Radius(10).Background(pal.HudWell).AlignItems(ui.Center).Children(func() {
+				pureui.HudIconButton(c, pureui.IconScrollLong, i18n.S("长截图", "Scroll"), i18n.S("滚动长截图 (L)", "Scrolling capture (L)"), false, false, false, pal).OnClick(s.startScrollFromSelection)
+				pureui.HudIconButton(c, pureui.IconScanText, i18n.S("提取文字", "OCR"), i18n.S("提取选中区域文字 (O)", "Extract text from selection (O)"), false, false, false, pal).OnClick(s.startOCRFromSelection)
+				pureui.HudIconButton(c, pureui.IconQRCode, i18n.S("识别二维码", "Scan QR"), i18n.S("识别选中区域二维码 (Q)", "Scan QR code in selection (Q)"), false, false, false, pal).OnClick(s.startQRFromSelection)
+				pureui.HudIconButton(c, pureui.IconPipette, i18n.S("取色笔", "Color Picker"), i18n.S("取色笔 (I) · C 复制 · Tab 切换格式", "Color picker (I) · C copy · Tab format"), s.pickingColor, false, false, pal).OnClick(s.toggleColorPicker)
 				if s.plugin != nil && s.plugin.canScreenRecord() {
-					s.actionPill(c, pureui.IconVideoRec, i18n.S("录屏(测试)", "Record (Beta)"), i18n.S("录制选中区域（测试功能） (R)", "Record selected region (Beta) (R)"), false, pal, s.startRecordFromSelection)
+					pureui.HudIconButton(c, pureui.IconVideoRec, i18n.S("录屏(测试)", "Record (Beta)"), i18n.S("录制选中区域（测试功能） (R)", "Record selected region (Beta) (R)"), false, false, false, pal).OnClick(s.startRecordFromSelection)
 				}
-				s.actionPill(c, pureui.IconCopy, i18n.S("复制", "Copy"), i18n.S("复制到剪贴板 (Ctrl+C)", "Copy to clipboard (Ctrl+C)"), false, pal, func() { s.finish("copy") })
-				s.actionPill(c, pureui.IconSave, i18n.S("保存", "Save"), i18n.S("保存到文件 (Ctrl+S)", "Save to file (Ctrl+S)"), false, pal, func() { s.finish("save") })
-				s.actionPill(c, pureui.IconPin, i18n.S("贴图", "Pin"), i18n.S("贴到桌面", "Pin to screen"), false, pal, func() { s.finish("pin") })
+			})
+
+			ui.Box(c).Width(1).Height(20).Background(pal.HudDivider)
+
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Padding(3).Gap(2).Radius(10).Background(pal.HudWell).AlignItems(ui.Center).Children(func() {
+					pureui.HudIconButton(c, pureui.IconCopy, i18n.S("复制", "Copy"), i18n.S("复制到剪贴板 (Ctrl+C)", "Copy to clipboard (Ctrl+C)"), false, false, false, pal).OnClick(func() { s.finish("copy") })
+					pureui.HudIconButton(c, pureui.IconSave, i18n.S("保存", "Save"), i18n.S("保存到文件 (Ctrl+S)", "Save to file (Ctrl+S)"), false, false, false, pal).OnClick(func() { s.finish("save") })
+					pureui.HudIconButton(c, pureui.IconPin, i18n.S("贴图", "Pin"), i18n.S("贴到桌面", "Pin to screen"), false, false, false, pal).OnClick(func() { s.finish("pin") })
+				})
 				defLabel := captureActionLabel(s.plugin.Config().Capture.DefaultAction)
-				doneBtn := ui.ButtonBase(c).Height(28).Padding(0, 11).Radius(8).Gap(4).AlignItems(ui.Center).
+				doneBtn := ui.ButtonBase(c).Size(30, 28).Radius(8).Center().
 					Label(i18n.S("完成", "Done")).Tooltip(i18n.F("完成截图 · %s (双击 / Enter)", "Finish capture · %s (Double-click / Enter)", defLabel)).
 					InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25))
 				if !pureui.UseReducedEffects() {
@@ -1804,11 +1810,10 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 					doneBtn.Gradient(pal.Accent, pal.AccentEnd, 135)
 				}
 				doneBtn.Children(func() {
-					ui.Icon(c, pureui.IconCheck).Size(12, 12).TextColor(pal.AccentText)
-					ui.Text(c, i18n.S("完成", "Done")).FontSize(11).FontWeight(600).SingleLine().TextColor(pal.AccentText)
+					ui.Icon(c, pureui.IconCheck).Size(14, 14).TextColor(pal.AccentText)
 				})
 				doneBtn.OnClick(func() { s.finish("done") })
-				s.actionPill(c, pureui.IconClose, i18n.S("取消", "Cancel"), i18n.S("退出截图 (Esc)", "Cancel capture (Esc)"), true, pal, s.cancel)
+				pureui.HudIconButton(c, pureui.IconClose, i18n.S("取消", "Cancel"), i18n.S("退出截图 (Esc)", "Cancel capture (Esc)"), false, false, true, pal).OnClick(s.cancel)
 			})
 		})
 
@@ -1918,33 +1923,6 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 	if b := dock.Bounds(); b.W > 0 && b.H > 0 {
 		s.dockW, s.dockH = b.W, b.H
 	}
-}
-
-func (s *captureSession) actionPill(c *ui.Context, icon *ui.SVG, label, tooltip string, danger bool, pal pureui.Palette, fn func()) {
-	b := ui.ButtonBase(c).Height(28).Padding(0, 8).Radius(8).Gap(4).AlignItems(ui.Center).Label(label).Tooltip(tooltip)
-	bg := pal.HudWell
-	fg := pal.HudText
-	if danger {
-		if b.Pressed() {
-			bg = pal.Danger.Alpha(0.30)
-			fg = ui.RGB(254, 180, 180)
-		} else if b.Hovered() {
-			bg = pal.Danger.Alpha(0.22)
-			fg = ui.RGB(254, 165, 165)
-		}
-	} else if b.Pressed() {
-		bg = ui.RGBA(255, 255, 255, 0.18)
-	} else if b.Hovered() {
-		bg = ui.RGBA(255, 255, 255, 0.14)
-	}
-	b.Background(bg)
-	b.Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).Size(12, 12).TextColor(fg)
-		}
-		ui.Text(c, label).FontSize(11).FontWeight(500).SingleLine().TextColor(fg)
-	})
-	b.OnClick(fn)
 }
 
 func (s *captureSession) toggleChip(c *ui.Context, icon *ui.SVG, label string, on bool, pal pureui.Palette, fn func()) {

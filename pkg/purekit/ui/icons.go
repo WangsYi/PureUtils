@@ -50,7 +50,7 @@ var (
 	IconToolPen       = SVGStroke(`<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>`)
 	IconToolHighlight = SVGStroke(`<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>`)
 	IconToolText      = SVGStroke(`<polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/>`)
-	IconToolMosaic    = SVGStroke(`<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>`)
+	IconToolMosaic    = SVGStroke(`<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 4h4v4H4zM12 4h4v4h-4zM8 8h4v4H8zM16 8h4v4h-4zM4 12h4v4H4zM12 12h4v4h-4zM8 16h4v4H8zM16 16h4v4h-4z" fill="currentColor" stroke="none"/>`)
 	IconToolBadge     = SVGStroke(`<circle cx="12" cy="12" r="9"/><path d="M10 9.5 12.5 8v8"/><path d="M10 16h5"/>`)
 
 	IconUndo     = SVGStroke(`<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>`)
