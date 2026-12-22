@@ -30,3 +30,11 @@ All UI windows, dialogs, floating toolbars, settings views, and panels across Pu
 - **Inno Setup & Installer**: Keep `installer/pureutils.iss` compatible with both Inno Setup `6.7.1` (CI) and `7.1.1` (local), preserving `#if VER >= 0x07000000` guards and `zip` extension/context-menu entries checked by `plugins/purezip/zipshell`.
 - **PowerShell 5.1 & File Encoding**: Chain commands with `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` (never `&&`); preserve UTF-8 BOM on `.ps1` files containing Chinese text (`build.ps1`) and LF line endings on `.sh` build scripts.
 - **Live Environment Protection**: Never run real installers or smoke tests against `%LOCALAPPDATA%\Programs\PureUtils` or disrupt a running `PureUtils.exe` instance.
+
+## 3. Release Notes Style
+
+Keep `release-notes/v*.md` concise and user-focused (for both GitHub Releases and the in-app update summary card):
+
+- One short line per item (`- **Short title**: One crisp sentence on user-visible change.`), grouped cleanly under `<!-- zh:start -->` / `<!-- zh:end -->` and `<!-- en:start -->` / `<!-- en:end -->`.
+- Highlight core new features, improvements, and bug fixes only; omit internal package paths, struct/helper names, buffer sizes, and repetitive implementation details.
+- Target roughly 3–6 bullets total, max ~30–40 Chinese characters (or ~15 English words) of description per bullet.

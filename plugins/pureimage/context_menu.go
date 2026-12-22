@@ -75,10 +75,10 @@ func (v *Viewer) buildContextMenu(m *ui.Menu) {
 			v.actual()
 		}
 		if sub.Item(tr(lang, "zoomIn")).Shortcut(0, ui.KeyEqual).Disabled(!hasImage).Chosen() {
-			v.zoomBy(1.25)
+			v.zoomBy(viewerZoomStep)
 		}
 		if sub.Item(tr(lang, "zoomOut")).Shortcut(0, ui.KeyMinus).Disabled(!hasImage).Chosen() {
-			v.zoomBy(1 / 1.25)
+			v.zoomBy(1 / viewerZoomStep)
 		}
 		sub.Separator()
 		for _, p := range []struct {

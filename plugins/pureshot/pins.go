@@ -33,6 +33,8 @@ const (
 	pinHUDOCRWidthDelta        = 30
 	pinHUDQRWidthDelta         = 30
 	pinHUDEyedropperWidthDelta = 30
+	pinWheelZoomStep           = 1.10
+	pinZoomSnapTolerance       = 0.045
 	pinHUDGap           = 6
 	pinHUDHideGrace     = 260 * time.Millisecond
 )
@@ -73,6 +75,17 @@ type pinWindow struct {
 	panStartOffsetY float64
 	maxViewportW    int
 	maxViewportH    int
+
+	hasIdealPos bool
+	idealX      float64
+	idealY      float64
+	lastSetX    int
+	lastSetY    int
+	lastSetW    int
+	lastSetH    int
+	hasZoomRest bool
+	zoomRestX   int
+	zoomRestY   int
 
 	hudWin        *mygo.Window
 	hudVisible    bool
@@ -312,6 +325,9 @@ func (p *pinWindow) placeNearCursor(cascade int) {
 	}
 	x = clampInt(x, wa.X+4, wa.X+wa.Width-p.width-4)
 	y = clampInt(y, wa.Y+4, wa.Y+wa.Height-p.height-4)
+	p.hasIdealPos = false
+	p.hasZoomRest = false
+	p.lastSetX, p.lastSetY, p.lastSetW, p.lastSetH = x, y, p.width, p.height
 	p.win.SetBounds(mygo.Rectangle{X: x, Y: y, Width: p.width, Height: p.height})
 }
 
@@ -355,10 +371,10 @@ func (p *pinWindow) view(c *ui.Context) {
 		p.actualSize()
 	}
 	if c.Shortcut(0, ui.KeyEqual) {
-		p.zoomBy(1.12)
+		p.zoomBy(pinWheelZoomStep)
 	}
 	if c.Shortcut(0, ui.KeyMinus) {
-		p.zoomBy(1 / 1.12)
+		p.zoomBy(1 / pinWheelZoomStep)
 	}
 	if p.canOCR() && c.Shortcut(0, ui.KeyO) {
 		p.ocrImage()
@@ -1129,6 +1145,8 @@ func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
 		}
 		if p.win != nil {
 			p.dragging = true
+			p.hasIdealPos = false
+			p.hasZoomRest = false
 			p.hideHUDImmediate()
 			p.dragStartCursor = mygo.Screen.CursorScreenPoint()
 			p.dragStartBounds = p.win.Bounds()
@@ -1145,8 +1163,12 @@ func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
 		if p.dragging && p.win != nil {
 			c := mygo.Screen.CursorScreenPoint()
 			dx, dy := int(c.X)-int(p.dragStartCursor.X), int(c.Y)-int(p.dragStartCursor.Y)
+			nx, ny := p.dragStartBounds.X+dx, p.dragStartBounds.Y+dy
+			p.hasIdealPos = false
+			p.hasZoomRest = false
+			p.lastSetX, p.lastSetY, p.lastSetW, p.lastSetH = nx, ny, p.width, p.height
 			p.win.SetBounds(mygo.Rectangle{
-				X: p.dragStartBounds.X + dx, Y: p.dragStartBounds.Y + dy,
+				X: nx, Y: ny,
 				Width: p.width, Height: p.height,
 			})
 			return true
@@ -1179,13 +1201,7 @@ func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
 			p.panBy(dx, dy)
 			return true
 		}
-		factor := 1 - float64(ev.DY)*0.005
-		if factor < 0.5 {
-			factor = 0.5
-		}
-		if factor > 2 {
-			factor = 2
-		}
+		factor := pinWheelZoomFactor(float64(ev.DY))
 		p.zoomByAt(factor, float64(ev.X), float64(ev.Y))
 		return true
 	case ui.InputZoom:
@@ -1216,21 +1232,79 @@ func (p *pinWindow) zoomBy(factor float64) {
 	p.zoomByAt(factor, -1, -1)
 }
 
+func pinWheelZoomFactor(dy float64) float64 {
+	// Symmetric exponential scaling: 1 standard Windows notch (120) = ±10%.
+	factor := math.Pow(pinWheelZoomStep, -dy/120.0)
+	if factor < 0.65 {
+		return 0.65
+	}
+	if factor > 1.50 {
+		return 1.50
+	}
+	return factor
+}
+
+func snapPinZoom(oldZ, nextZ float64) float64 {
+	if (oldZ > 1.0 && nextZ <= 1.0) || (oldZ < 1.0 && nextZ >= 1.0) || math.Abs(nextZ-1.0) <= pinZoomSnapTolerance {
+		return 1.0
+	}
+	return nextZ
+}
+
+func clampRectToWorkArea(x, y, w, h int, wa mygo.Rectangle) mygo.Rectangle {
+	if wa.Width > 0 && wa.Height > 0 {
+		if x+w > wa.X+wa.Width {
+			x = wa.X + wa.Width - w
+		}
+		if y+h > wa.Y+wa.Height {
+			y = wa.Y + wa.Height - h
+		}
+		if x < wa.X {
+			x = wa.X
+		}
+		if y < wa.Y {
+			y = wa.Y
+		}
+	}
+	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}
+}
+
+func computePinZoomBounds(baseX, baseY float64, oldW, oldH, newW, newH int, anchorX, anchorY float64, wa mygo.Rectangle) (float64, float64, mygo.Rectangle) {
+	idealX := baseX
+	idealY := baseY
+	if oldW > 0 && newW != oldW {
+		idealX = baseX + anchorX - anchorX*float64(newW)/float64(oldW)
+	}
+	if oldH > 0 && newH != oldH {
+		idealY = baseY + anchorY - anchorY*float64(newH)/float64(oldH)
+	}
+	out := clampRectToWorkArea(int(math.Round(idealX)), int(math.Round(idealY)), newW, newH, wa)
+	return idealX, idealY, out
+}
+
 func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 	if factor <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
 		return
 	}
 	if p.text != "" {
-		z := p.zoom
-		if z <= 0 {
-			z = 1
+		oldZ := p.zoom
+		if oldZ <= 0 {
+			oldZ = 1
 		}
-		nextZ := math.Max(0.5, math.Min(3.0, z*factor))
+		oldW, oldH := max(p.width, 1), max(p.height, 1)
+		if anchorX < 0 || anchorX > float64(oldW) {
+			anchorX = float64(oldW) / 2
+		}
+		if anchorY < 0 || anchorY > float64(oldH) {
+			anchorY = float64(oldH) / 2
+		}
+		nextZ := math.Max(0.5, math.Min(3.0, oldZ*factor))
+		nextZ = snapPinZoom(oldZ, nextZ)
 		p.zoom = nextZ
 		bw, bh := max(p.baseW, 180), max(p.baseH, 64)
 		w := max(120, int(math.Round(float64(bw)*nextZ)))
 		h := max(48, int(math.Round(float64(bh)*nextZ)))
-		p.setBoundsSize(w, h)
+		p.setBoundsSizeAnchored(w, h, oldW, oldH, anchorX, anchorY, oldZ, nextZ)
 		return
 	}
 	if p.natW <= 0 || p.natH <= 0 {
@@ -1276,6 +1350,7 @@ func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 	if nextZ < minZ {
 		nextZ = minZ
 	}
+	nextZ = snapPinZoom(oldZ, nextZ)
 
 	maxWinW, maxWinH := p.viewportMaxSize()
 	newW := max(48, min(maxWinW, int(math.Round(baseW*nextZ))))
@@ -1286,7 +1361,7 @@ func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 	newAnchorY := anchorY / oldH * float64(newH)
 
 	p.zoom = nextZ
-	p.setBoundsSizeKeepingOnScreen(newW, newH)
+	p.setBoundsSizeAnchored(newW, newH, int(oldW), int(oldH), anchorX, anchorY, oldZ, nextZ)
 	p.panX = normX*nextSW - newAnchorX
 	p.panY = normY*nextSH - newAnchorY
 	p.clampPan()
@@ -1294,12 +1369,15 @@ func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 }
 
 func (p *pinWindow) actualSize() {
+	oldW, oldH := max(p.width, 1), max(p.height, 1)
+	oldZ := p.zoom
 	if p.text != "" {
 		p.zoom = 1.0
 		bw, bh := max(p.baseW, 180), max(p.baseH, 64)
-		p.setBoundsSize(bw, bh)
+		p.setBoundsSizeAnchored(bw, bh, oldW, oldH, float64(oldW)/2, float64(oldH)/2, oldZ, 1.0)
 		return
 	}
+	oldZ = p.currentImageZoom()
 	p.zoom = 1.0
 	p.panX = 0
 	p.panY = 0
@@ -1307,7 +1385,7 @@ func (p *pinWindow) actualSize() {
 	maxWinW, maxWinH := p.viewportMaxSize()
 	w := max(48, min(maxWinW, int(math.Round(baseW))))
 	h := max(48, min(maxWinH, int(math.Round(baseH))))
-	p.setBoundsSizeKeepingOnScreen(w, h)
+	p.setBoundsSizeAnchored(w, h, oldW, oldH, float64(oldW)/2, float64(oldH)/2, oldZ, 1.0)
 	p.clampPan()
 }
 
@@ -1316,6 +1394,8 @@ func (p *pinWindow) fitToScreen() {
 		p.actualSize()
 		return
 	}
+	oldW, oldH := max(p.width, 1), max(p.height, 1)
+	oldZ := p.currentImageZoom()
 	baseW, baseH := p.imageBaseSize()
 	maxWinW, maxWinH := p.viewportMaxSize()
 	fitW := max(120, maxWinW*5/6)
@@ -1337,7 +1417,7 @@ func (p *pinWindow) fitToScreen() {
 	p.panY = 0
 	w := max(48, int(math.Round(baseW*f)))
 	h := max(48, int(math.Round(baseH*f)))
-	p.setBoundsSizeKeepingOnScreen(w, h)
+	p.setBoundsSizeAnchored(w, h, oldW, oldH, float64(oldW)/2, float64(oldH)/2, oldZ, f)
 	p.clampPan()
 }
 
@@ -1345,6 +1425,7 @@ func (p *pinWindow) setBoundsSize(w, h int) {
 	p.width, p.height = w, h
 	if p.win != nil {
 		b := p.win.Bounds()
+		p.lastSetX, p.lastSetY, p.lastSetW, p.lastSetH = b.X, b.Y, w, h
 		p.win.SetBounds(mygo.Rectangle{X: b.X, Y: b.Y, Width: w, Height: h})
 	}
 	p.invalidate()
@@ -1353,28 +1434,39 @@ func (p *pinWindow) setBoundsSize(w, h int) {
 	}
 }
 
-func (p *pinWindow) setBoundsSizeKeepingOnScreen(w, h int) {
+func (p *pinWindow) setBoundsSizeAnchored(w, h, oldW, oldH int, anchorX, anchorY, oldZ, nextZ float64) {
 	p.width, p.height = w, h
 	if p.win != nil {
 		b := p.win.Bounds()
-		x, y := b.X, b.Y
-		d := mygo.Screen.DisplayNearestPoint(mygo.Point{X: x, Y: y})
-		wa := d.WorkArea
-		if wa.Width > 0 && wa.Height > 0 {
-			if x+w > wa.X+wa.Width {
-				x = wa.X + wa.Width - w
-			}
-			if y+h > wa.Y+wa.Height {
-				y = wa.Y + wa.Height - h
-			}
-			if x < wa.X {
-				x = wa.X
-			}
-			if y < wa.Y {
-				y = wa.Y
-			}
+		// Discard cached ideal position if the window moved externally since last zoom.
+		if p.hasIdealPos && (b.X != p.lastSetX || b.Y != p.lastSetY || b.Width != p.lastSetW || b.Height != p.lastSetH) {
+			p.hasIdealPos = false
+			p.hasZoomRest = false
 		}
-		p.win.SetBounds(mygo.Rectangle{X: x, Y: y, Width: w, Height: h})
+		baseX, baseY := float64(b.X), float64(b.Y)
+		if p.hasIdealPos {
+			baseX, baseY = p.idealX, p.idealY
+		}
+		if math.Abs(oldZ-1.0) <= 1e-6 && math.Abs(nextZ-1.0) > 1e-6 && !p.hasZoomRest {
+			p.hasZoomRest = true
+			p.zoomRestX = int(math.Round(baseX))
+			p.zoomRestY = int(math.Round(baseY))
+		}
+		d := mygo.Screen.DisplayNearestPoint(mygo.Point{X: int(math.Round(baseX)), Y: int(math.Round(baseY))})
+		wa := d.WorkArea
+
+		var out mygo.Rectangle
+		if math.Abs(nextZ-1.0) <= 1e-6 && p.hasZoomRest {
+			p.idealX, p.idealY = float64(p.zoomRestX), float64(p.zoomRestY)
+			p.hasIdealPos = true
+			p.hasZoomRest = false
+			out = clampRectToWorkArea(p.zoomRestX, p.zoomRestY, w, h, wa)
+		} else {
+			p.idealX, p.idealY, out = computePinZoomBounds(baseX, baseY, oldW, oldH, w, h, anchorX, anchorY, wa)
+			p.hasIdealPos = true
+		}
+		p.lastSetX, p.lastSetY, p.lastSetW, p.lastSetH = out.X, out.Y, out.Width, out.Height
+		p.win.SetBounds(out)
 	}
 	p.invalidate()
 	if p.hudVisible {

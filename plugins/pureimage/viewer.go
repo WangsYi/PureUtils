@@ -1547,8 +1547,67 @@ func (v *Viewer) actual() {
 	v.showHUD()
 }
 
+const (
+	viewerZoomStep          = float32(1.10)
+	viewerZoomSnapTolerance = float32(0.04)
+	viewerFitSnapRatio      = float32(0.035)
+)
+
 func (v *Viewer) zoomBy(f float32) {
 	v.zoomAt(v.viewW/2, v.viewH/2, f)
+}
+
+func snapViewerZoom(old, nz float32) float32 {
+	if (old > 1.0 && nz <= 1.0) || (old < 1.0 && nz >= 1.0) || float32(math.Abs(float64(nz-1.0))) <= viewerZoomSnapTolerance {
+		return 1.0
+	}
+	return nz
+}
+
+func (v *Viewer) clampZoomOffset(z float32, zoomingOut bool) {
+	if v.srcW <= 0 || v.srcH <= 0 || v.viewW <= 0 || v.viewH <= 0 {
+		return
+	}
+	dw, dh := v.displayDims()
+	scaledW, scaledH := float32(dw)*z, float32(dh)*z
+	if scaledW <= v.viewW {
+		if zoomingOut {
+			v.off.X = 0
+		}
+	} else {
+		maxX := (scaledW - v.viewW) / 2
+		v.off.X = max(-maxX, min(maxX, v.off.X))
+	}
+	if scaledH <= v.viewH {
+		if zoomingOut {
+			v.off.Y = 0
+		}
+	} else {
+		maxY := (scaledH - v.viewH) / 2
+		v.off.Y = max(-maxY, min(maxY, v.off.Y))
+	}
+}
+
+func (v *Viewer) clampDragOffset(z float32) {
+	if v.srcW <= 0 || v.srcH <= 0 || v.viewW <= 0 || v.viewH <= 0 {
+		return
+	}
+	dw, dh := v.displayDims()
+	scaledW, scaledH := float32(dw)*z, float32(dh)*z
+	const minVisible = float32(48)
+	var maxX, maxY float32
+	if scaledW <= v.viewW {
+		maxX = max(0, (v.viewW+scaledW)/2-min(minVisible, scaledW))
+	} else {
+		maxX = (scaledW - v.viewW) / 2
+	}
+	if scaledH <= v.viewH {
+		maxY = max(0, (v.viewH+scaledH)/2-min(minVisible, scaledH))
+	} else {
+		maxY = (scaledH - v.viewH) / 2
+	}
+	v.off.X = max(-maxX, min(maxX, v.off.X))
+	v.off.Y = max(-maxY, min(maxY, v.off.Y))
 }
 
 func (v *Viewer) zoomAt(x, y, f float32) {
@@ -1563,6 +1622,15 @@ func (v *Viewer) zoomAt(x, y, f float32) {
 	if nz == old {
 		return
 	}
+	fit := v.fitScale()
+	nz = snapViewerZoom(old, nz)
+	// One-shot snap back to fitView() when crossing or landing near fitScale()
+	// (distinct from 100%), restoring adaptive resizing and exact centering.
+	if fit > 0.05 && float32(math.Abs(float64(fit-1.0))) > viewerZoomSnapTolerance &&
+		((old > fit && nz <= fit) || (old < fit && nz >= fit) || float32(math.Abs(float64(nz-fit)))/fit <= viewerFitSnapRatio) {
+		v.fitView()
+		return
+	}
 	cx := v.viewW/2 + v.off.X
 	cy := v.viewH/2 + v.off.Y
 	px := (x - cx) / old
@@ -1571,6 +1639,7 @@ func (v *Viewer) zoomAt(x, y, f float32) {
 	v.zoom = nz
 	v.off.X = x - px*nz - v.viewW/2
 	v.off.Y = y - py*nz - v.viewH/2
+	v.clampZoomOffset(nz, nz < old)
 	v.showHUD()
 }
 
@@ -1624,7 +1693,7 @@ func (v *Viewer) handleWheelEvent(x, y float32, ev ui.InputEvent) bool {
 		v.pointerKnown = true
 		ctrl := ev.Mods&(ui.Ctrl|ui.Cmd) != 0
 		if v.prefs.WheelZoom || ctrl {
-			factor := float32(math.Pow(1.25, float64(notches)))
+			factor := float32(math.Pow(float64(viewerZoomStep), float64(notches)))
 			v.zoomAt(x, y, factor)
 			return true
 		}
@@ -1699,6 +1768,7 @@ func (v *Viewer) handleCanvasInput(ev ui.InputEvent) bool {
 		}
 		if v.panMoved {
 			v.off = ui.Point{X: v.panStartOff.X + dx, Y: v.panStartOff.Y + dy}
+			v.clampDragOffset(v.currentZoom())
 		}
 		return true
 	case ui.InputPointerUp:
@@ -2240,10 +2310,10 @@ func (v *Viewer) drawToolbar(c *ui.Context) {
 						v.toolButton(c, "flip", iconFlip, tr(lang, "flip"), false, false, v.flip)
 						v.toolButton(c, "fit", iconFit, tr(lang, "fit"), v.fit, false, v.fitView)
 						v.toolButton(c, "zoomOut", iconZoomOut, tr(lang, "zoomOut"), false, false, func() {
-							v.zoomBy(1 / 1.25)
+							v.zoomBy(1 / viewerZoomStep)
 						})
 						v.toolButton(c, "zoomIn", iconZoomIn, tr(lang, "zoomIn"), false, false, func() {
-							v.zoomBy(1.25)
+							v.zoomBy(viewerZoomStep)
 						})
 						playIcon := iconPlay
 						if v.slideshow {
@@ -2666,10 +2736,10 @@ func (v *Viewer) handleKeys(c *ui.Context) {
 		v.stepAnimFrame()
 	}
 	if c.Shortcut(0, ui.KeyEqual) || c.Shortcut(ui.Shift, ui.KeyEqual) {
-		v.zoomBy(1.25)
+		v.zoomBy(viewerZoomStep)
 	}
 	if c.Shortcut(0, ui.KeyMinus) {
-		v.zoomBy(1 / 1.25)
+		v.zoomBy(1 / viewerZoomStep)
 	}
 	if c.Shortcut(0, ui.Key0) || c.Shortcut(0, ui.KeyD) {
 		v.fitView()

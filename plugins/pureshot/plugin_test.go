@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"pureutils/pkg/purekit"
@@ -1261,8 +1262,8 @@ func TestImagePinUnlimitedZoomAndViewportPan(t *testing.T) {
 	}
 
 	// Zoom repeatedly past 500% and 2500% with zero upper cap using InputScroll & InputZoom.
-	for range 20 {
-		pin.handleInput(ui.InputEvent{Kind: ui.InputScroll, X: 400, Y: 450, DY: -60})
+	for range 30 {
+		pin.handleInput(ui.InputEvent{Kind: ui.InputScroll, X: 400, Y: 450, DY: -120})
 	}
 	pin.handleInput(ui.InputEvent{Kind: ui.InputZoom, X: 600, Y: 450, Scale: 2.0})
 	if pct := pin.zoomPercent(); pct < 2000 {
@@ -1351,5 +1352,52 @@ func TestImagePinUnlimitedZoomAndViewportPan(t *testing.T) {
 	pin.fitToScreen()
 	if pin.canPan() || pin.panX != 0 || pin.panY != 0 || pin.width > 1200 || pin.height > 900 {
 		t.Fatalf("fitToScreen() failed to restore non-panning fit: canPan=%v pan=(%v,%v) size=%dx%d", pin.canPan(), pin.panX, pin.panY, pin.width, pin.height)
+	}
+}
+
+func TestPinZoomSmoothSymmetricSnapAndZeroDrift(t *testing.T) {
+	// 1. Standard wheel notch (120) is gentle and symmetric: +10% in, exact inverse out.
+	in := pinWheelZoomFactor(-120)
+	out := pinWheelZoomFactor(120)
+	if math.Abs(in-1.10) > 1e-6 || math.Abs(in*out-1.0) > 1e-9 {
+		t.Fatalf("unexpected wheel factors: in=%.6f out=%.6f in*out=%.9f", in, out, in*out)
+	}
+
+	// 2. Magnetic snap stops cleanly at 100% when crossing or landing nearby.
+	if got := snapPinZoom(1.07, 1.07*out); got != 1.0 {
+		t.Fatalf("crossing 100%% down gave %v, want 1.0", got)
+	}
+	if got := snapPinZoom(0.93, 0.93*in); got != 1.0 {
+		t.Fatalf("crossing 100%% up gave %v, want 1.0", got)
+	}
+	if got := snapPinZoom(1.20, 1.03); got != 1.0 {
+		t.Fatalf("near 100%% gave %v, want 1.0", got)
+	}
+	if got := snapPinZoom(1.0, in); math.Abs(got-1.10) > 1e-6 {
+		t.Fatalf("leaving 100%% must not re-snap: got %v", got)
+	}
+
+	// 3. Zooming in against the bottom-right work-area edge and back out restores exact origin (zero ratchet drift).
+	wa := mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1080}
+	ix, iy := 1500.0, 760.0
+	w, h := 400, 300
+	var rect mygo.Rectangle
+	for range 8 {
+		nw := int(math.Round(float64(w) * in))
+		nh := int(math.Round(float64(h) * in))
+		ix, iy, rect = computePinZoomBounds(ix, iy, w, h, nw, nh, float64(w)/2, float64(h)/2, wa)
+		w, h = nw, nh
+	}
+	if rect.X+rect.Width > wa.X+wa.Width || rect.Y+rect.Height > wa.Y+wa.Height {
+		t.Fatalf("zoomed rect escaped work area: %+v", rect)
+	}
+	for range 8 {
+		nw := int(math.Round(float64(w) * out))
+		nh := int(math.Round(float64(h) * out))
+		ix, iy, rect = computePinZoomBounds(ix, iy, w, h, nw, nh, float64(w)/2, float64(h)/2, wa)
+		w, h = nw, nh
+	}
+	if math.Abs(ix-1500.0) > 2 || math.Abs(iy-760.0) > 2 {
+		t.Fatalf("pin position drifted after zoom in/out: got ideal=(%.2f, %.2f) rect=%+v, want ~(1500, 760)", ix, iy, rect)
 	}
 }

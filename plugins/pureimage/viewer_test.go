@@ -1075,8 +1075,8 @@ func TestViewerMouseWheelZoomPanAndPinch(t *testing.T) {
 		t.Fatal("expected fit=false after wheel zoom in")
 	}
 	z1 := v.currentZoom()
-	if math.Abs(float64(z1-fitZ*1.25)) > 1e-3 {
-		t.Fatalf("wheel zoom in = %v, want %v", z1, fitZ*1.25)
+	if math.Abs(float64(z1-fitZ*viewerZoomStep)) > 1e-3 {
+		t.Fatalf("wheel zoom in = %v, want %v", z1, fitZ*viewerZoomStep)
 	}
 	newCx := v.viewW/2 + v.off.X
 	newCy := v.viewH/2 + v.off.Y
@@ -1089,7 +1089,7 @@ func TestViewerMouseWheelZoomPanAndPinch(t *testing.T) {
 	// Zoom past viewport height at center and confirm vertical centering (no y=0 clamp).
 	v.fitView()
 	tt.Frame()
-	for range 3 {
+	for range 6 {
 		tt.Wheel(550, 360, 0, -notch)
 	}
 	oversizeZ := v.currentZoom()
@@ -1183,8 +1183,8 @@ func TestViewerMouseWheelZoomPanAndPinch(t *testing.T) {
 		t.Fatal("expected Ctrl+Wheel to be consumed when WheelZoom=false")
 	}
 	tt.Frame()
-	if v.fit || math.Abs(float64(v.currentZoom()-preCtrlZ*1.25)) > 1e-3 || filepath.Base(v.path) != "02_other.png" {
-		t.Fatalf("Ctrl+Wheel failed: fit=%v zoom=%v want=%v path=%q", v.fit, v.currentZoom(), preCtrlZ*1.25, v.path)
+	if v.fit || math.Abs(float64(v.currentZoom()-preCtrlZ*viewerZoomStep)) > 1e-3 || filepath.Base(v.path) != "02_other.png" {
+		t.Fatalf("Ctrl+Wheel failed: fit=%v zoom=%v want=%v path=%q", v.fit, v.currentZoom(), preCtrlZ*viewerZoomStep, v.path)
 	}
 
 	// 6. Wheel ignored when settings menu is open; clicking outside closes menu.
@@ -1235,4 +1235,62 @@ func TestViewerMouseWheelZoomPanAndPinch(t *testing.T) {
 		t.Fatal("expected context menu to open on right click")
 	}
 	tt.CloseMenu()
+}
+
+func TestViewerZoomSnapAndOffsetClamp(t *testing.T) {
+	v := New(config.DefaultPureImageConfig(), Callbacks{Headless: true})
+	defer v.Shutdown()
+	v.viewW = 800
+	v.viewH = 600
+	v.srcW = 1600
+	v.srcH = 1200
+	v.bmp = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1600, 1200)))
+	v.fitView()
+
+	fit := v.fitScale() // 0.5
+	if math.Abs(float64(fit-0.5)) > 1e-4 {
+		t.Fatalf("fitScale = %v, want 0.5", fit)
+	}
+
+	// Zoom in from corner (50, 50) several steps: offset stays clamped (no black void past edge).
+	for range 12 {
+		v.zoomAt(50, 50, viewerZoomStep)
+	}
+	dw, dh := v.displayDims()
+	nz := v.currentZoom()
+	maxX := (float32(dw)*nz - v.viewW) / 2
+	maxY := (float32(dh)*nz - v.viewH) / 2
+	if math.Abs(float64(v.off.X)) > float64(maxX)+0.01 || math.Abs(float64(v.off.Y)) > float64(maxY)+0.01 {
+		t.Fatalf("zoom offset out of bounds: off=%+v max=(%v,%v)", v.off, maxX, maxY)
+	}
+
+	// Zoom back out across 100% -> snaps cleanly to 1.0.
+	v.zoom = 1.06
+	v.fit = false
+	v.zoomAt(400, 300, 1/viewerZoomStep)
+	if v.fit || v.currentZoom() != 1.0 {
+		t.Fatalf("crossing 100%% down gave fit=%v zoom=%v, want fit=false zoom=1.0", v.fit, v.currentZoom())
+	}
+
+	// Zoom back down across fitScale() (0.5) -> snaps cleanly back to fitView() with centered offset.
+	v.zoom = fit * 1.06
+	v.off = ui.Point{X: 120, Y: -80}
+	v.zoomAt(700, 500, 1/viewerZoomStep)
+	if !v.fit || v.off != (ui.Point{}) {
+		t.Fatalf("crossing fitScale down did not restore fitView centered: fit=%v off=%+v", v.fit, v.off)
+	}
+
+	// Leaving fit downward still works on the very next zoom-out step.
+	v.zoomAt(400, 300, 1/viewerZoomStep)
+	if v.fit || v.currentZoom() >= fit || v.off != (ui.Point{}) {
+		t.Fatalf("leaving fit downward failed: fit=%v zoom=%v fitScale=%v off=%+v", v.fit, v.currentZoom(), fit, v.off)
+	}
+
+	// Dragging wildly at fit scale cannot eject the image off-canvas.
+	v.fitView()
+	v.off = ui.Point{X: 5000, Y: -5000}
+	v.clampDragOffset(v.currentZoom())
+	if v.off.X >= 800 || v.off.Y <= -600 {
+		t.Fatalf("drag clamp allowed image to escape canvas: off=%+v", v.off)
+	}
 }
