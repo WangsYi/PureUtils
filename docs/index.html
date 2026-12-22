@@ -198,11 +198,30 @@
       color: var(--muted);
     }
     .bio {
-      margin: 26px 0 0;
-      max-width: 510px;
-      font-size: 16px;
-      line-height: 1.5;
+      margin: 22px 0 0;
+      max-width: 520px;
+      font-size: 15.5px;
+      line-height: 1.55;
       color: var(--muted);
+    }
+    .spec-row {
+      margin-top: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .spec-chip {
+      display: inline-flex;
+      align-items: center;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 999px;
+      background: var(--chip);
+      color: var(--kbd-ink);
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
     }
 
     /* Pill CTA Row */
@@ -932,7 +951,13 @@
         <span class="brand-ver">v1.13.1</span>
       </h1>
       <p class="tagline" data-i18n="tagline">轻快、克制的 Windows 11 Mica 原生效率套件。</p>
-      <p class="bio" data-i18n="bio">截图与离线 OCR、录屏、剪贴板、看图、视频、压缩、监控、搜索与 Edge 优化，融于单一原生应用。</p>
+      <p class="bio" data-i18n="bio">一个原生程序集成九大高频工具：零 WebView、零 JS、零 cgo，支持按需裁剪与实时热开关。</p>
+      <div class="spec-row" aria-label="Highlights">
+        <span class="spec-chip" data-i18n="sp1">Go 1.27 + MyGo GPU</span>
+        <span class="spec-chip" data-i18n="sp2">零 WebView / cgo</span>
+        <span class="spec-chip" data-i18n="sp3">Windows 11 Mica</span>
+        <span class="spec-chip" data-i18n="sp4">本地优先 · 开源</span>
+      </div>
 
       <div class="cta-row">
         <div class="dl-split" id="dlSplit">
@@ -974,19 +999,13 @@
     <div class="hero-shot-wrap">
       <div class="shot" id="heroShot" role="region" aria-roledescription="carousel" aria-label="PureUtils screenshots">
         <div class="shot-track">
-          <img class="shot-slide is-active" src="screenshots/overlay.png" data-title-zh="PureShot · 截图标注与桌面贴图" data-title-en="PureShot · Capture & Pins" data-kbd="F1" alt="PureShot 截图标注与取色放大镜" draggable="false" />
-          <img class="shot-slide" src="screenshots/ocr.png" data-title-zh="离线 OCR · 截图与看图直接识字" data-title-en="Offline OCR · Screenshot & Viewer" data-kbd="O" alt="PureShot 与 PureImage 离线 OCR 文字识别" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/record.png" data-title-zh="PureRecord · 区域窗口与游戏录屏" data-title-en="PureRecord · Lightweight Capture" data-kbd="GIF/MP4" alt="PureRecord 窗口与区域录屏选择器" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/find.png" data-title-zh="PureFind · mmap 低内存全盘秒搜" data-title-en="PureFind · mmap Low-RAM Search" data-kbd="Alt+F" alt="PureFind 全盘文件秒搜界面" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/tune.png" data-title-zh="PureTune · 系统与 Edge 一键优化" data-title-en="PureTune · System & Edge Optimizer" data-kbd="--tune" alt="PureTune 系统与 Edge 优化" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/viewer.png" data-title-zh="PureImage · 看图缩放与一键识字" data-title-en="PureImage · Zoom, RAW & OCR" data-kbd="Space" alt="PureImage 看图、滚轮缩放与 OCR" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/history.png" data-title-zh="PureClip · 即时检索剪贴板" data-title-en="PureClip · Clipboard History" data-kbd="Ctrl+Shift+V" alt="PureClip 剪贴板历史" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/monitor.png" data-title-zh="PureMonitor · 硬件与帧率监控" data-title-en="PureMonitor · Hardware & FPS" data-kbd="--monitor" alt="PureMonitor 硬件与游戏帧率监控" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/zip.png" data-title-zh="PureZip · 轻量压缩与智能解压" data-title-en="PureZip · Archive Manager" data-kbd="Ctrl+F" alt="PureZip 压缩管理" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/video.png" data-title-zh="PureVideo · 内置 libmpv 硬解" data-title-en="PureVideo · Built-in libmpv" data-kbd="Space" alt="PureVideo 极速视频浏览" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/launcher.png" data-title-zh="全局上下文启动器" data-title-en="Contextual Launcher" data-kbd="Alt+Space" alt="Alt+Space 全局上下文启动器" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/onboarding.png" data-title-zh="五步 Windows 11 Mica 首次引导" data-title-en="5-Step Mica Onboarding" data-kbd="Onboard" alt="PureUtils 五步首次使用引导" loading="lazy" draggable="false" />
-          <img class="shot-slide" src="screenshots/settings.png" data-title-zh="模块热开关与双语设置" data-title-en="Live Modules & Settings" data-kbd="Settings" alt="PureUtils 系统设置" loading="lazy" draggable="false" />
+          <img class="shot-slide is-active" src="screenshots/launcher.png" data-title-zh="全局启动器 · 应用秒开、剪贴板与全盘搜索" data-title-en="Global Launcher · Apps, Clipboard & Files" data-kbd="Alt+Space" alt="Alt+Space 全局上下文启动器" draggable="false" />
+          <img class="shot-slide" src="screenshots/overlay.png" data-title-zh="PureShot · 图标工具栏、扫码、取色与贴图" data-title-en="PureShot · Capture, QR, Picker & Pins" data-kbd="F1" alt="PureShot 截图标注与取色放大镜" loading="lazy" draggable="false" />
+          <img class="shot-slide" src="screenshots/ocr.png" data-title-zh="离线 OCR · 截图与看图按 O 识字" data-title-en="Offline OCR · Screenshot & Viewer" data-kbd="O" alt="PureShot 与 PureImage 离线 OCR 文字识别" loading="lazy" draggable="false" />
+          <img class="shot-slide" src="screenshots/history.png" data-title-zh="PureClip · 剪贴板检索与生成二维码" data-title-en="PureClip · Search & QR Generator" data-kbd="Ctrl+Shift+V" alt="PureClip 剪贴板历史" loading="lazy" draggable="false" />
+          <img class="shot-slide" src="screenshots/viewer.png" data-title-zh="PureImage · 40+ 格式与丝滑缩放" data-title-en="PureImage · 40+ Formats & Smooth Zoom" data-kbd="Space" alt="PureImage 看图、滚轮缩放与 OCR" loading="lazy" draggable="false" />
+          <img class="shot-slide" src="screenshots/find.png" data-title-zh="PureFind · mmap 低内存全盘秒搜" data-title-en="PureFind · Low-RAM NTFS Search" data-kbd="Alt+F" alt="PureFind 全盘文件秒搜界面" loading="lazy" draggable="false" />
+          <img class="shot-slide" src="screenshots/monitor.png" data-title-zh="PureMonitor · 硬件监控与游戏帧率" data-title-en="PureMonitor · Hardware & FPS HUD" data-kbd="--monitor" alt="PureMonitor 硬件与游戏帧率监控" loading="lazy" draggable="false" />
         </div>
         <button class="shot-nav shot-prev" id="shotPrev" type="button" aria-label="Previous screenshot">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6" /></svg>
@@ -997,8 +1016,8 @@
       </div>
       <div class="shot-dots" id="shotDots" aria-label="Choose screenshot"></div>
       <div class="shot-meta">
-        <span id="heroCaption">PureShot · 截图标注与桌面贴图</span>
-        <span class="kbd-pill" id="heroKbd">F1</span>
+        <span id="heroCaption">全局启动器 · 应用秒开、剪贴板与全盘搜索</span>
+        <span class="kbd-pill" id="heroKbd">Alt+Space</span>
       </div>
     </div>
 
@@ -1152,37 +1171,37 @@
           <button type="button" class="palette-card is-active" role="tab" aria-selected="true" data-img="screenshots/launcher.png">
             <div>
               <p class="feat-card-title" data-i18n="wf1_t">全局启动器</p>
-              <p class="feat-card-desc" data-i18n="wf1_d">感知选中文件、剪贴板与全盘秒搜。</p>
+              <p class="feat-card-desc" data-i18n="wf1_d">应用秒开（含 UWP 与拼音）、剪贴板与全盘文件。</p>
             </div>
             <div class="palette-card-foot">
               <span class="kbd-pill">Alt+Space</span>
             </div>
           </button>
 
+          <button type="button" class="palette-card" role="tab" aria-selected="false" data-img="screenshots/overlay.png">
+            <div>
+              <p class="feat-card-title" data-i18n="wf2_t">扫码与多格式取色</p>
+              <p class="feat-card-desc" data-i18n="wf2_d">截图 / 贴图识别多码，取色支持 HEX / RGB / HSL / HSV。</p>
+            </div>
+            <div class="palette-card-foot">
+              <span class="kbd-pill">Q / I</span>
+            </div>
+          </button>
+
           <button type="button" class="palette-card" role="tab" aria-selected="false" data-img="screenshots/ocr.png">
             <div>
-              <p class="feat-card-title" data-i18n="wf2_t">离线截图与看图 OCR</p>
-              <p class="feat-card-desc" data-i18n="wf2_d">截图、贴图或看图按 O 识字，可选 PP-OCRv5。</p>
+              <p class="feat-card-title" data-i18n="wf3_t">离线 OCR 识字</p>
+              <p class="feat-card-desc" data-i18n="wf3_d">零体积调用系统引擎，可选 PP-OCRv5 增强。</p>
             </div>
             <div class="palette-card-foot">
               <span class="kbd-pill">O</span>
             </div>
           </button>
 
-          <button type="button" class="palette-card" role="tab" aria-selected="false" data-img="screenshots/find.png">
-            <div>
-              <p class="feat-card-title" data-i18n="wf3_t">全盘 NTFS 秒搜</p>
-              <p class="feat-card-desc" data-i18n="wf3_d">支持全拼/首字母，媒体压缩包直通打开。</p>
-            </div>
-            <div class="palette-card-foot">
-              <span class="kbd-pill">Alt+F</span>
-            </div>
-          </button>
-
           <button type="button" class="palette-card" role="tab" aria-selected="false" data-img="screenshots/viewer.png">
             <div>
-              <p class="feat-card-title" data-i18n="wf4_t">空格预览、缩放与贴图</p>
-              <p class="feat-card-desc" data-i18n="wf4_d">空格看图、滚轮锚定缩放与 P 键置顶贴图。</p>
+              <p class="feat-card-title" data-i18n="wf4_t">空格预览与平滑缩放</p>
+              <p class="feat-card-desc" data-i18n="wf4_d">±10% 磁吸 100% 与适配窗口，P 键置顶贴图。</p>
             </div>
             <div class="palette-card-foot">
               <span class="kbd-pill">Space / P</span>
@@ -1204,11 +1223,20 @@
 
             <ul class="agent-list" role="tablist" aria-label="Architecture highlights">
               <li>
-                <button type="button" class="agent-item is-active" role="tab" aria-selected="true" data-img="screenshots/onboarding.png">
+                <button type="button" class="agent-item is-active" role="tab" aria-selected="true" data-img="screenshots/settings.png">
                   <span class="agent-dot"></span>
                   <span class="agent-item-text">
-                    <span class="agent-item-title" data-i18n="hl1_t">Windows 11 Mica 与五步首次引导</span>
-                    <span class="agent-item-desc" data-i18n="hl1_d">全套界面原生 Mica 质感；首次引导统一配置保存路径，提权重启自动续接当前步骤。</span>
+                    <span class="agent-item-title" data-i18n="hl1_t">原生 GPU · 零 WebView 与热开关</span>
+                    <span class="agent-item-desc" data-i18n="hl1_d">无浏览器内核常驻；九大模块编译可裁、安装可选、运行时随关随放。</span>
+                  </span>
+                </button>
+              </li>
+              <li>
+                <button type="button" class="agent-item" role="tab" aria-selected="false" data-img="screenshots/onboarding.png">
+                  <span class="agent-dot"></span>
+                  <span class="agent-item-text">
+                    <span class="agent-item-title" data-i18n="hl2_t">统一 Windows 11 Mica 与五步引导</span>
+                    <span class="agent-item-desc" data-i18n="hl2_d">深浅色自适应 Mica 窗口与免抢焦点通知中心，首次引导提权后自动续接。</span>
                   </span>
                 </button>
               </li>
@@ -1216,35 +1244,17 @@
                 <button type="button" class="agent-item" role="tab" aria-selected="false" data-img="screenshots/ocr.png">
                   <span class="agent-dot"></span>
                   <span class="agent-item-text">
-                    <span class="agent-item-title" data-i18n="hl2_t">零膨胀离线 OCR 与镜像加速</span>
-                    <span class="agent-item-desc" data-i18n="hl2_d">默认零体积调用 Windows OCR，扩展引擎通过多源镜像极速按需下载。</span>
+                    <span class="agent-item-title" data-i18n="hl3_t">离线增强 · 按需镜像下载</span>
+                    <span class="agent-item-desc" data-i18n="hl3_d">PP-OCRv5、PawnIO 等扩展包通过多源镜像按需下载，也可直接选离线大包。</span>
                   </span>
                 </button>
               </li>
               <li>
-                <button type="button" class="agent-item" role="tab" aria-selected="false" data-img="screenshots/settings.png">
+                <button type="button" class="agent-item" role="tab" aria-selected="false" data-img="screenshots/find.png">
                   <span class="agent-dot"></span>
                   <span class="agent-item-text">
-                    <span class="agent-item-title" data-i18n="hl3_t">原生 GPU，零 WebView 与热开关</span>
-                    <span class="agent-item-desc" data-i18n="hl3_d">无浏览器内核常驻，八大模块随选随关，停用即释放热键与内存。</span>
-                  </span>
-                </button>
-              </li>
-              <li>
-                <button type="button" class="agent-item" role="tab" aria-selected="false" data-img="screenshots/monitor.png">
-                  <span class="agent-dot"></span>
-                  <span class="agent-item-text">
-                    <span class="agent-item-title" data-i18n="hl4_t">应用内 Mica 通知中心与热键接管</span>
-                    <span class="agent-item-desc" data-i18n="hl4_d">全面接管系统通知，完成点击直达文件；支持 Win+ 热键与免 UAC 自启。</span>
-                  </span>
-                </button>
-              </li>
-              <li>
-                <button type="button" class="agent-item" role="tab" aria-selected="false" data-img="screenshots/viewer.png">
-                  <span class="agent-dot"></span>
-                  <span class="agent-item-text">
-                    <span class="agent-item-title" data-i18n="hl5_t">双语热切、能力总线与校验更新</span>
-                    <span class="agent-item-desc" data-i18n="hl5_d">中英免重启切换，跨插件经 Capability Bus 零耦合联动与 SHA-256 校验更新。</span>
+                    <span class="agent-item-title" data-i18n="hl4_t">本地优先 · 零耦合与精简更新</span>
+                    <span class="agent-item-desc" data-i18n="hl4_d">数据本地隔离、中英免重启切换、SHA-256 校验更新并精简展示核心亮点。</span>
                   </span>
                 </button>
               </li>
@@ -1252,7 +1262,7 @@
           </div>
 
           <div class="agent-stage" id="hlStage">
-            <img id="hlImg" src="screenshots/onboarding.png" alt="PureUtils Highlights" draggable="false" />
+            <img id="hlImg" src="screenshots/settings.png" alt="PureUtils Highlights" draggable="false" />
           </div>
         </div>
       </div>
@@ -1348,42 +1358,44 @@
       zh: {
         _title: "PureUtils — Windows 原生效率套件",
         tagline: "轻快、克制的 Windows 11 Mica 原生效率套件。",
-        bio: "截图与离线 OCR、录屏、剪贴板、看图、视频、压缩、监控、搜索与 Edge 优化，融于单一原生应用。",
+        bio: "一个原生程序集成九大高频工具：零 WebView、零 JS、零 cgo，支持按需裁剪与实时热开关。",
+        sp1: "Go 1.27 + MyGo GPU",
+        sp2: "零 WebView / cgo",
+        sp3: "Windows 11 Mica",
+        sp4: "本地优先 · 开源",
         cta_download: "下载安装程序 · v1.13.1",
         sep_modules: "九大模块",
         mod_title: "九款工具，一次到位。",
         mod_sub: "按需安装，设置页实时启停。",
-        m_shot: "截图标注、离线 OCR、滚屏长图与桌面贴图。",
+        m_shot: "图标工具栏、扫码、取色、长截图、OCR 与平滑贴图。",
         m_rec: "区域 / 窗口 / 游戏轻量录屏与系统混音。",
-        m_clip: "呼出即搜，图文文件剪贴板历史。",
-        m_img: "40+ 图片与 RAW，滚轮缩放与离线 OCR。",
+        m_clip: "毫秒检索剪贴板历史，支持单项生成二维码。",
+        m_img: "40+ 格式与 RAW，±10% 磁吸缩放与离线 OCR。",
         m_vid: "内置 libmpv 硬解，21 种格式即开即播。",
         m_zip: "ZIP / 7Z / TAR / RAR 浏览与智能解压。",
         m_mon: "任务栏监控、悬浮胶囊与游戏帧率 HUD。",
-        m_find: "NTFS 只读 mmap 零拷贝、毫秒全盘搜与拼音匹配。",
-        m_tune: "Edge 策略清理优化、按需提权与快照精确还原。",
+        m_find: "NTFS 只读 mmap 低内存全盘秒搜与拼音匹配。",
+        m_tune: "Edge 策略优化、按需提权与快照精确还原。",
         wf_title: "顺手，且彼此联动。",
         wf_sub: "快捷键一步直达，模块之间自然衔接。",
         wf1_t: "全局启动器",
-        wf1_d: "感知选中文件、剪贴板与全盘秒搜。",
-        wf2_t: "离线截图与看图 OCR",
-        wf2_d: "截图、贴图或看图按 O 识字，可选 PP-OCRv5。",
-        wf3_t: "全盘 NTFS 秒搜",
-        wf3_d: "支持全拼/首字母，媒体压缩包直通打开。",
-        wf4_t: "空格预览、缩放与贴图",
-        wf4_d: "空格看图、滚轮锚定缩放与 P 键置顶贴图。",
+        wf1_d: "应用秒开（含 UWP 与拼音）、剪贴板与全盘文件。",
+        wf2_t: "扫码与多格式取色",
+        wf2_d: "截图 / 贴图识别多码，取色支持 HEX / RGB / HSL / HSV。",
+        wf3_t: "离线 OCR 识字",
+        wf3_d: "零体积调用系统引擎，可选 PP-OCRv5 增强。",
+        wf4_t: "空格预览与平滑缩放",
+        wf4_d: "±10% 磁吸 100% 与适配窗口，P 键置顶贴图。",
         hl_title: "原生轻量，按需裁剪。",
         hl_sub: "只保留你真正需要的部分。",
-        hl1_t: "Windows 11 Mica 与五步首次引导",
-        hl1_d: "全套界面原生 Mica 质感；首次引导统一配置保存路径，提权重启自动续接当前步骤。",
-        hl2_t: "零膨胀离线 OCR 与镜像加速",
-        hl2_d: "默认零体积调用 Windows OCR，扩展引擎通过多源镜像极速按需下载。",
-        hl3_t: "原生 GPU，零 WebView 与热开关",
-        hl3_d: "无浏览器内核常驻，九大模块随选随关，停用即释放热键与内存。",
-        hl4_t: "应用内 Mica 通知中心与热键接管",
-        hl4_d: "全面接管系统通知，完成点击直达文件；支持 Win+ 热键与免 UAC 自启。",
-        hl5_t: "双语热切、能力总线与校验更新",
-        hl5_d: "中英免重启切换，跨插件经 Capability Bus 零耦合联动与 SHA-256 校验更新。",
+        hl1_t: "原生 GPU · 零 WebView 与热开关",
+        hl1_d: "无浏览器内核常驻；九大模块编译可裁、安装可选、运行时随关随放。",
+        hl2_t: "统一 Windows 11 Mica 与五步引导",
+        hl2_d: "深浅色自适应 Mica 窗口与免抢焦点通知中心，首次引导提权后自动续接。",
+        hl3_t: "离线增强 · 按需镜像下载",
+        hl3_d: "PP-OCRv5、PawnIO 等扩展包通过多源镜像按需下载，也可直接选离线大包。",
+        hl4_t: "本地优先 · 零耦合与精简更新",
+        hl4_d: "数据本地隔离、中英免重启切换、SHA-256 校验更新并精简展示核心亮点。",
         dl_title: "开始使用 PureUtils",
         dl_sub: "Windows 10/11 64 位 · 免管理员安装 · GNU AGPL-3.0 开源",
         dl_std_label: "标准安装包 (Windows x64)",
@@ -1407,42 +1419,44 @@
       en: {
         _title: "PureUtils — A native Windows utility suite",
         tagline: "A native Windows 11 Mica utility suite.",
-        bio: "Capture & offline OCR, recording, clipboard, image viewer, video, archives, monitor, instant search, and Edge optimizer in one native app.",
+        bio: "Nine everyday tools in one native binary: zero WebView, zero JS, zero cgo—trimmable and hot-togglable anytime.",
+        sp1: "Go 1.27 + MyGo GPU",
+        sp2: "Zero WebView / cgo",
+        sp3: "Windows 11 Mica",
+        sp4: "Local-First · AGPL",
         cta_download: "Download Installer · v1.13.1",
         sep_modules: "NINE MODULES",
         mod_title: "Nine tools, one native binary.",
         mod_sub: "Install only what you need, toggle live anytime.",
-        m_shot: "Snap capture, offline OCR, scroll shot, pins.",
+        m_shot: "Icon toolbar, QR scan, color picker, OCR & pins.",
         m_rec: "Region, window & game capture with audio mix.",
-        m_clip: "Instant search across text, image, file history.",
-        m_img: "40+ image & RAW, wheel zoom, offline OCR.",
+        m_clip: "Instant history search & single-item QR codes.",
+        m_img: "40+ formats & RAW, ±10% snap zoom & OCR.",
         m_vid: "Bundled libmpv hardware decode, 21 formats.",
         m_zip: "Browse ZIP, 7Z, TAR, RAR with Smart Extract.",
         m_mon: "Taskbar bar, edge pill, zero-injection FPS HUD.",
-        m_find: "NTFS read-only mmap zero-copy search & Pinyin.",
-        m_tune: "Edge policy cleanup, on-demand UAC & rollback.",
+        m_find: "NTFS read-only mmap low-RAM search & Pinyin.",
+        m_tune: "Edge policy presets, on-demand UAC & rollback.",
         wf_title: "Every action, a shortcut away.",
         wf_sub: "Stay on the keyboard. Modules hand off quietly.",
-        wf1_t: "Context Launcher",
-        wf1_d: "Detects Explorer selection, clipboard & files.",
-        wf2_t: "Capture & Viewer OCR",
-        wf2_d: "Hit O to extract text offline; optional PP-OCRv5.",
-        wf3_t: "Instant NTFS Search",
-        wf3_d: "Pinyin matching; open media & archives natively.",
-        wf4_t: "Preview, Wheel Zoom & Pin",
-        wf4_d: "Spacebar preview, anchored zoom & desktop pins.",
+        wf1_t: "Global Launcher",
+        wf1_d: "Launch desktop/UWP apps (Pinyin), clipboard & files.",
+        wf2_t: "QR & Color Picker",
+        wf2_d: "Multi-QR scan & HEX / RGB / HSL / HSV picking.",
+        wf3_t: "Offline OCR",
+        wf3_d: "Instant Windows OCR; optional PP-OCRv5 engine.",
+        wf4_t: "Preview & Smooth Zoom",
+        wf4_d: "±10% snap to 100%/fit & desktop pins.",
         hl_title: "Native, modular, zero bloat.",
         hl_sub: "Keep only what you actually reach for.",
-        hl1_t: "Windows 11 Mica & 5-step onboarding",
-        hl1_d: "Unified Mica surfaces, save folder setup, and auto-resume across UAC restarts.",
-        hl2_t: "Zero-bloat OCR & mirror downloads",
-        hl2_d: "Built-in Windows OCR works instantly; optional engines fetch via mirror failover.",
-        hl3_t: "Native GPU, zero WebView & hot-toggles",
-        hl3_d: "No browser runtime; toggle all nine modules live to free hotkeys & RAM.",
-        hl4_t: "In-app Mica alerts & Win+ takeover",
-        hl4_d: "Click notifications to reveal files; Win+ capture and UAC-free logon autostart.",
-        hl5_t: "Bilingual, Capability Bus & updates",
-        hl5_d: "Live EN/ZH toggle, zero-coupling bus handoff, and SHA-256 verified updates.",
+        hl1_t: "Native GPU, zero WebView & hot-toggles",
+        hl1_d: "No browser runtime; trim at build, pick at install, or toggle all 9 live.",
+        hl2_t: "Windows 11 Mica & 5-step onboarding",
+        hl2_d: "Adaptive Mica windows, focus-free alerts, and UAC-resuming setup.",
+        hl3_t: "Offline add-ons via mirror downloads",
+        hl3_d: "Fetch PP-OCRv5 and PawnIO on demand, or grab the offline full installer.",
+        hl4_t: "Local-first, decoupled & crisp updates",
+        hl4_d: "Live EN/ZH toggle, SHA-256 verified updates, and concise release highlights.",
         dl_title: "Get PureUtils",
         dl_sub: "Free & open source for Windows 10/11 x64 · Per-user installer · AGPL-3.0",
         dl_std_label: "Standard Installer (Windows x64)",
