@@ -56,9 +56,9 @@ func main() {
 
 	// Forward arguments to an existing resident instance before loading config,
 	// logs, or initializing UI state so Explorer file launches feel instant.
-	appName := "PureUtils"
+	appName := core.EffectiveAppName()
 	if inst := strings.TrimSpace(os.Getenv("PUREUTILS_INSTANCE_ID")); inst != "" {
-		appName = "PureUtils-" + inst
+		appName = core.EffectiveAppName() + "-" + inst
 	}
 	mygo.App.SetName(appName)
 	mygo.App.SetVersion(core.AppVersion)

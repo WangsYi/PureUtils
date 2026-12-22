@@ -1,0 +1,15 @@
+{
+  "appName": "PureUtils-Custom",
+  "zip": true,
+  "modules": {
+    "capture": true,
+    "record": false,
+    "history": true,
+    "viewer": true,
+    "zip": true,
+    "video": false,
+    "monitor": false,
+    "find": false,
+    "tune": false
+  }
+}

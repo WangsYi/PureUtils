@@ -29,7 +29,7 @@ func ResolvePaths() Paths {
 		if base == "" {
 			base, _ = os.UserConfigDir()
 		}
-		home = filepath.Join(base, "PureUtils")
+		home = filepath.Join(base, EffectiveAppName())
 	}
 	home, _ = filepath.Abs(home)
 	return Paths{

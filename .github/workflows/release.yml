@@ -272,6 +272,18 @@ jobs:
           .\scripts\test-installer-smoke.ps1 -InstallerPath "artifacts\installer\PureUtils-$ver-setup-full.exe" -Version $ver -AllowOverwrite -ExpectFull
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Pack standalone single-module portable zips
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.meta.outputs.version }}'
+          .\build.ps1 standalone -Version $ver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $standaloneSums = 'artifacts\standalone\SHA256SUMS.txt'
+          if (Test-Path -LiteralPath $standaloneSums) {
+            $extra = Get-Content -LiteralPath $standaloneSums -Raw -Encoding UTF8
+            [System.IO.File]::AppendAllText((Resolve-Path 'artifacts\installer\SHA256SUMS.txt').Path, $extra, [System.Text.UTF8Encoding]::new($false))
+          }
+
       - name: Refresh showcase screenshots and sync docs/index.html size
         shell: pwsh
         run: |
@@ -310,6 +322,7 @@ jobs:
             -FullInstallerSizeMB $fullMb `
             -FullInstallerBytes ([long]'${{ steps.pack.outputs.full_bytes }}') `
             -FullSha256 $fullSha `
+            -StandaloneDir 'artifacts\standalone' `
             -NotesZh $env:CUSTOM_NOTES_ZH `
             -NotesEn $env:CUSTOM_NOTES_EN `
             -OutputPath $notesPath
@@ -318,15 +331,17 @@ jobs:
           $installer = "artifacts\installer\PureUtils-$ver-setup.exe"
           $fullInstaller = "artifacts\installer\PureUtils-$ver-setup-full.exe"
           $sums = "artifacts\installer\SHA256SUMS.txt"
+          $standaloneZips = @(Get-ChildItem -LiteralPath 'artifacts\standalone' -Filter "PureUtils-$ver-*-x64.zip" -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          $uploadAssets = @($installer, $fullInstaller, $sums) + $standaloneZips
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $installer $fullInstaller $sums --clobber
+            gh release upload $tag @uploadAssets --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release edit $tag --title "PureUtils $tag" --notes-file $notesPath --latest
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag $installer $fullInstaller $sums --title "PureUtils $tag" --notes-file $notesPath --latest
+            gh release create $tag @uploadAssets --title "PureUtils $tag" --notes-file $notesPath --latest
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 

@@ -976,13 +976,15 @@ func (a *App) Start(args []string) {
 		if a.ShouldStayInTray() || (req.Background && !req.COMServer) {
 			a.createTray()
 		}
-		if !isIsolatedTestInstance() {
+		if !isIsolatedTestInstance() && !core.IsStandaloneEdition() {
 			a.startPeriodicMemoryTrim()
 			_ = a.applyStartupSetting(false)
 			if a.updater != nil {
 				go a.updater.CleanupOldDownloads()
 				a.startUpdateScheduler()
 			}
+		} else if !isIsolatedTestInstance() {
+			a.startPeriodicMemoryTrim()
 		}
 	}
 

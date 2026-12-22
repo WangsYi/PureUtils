@@ -86,3 +86,25 @@ func TestReleaseTagAndFileVersionHelpers(t *testing.T) {
 		t.Fatalf("NumericFileVersion(1.7.1) = %q, want 1.7.1.0", got)
 	}
 }
+
+func TestEffectiveAppNameAndStandaloneEdition(t *testing.T) {
+	orig := AppName
+	defer func() { AppName = orig }()
+
+	AppName = "PureUtils"
+	if got := EffectiveAppName(); got != "PureUtils" || IsStandaloneEdition() {
+		t.Fatalf("default AppName: got %q standalone=%v, want PureUtils/false", got, IsStandaloneEdition())
+	}
+	AppName = "  "
+	if got := EffectiveAppName(); got != "PureUtils" || IsStandaloneEdition() {
+		t.Fatalf("blank AppName: got %q standalone=%v, want PureUtils/false", got, IsStandaloneEdition())
+	}
+	AppName = "PureZip"
+	if got := EffectiveAppName(); got != "PureZip" || !IsStandaloneEdition() {
+		t.Fatalf("standalone AppName: got %q standalone=%v, want PureZip/true", got, IsStandaloneEdition())
+	}
+	AppName = `Pure/Bad\Name:01`
+	if got := EffectiveAppName(); got != "PureBadName01" || !IsStandaloneEdition() {
+		t.Fatalf("sanitized AppName: got %q standalone=%v, want PureBadName01/true", got, IsStandaloneEdition())
+	}
+}

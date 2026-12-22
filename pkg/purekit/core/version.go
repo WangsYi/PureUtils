@@ -10,6 +10,37 @@ import (
 // AppVersion is the semantic version of PureUtils (overridable via -ldflags).
 var AppVersion = "1.12.0"
 
+// AppName identifies the application edition and default data/instance name
+// (overridable via -ldflags for isolated standalone or custom builds, e.g. "PureZip").
+var AppName = "PureUtils"
+
+// EffectiveAppName returns a sanitized, non-empty edition name safe for use
+// in mutex names, tray IDs, and %LOCALAPPDATA% subdirectories.
+func EffectiveAppName() string {
+	s := strings.TrimSpace(AppName)
+	if s == "" {
+		return "PureUtils"
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "PureUtils"
+	}
+	return b.String()
+}
+
+// IsStandaloneEdition reports whether this binary was built with a custom
+// AppName (such as a single-module standalone portable build).
+func IsStandaloneEdition() bool {
+	return EffectiveAppName() != "PureUtils"
+}
+
 const (
 	// DefaultRepoOwner and DefaultRepoName identify the upstream GitHub releases repository.
 	DefaultRepoOwner = "WangsYi"

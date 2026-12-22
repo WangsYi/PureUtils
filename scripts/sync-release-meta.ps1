@@ -63,6 +63,13 @@ if (-not $BinaryMetaOnly) {
         return $s
     }
 
+    if (Test-Path -LiteralPath (Join-Path $root 'build-custom.ps1')) {
+        Update-TextFile 'build-custom.ps1' {
+            param($s)
+            [regex]::Replace($s, '(?m)^(\s*\[string\]\$Version\s*=\s*)''\d+\.\d+\.\d+''', "`${1}'$clean'")
+        }
+    }
+
     Update-TextFile '.github\workflows\ci.yml' {
         param($s)
         [regex]::Replace($s, '-Version "\d+\.\d+\.\d+-ci"', "-Version `"$clean-ci`"")

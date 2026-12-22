@@ -1,6 +1,6 @@
 ﻿# PureUtils（PureShot + PureRecord + PureClip + PureImage + PureVideo + PureZip + PureMonitor + PureFind + PureTune）Go/MyGo 开发与打包脚本：build / test / run / publish / pack / clean
 param(
-    [ValidateSet('build', 'test', 'ui', 'e2e', 'coverage', 'ci', 'run', 'publish', 'pack', 'clean', 'help')]
+    [ValidateSet('build', 'test', 'ui', 'e2e', 'coverage', 'ci', 'run', 'publish', 'pack', 'custom', 'standalone', 'clean', 'help')]
     [string]$Command = 'build',
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
@@ -9,6 +9,12 @@ param(
     [switch]$Full,
     [ValidateSet('pureshot', 'purerecord', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor', 'purefind', 'puretune')]
     [string[]]$Exclude = @(),
+    [ValidateSet('pureshot', 'purerecord', 'pureclip', 'pureimage', 'purevideo', 'purezip', 'puremonitor', 'purefind', 'puretune')]
+    [string[]]$Include = @(),
+    [string]$Profile = '',
+    [string]$AppName = '',
+    [string]$OutDir = '',
+    [switch]$Zip,
     [string]$ShotDir = '',
     [string]$CovDir = '',
     [double]$MinCoverage = 0,
@@ -50,7 +56,26 @@ try {
         return ,$tags.ToArray()
     }
 
-    function Build-Binary([string]$OutPath, [bool]$NoFreeImage, [string[]]$Excludes = @(), [bool]$Cover = $false, [string]$CoverPkg = '') {
+    $PluginCatalog = @(
+        @{ Name = 'pureshot';    Key = 'capture'; Display = 'PureShot';    Icons = @('icon') }
+        @{ Name = 'purerecord';  Key = 'record';  Display = 'PureRecord';  Icons = @('icon') }
+        @{ Name = 'pureclip';    Key = 'history'; Display = 'PureClip';    Icons = @('icon') }
+        @{ Name = 'pureimage';   Key = 'viewer';  Display = 'PureImage';   Icons = @('icon', 'image') }
+        @{ Name = 'purevideo';   Key = 'video';   Display = 'PureVideo';   Icons = @('icon', 'video') }
+        @{ Name = 'purezip';     Key = 'zip';     Display = 'PureZip';     Icons = @('icon', 'zip') }
+        @{ Name = 'puremonitor'; Key = 'monitor'; Display = 'PureMonitor'; Icons = @('icon', 'monitor') }
+        @{ Name = 'purefind';    Key = 'find';    Display = 'PureFind';    Icons = @('icon', 'find') }
+        @{ Name = 'puretune';    Key = 'tune';    Display = 'PureTune';    Icons = @('icon', 'tune') }
+    )
+
+    function Normalize-EditionName([string]$Raw) {
+        if ([string]::IsNullOrWhiteSpace($Raw)) { return 'PureUtils' }
+        $clean = ($Raw.Trim() -replace '[^A-Za-z0-9\-_]', '')
+        if ([string]::IsNullOrWhiteSpace($clean)) { return 'PureUtils' }
+        return $clean
+    }
+
+    function Build-Binary([string]$OutPath, [bool]$NoFreeImage, [string[]]$Excludes = @(), [bool]$Cover = $false, [string]$CoverPkg = '', [string]$EditionName = '') {
         $args = @('build', '-trimpath', '-buildvcs=false')
         if ($Cover) {
             $args += '-cover'
@@ -59,6 +84,10 @@ try {
             }
         }
         $ldflags = @("-X=pureutils/pkg/purekit/core.AppVersion=$Version")
+        $normEdition = Normalize-EditionName $EditionName
+        if (-not [string]::IsNullOrWhiteSpace($EditionName) -and $normEdition -ne 'PureUtils') {
+            $ldflags += "-X=pureutils/pkg/purekit/core.AppName=$normEdition"
+        }
         if ($Configuration -eq 'Release') {
             $ldflags += @('-s', '-w', '-H=windowsgui')
         }
@@ -71,6 +100,90 @@ try {
         }
         $args += @('-o', $OutPath, '.')
         Invoke-Go $args
+    }
+
+    function Export-CustomBundle([string[]]$SelectedNames, [string]$EditionName, [string]$TargetDir, [string]$ZipPath = '', [string]$SharedUSNExe = '') {
+        $selectedSet = @{}
+        foreach ($n in $SelectedNames) {
+            if (-not [string]::IsNullOrWhiteSpace($n)) {
+                $selectedSet[$n.Trim().ToLowerInvariant()] = $true
+            }
+        }
+        $excludes = New-Object System.Collections.Generic.List[string]
+        $modulesObj = [ordered]@{}
+        $iconSet = @{ 'icon' = $true }
+        foreach ($item in $PluginCatalog) {
+            $isOn = $selectedSet.ContainsKey($item.Name)
+            $modulesObj[$item.Key] = [bool]$isOn
+            if ($isOn) {
+                foreach ($ic in $item.Icons) { $iconSet[$ic] = $true }
+            } else {
+                $excludes.Add($item.Name)
+            }
+        }
+        if ($selectedSet.Count -eq 0) {
+            throw '至少需要选择 1 个模块'
+        }
+
+        $safeEdition = Normalize-EditionName $EditionName
+        if (Test-Path -LiteralPath $TargetDir) {
+            Remove-Item -Recurse -Force -LiteralPath $TargetDir
+        }
+        $resDir = Join-Path $TargetDir 'resources'
+        New-Item -ItemType Directory -Force -Path $resDir | Out-Null
+
+        $exeName = "$safeEdition.exe"
+        $noFreeImage = -not $selectedSet.ContainsKey('pureimage')
+        Write-Host ("正在编译 {0} ({1})..." -f $exeName, ($SelectedNames -join ', ')) -ForegroundColor Cyan
+        Build-Binary (Join-Path $TargetDir $exeName) $noFreeImage $excludes.ToArray() $false '' $safeEdition
+
+        foreach ($ic in $iconSet.Keys) {
+            foreach ($ext in @('.ico', '.png')) {
+                $src = Join-Path $root "resources\$ic$ext"
+                if (Test-Path -LiteralPath $src) {
+                    Copy-Item -Force -LiteralPath $src -Destination (Join-Path $resDir "$ic$ext")
+                }
+            }
+        }
+
+        if ($selectedSet.ContainsKey('pureimage')) {
+            $codecsDll = Ensure-PureImageCodecs
+            Copy-Item -Force -LiteralPath $codecsDll -Destination (Join-Path $TargetDir 'pureimage_codecs.dll')
+        }
+        if ($selectedSet.ContainsKey('purevideo')) {
+            $mpvDll = Ensure-LibMPV
+            Copy-Item -Force -LiteralPath $mpvDll -Destination (Join-Path $TargetDir 'libmpv-2.dll')
+        }
+        if ($selectedSet.ContainsKey('purerecord')) {
+            $recDll = Ensure-PureRecordEngine $true
+            if ($recDll) {
+                Copy-Item -Force -LiteralPath $recDll -Destination (Join-Path $TargetDir 'purerecord_engine.dll')
+            }
+        }
+        if ($selectedSet.ContainsKey('purefind')) {
+            if (-not [string]::IsNullOrWhiteSpace($SharedUSNExe) -and (Test-Path -LiteralPath $SharedUSNExe)) {
+                Copy-Item -Force -LiteralPath $SharedUSNExe -Destination (Join-Path $TargetDir 'PureUtilsUSN.exe')
+            } else {
+                Build-USNService (Join-Path $TargetDir 'PureUtilsUSN.exe')
+            }
+        }
+
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        $modulesJson = ($modulesObj | ConvertTo-Json -Depth 3) + "`n"
+        [System.IO.File]::WriteAllText((Join-Path $TargetDir 'modules.json'), $modulesJson, $utf8NoBom)
+
+        if (-not [string]::IsNullOrWhiteSpace($ZipPath)) {
+            $zipParent = Split-Path -Parent $ZipPath
+            if (-not [string]::IsNullOrWhiteSpace($zipParent)) {
+                New-Item -ItemType Directory -Force -Path $zipParent | Out-Null
+            }
+            if (Test-Path -LiteralPath $ZipPath) {
+                Remove-Item -Force -LiteralPath $ZipPath
+            }
+            Compress-Archive -Path (Join-Path $TargetDir '*') -DestinationPath $ZipPath -CompressionLevel Optimal -Force
+            $sizeMB = '{0:F1}' -f ((Get-Item -LiteralPath $ZipPath).Length / 1MB)
+            Write-Host ("已打包便携版: {0} ({1} MB)" -f $ZipPath, $sizeMB) -ForegroundColor Green
+        }
     }
 
     function Build-USNService([string]$OutPath) {
@@ -581,6 +694,101 @@ try {
                 Write-Host "已生成模块化安装包（内嵌 libmpv）：$outDir\$expectedInstaller" -ForegroundColor Green
             }
         }
+        'custom' {
+            $selectedNames = New-Object System.Collections.Generic.List[string]
+            $profileAppName = ''
+            $profileZip = $false
+
+            if (-not [string]::IsNullOrWhiteSpace($Profile)) {
+                if (-not (Test-Path -LiteralPath $Profile)) {
+                    throw "未找到配置文件: $Profile"
+                }
+                $cfg = Get-Content -LiteralPath $Profile -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($null -eq $cfg.modules) {
+                    throw "配置文件缺少 modules 字段: $Profile"
+                }
+                foreach ($item in $PluginCatalog) {
+                    $prop = $cfg.modules.PSObject.Properties[$item.Key]
+                    if ($null -ne $prop -and [bool]$prop.Value) {
+                        $selectedNames.Add($item.Name)
+                    }
+                }
+                if ($cfg.PSObject.Properties['appName'] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.appName)) {
+                    $profileAppName = [string]$cfg.appName
+                }
+                if ($cfg.PSObject.Properties['zip'] -and [bool]$cfg.zip) {
+                    $profileZip = $true
+                }
+            } elseif ($Include.Count -gt 0) {
+                $seen = @{}
+                foreach ($raw in $Include) {
+                    foreach ($tok in ($raw -split '[,\s]+')) {
+                        $name = $tok.Trim().ToLowerInvariant()
+                        if (-not [string]::IsNullOrWhiteSpace($name) -and -not $seen.ContainsKey($name)) {
+                            $seen[$name] = $true
+                            $selectedNames.Add($name)
+                        }
+                    }
+                }
+            } else {
+                $excludedSet = @{}
+                if ($CoreOnly) { $excludedSet['pureimage'] = $true }
+                foreach ($ex in $Exclude) {
+                    if (-not [string]::IsNullOrWhiteSpace($ex)) {
+                        $excludedSet[$ex.Trim().ToLowerInvariant()] = $true
+                    }
+                }
+                foreach ($item in $PluginCatalog) {
+                    if (-not $excludedSet.ContainsKey($item.Name)) {
+                        $selectedNames.Add($item.Name)
+                    }
+                }
+            }
+
+            if ($selectedNames.Count -eq 0) {
+                throw '至少需要保留 1 个模块'
+            }
+
+            $edition = $AppName
+            if ([string]::IsNullOrWhiteSpace($edition)) { $edition = $profileAppName }
+            if ([string]::IsNullOrWhiteSpace($edition)) {
+                if ($selectedNames.Count -eq 1) {
+                    $edition = ($PluginCatalog | Where-Object { $_.Name -eq $selectedNames[0] } | Select-Object -First 1).Display
+                } else {
+                    $edition = 'PureUtils'
+                }
+            }
+            $edition = Normalize-EditionName $edition
+            $targetDir = if (-not [string]::IsNullOrWhiteSpace($OutDir)) { $OutDir } else { Join-Path $root "artifacts\custom\$edition" }
+            $zipPath = ''
+            if ($Zip -or $profileZip) {
+                $zipParent = Split-Path -Parent $targetDir
+                if ([string]::IsNullOrWhiteSpace($zipParent)) { $zipParent = Join-Path $root 'artifacts\custom' }
+                $zipPath = Join-Path $zipParent "$edition-$Version-x64.zip"
+            }
+            Export-CustomBundle $selectedNames.ToArray() $edition $targetDir $zipPath ''
+            Write-Host "自定义裁剪构建完成: $targetDir" -ForegroundColor Green
+        }
+        'standalone' {
+            $baseDir = if (-not [string]::IsNullOrWhiteSpace($OutDir)) { $OutDir } else { Join-Path $root 'artifacts\standalone' }
+            New-Item -ItemType Directory -Force -Path $baseDir | Out-Null
+            $sharedUsn = Join-Path $baseDir 'PureUtilsUSN.exe'
+            Build-USNService $sharedUsn
+
+            $sumLines = New-Object System.Collections.Generic.List[string]
+            foreach ($item in $PluginCatalog) {
+                $stageDir = Join-Path $baseDir $item.Name
+                $zipName = "PureUtils-$Version-$($item.Name)-x64.zip"
+                $zipPath = Join-Path $baseDir $zipName
+                Export-CustomBundle @($item.Name) $item.Display $stageDir $zipPath $sharedUsn
+                $sha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                $sumLines.Add("$sha  $zipName")
+            }
+            Remove-Item -Force -LiteralPath $sharedUsn -ErrorAction SilentlyContinue
+            $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+            [System.IO.File]::WriteAllText((Join-Path $baseDir 'SHA256SUMS.txt'), ($sumLines -join "`n") + "`n", $utf8NoBom)
+            Write-Host "全部 9 个独立单体便携版已生成到: $baseDir" -ForegroundColor Green
+        }
         'clean' {
             Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $root 'PureUtils.exe')
             Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $root 'PureUtilsUSN.exe')
@@ -595,10 +803,12 @@ try {
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\e2e')
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\e2e-logs')
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\coverage')
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\custom')
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'artifacts\standalone')
             Write-Host '已清理构建产物' -ForegroundColor Green
         }
         'help' {
-            Write-Host '用法: .\build.ps1 [-Command build|test|ui|e2e|coverage|ci|run|publish|pack|clean] [-Version 1.12.0] [-CoreOnly] [-Full] [-Exclude pureshot,purerecord,pureclip,pureimage,purevideo,purezip,puremonitor,purefind,puretune] [-ShotDir ...] [-CovDir ...] [-MinCoverage 50] [-AppArgs ...]'
+            Write-Host '用法: .\build.ps1 [-Command build|test|ui|e2e|coverage|ci|run|publish|pack|custom|standalone|clean] [-Version 1.12.0] [-CoreOnly] [-Full] [-Include ...] [-Exclude ...] [-Profile my.json] [-AppName PureZip] [-OutDir ...] [-Zip] [-ShotDir ...] [-CovDir ...] [-MinCoverage 50] [-AppArgs ...]'
             Write-Host '  build     编译 PureUtils.exe（加 -CoreOnly 不含 PureImage 看图，或用 -Exclude 裁剪指定插件）'
             Write-Host '  test      运行 go test -count=1 ./...（支持 -CoreOnly 与 -Exclude）'
             Write-Host '  ui        运行中英文/深浅色 UI 布局、交互与 i18n 审计测试并导出截图'
@@ -607,8 +817,11 @@ try {
             Write-Host '  ci        按顺序执行全套 CI 检查（vet / 双版本 test / ui / e2e）'
             Write-Host '  run       直接运行（可传 AppArgs，例如 --launcher、--history、--find、--tune、--view、--video 或 --zip）'
             Write-Host '  publish   输出完整版到 artifacts\publish 与精简版到 artifacts\publish-core'
-            Write-Host '  pack      构建并用 Inno Setup 打包安装程序（加 -Full 生成集成全部可选组件的离线大包）'
-            Write-Host '  clean     删除构建与打包产物'
+            Write-Host '  pack       构建并用 Inno Setup 打包安装程序（加 -Full 生成集成全部可选组件的离线大包）'
+            Write-Host '  custom     按 -Include / -Profile JSON / -Exclude 裁剪编译自定义便携版（可加 -AppName 与 -Zip）'
+            Write-Host '  standalone 构建全部 9 个单模块独立便携 zip 到 artifacts\standalone（每个独立标识与数据目录）'
+            Write-Host '  clean      删除构建与打包产物'
+            Write-Host '  交互式裁剪请直接运行: .\build-custom.ps1'
         }
     }
 } finally {

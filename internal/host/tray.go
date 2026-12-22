@@ -72,7 +72,7 @@ func (a *App) createTrayIcon() error {
 	platform.AllowTaskbarMessages()
 	trayID := mygo.App.Name()
 	if trayID == "" {
-		trayID = "PureUtils"
+		trayID = core.EffectiveAppName()
 	}
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:      trayID,
@@ -444,11 +444,12 @@ func (a *App) updateTrayStatus() {
 			names = append(names, name)
 		}
 	}
+	appTitle := core.EffectiveAppName()
 	if len(names) == 0 {
-		a.tray.SetToolTip("PureUtils")
+		a.tray.SetToolTip(appTitle)
 		return
 	}
-	a.tray.SetToolTip("PureUtils — " + strings.Join(names, " · "))
+	a.tray.SetToolTip(appTitle + " — " + strings.Join(names, " · "))
 }
 
 // SuspendHotkeys temporarily unregisters active global shortcuts without altering

@@ -6,6 +6,7 @@
     [string]$FullInstallerSizeMB = '',
     [long]$FullInstallerBytes = 0,
     [string]$FullSha256 = '',
+    [string]$StandaloneDir = '',
     [Parameter(Mandatory)][string]$OutputPath,
     [string]$Ref = 'HEAD',
     [string]$NotesZh = '',
@@ -224,6 +225,26 @@ if (-not [string]::IsNullOrWhiteSpace($FullInstallerSizeMB) -and -not [string]::
     $fullSizeLabel = $FullInstallerSizeMB.Trim()
     $fullShaLower = $FullSha256.Trim().ToLowerInvariant()
     $lines.Add("**离线全组件大包 / All-in-One Offline Installer**: ``PureUtils-$ver-setup-full.exe`` ($fullSizeLabel MB，额外内置 PP-OCRv5 增强引擎与 PawnIO 温度传感器包，零额外下载 / includes PP-OCRv5 OCR engine & PawnIO sensor pack for full offline setup) · SHA-256: ``$fullShaLower``")
+}
+if (-not [string]::IsNullOrWhiteSpace($StandaloneDir) -and (Test-Path -LiteralPath $StandaloneDir)) {
+    $standaloneZips = @(Get-ChildItem -LiteralPath $StandaloneDir -Filter "PureUtils-$ver-*-x64.zip" -File | Sort-Object Name)
+    if ($standaloneZips.Count -gt 0) {
+        $lines.Add('')
+        $lines.Add('<details><summary>单模块独立便携版 / Standalone Single-Module Portable Editions (' + $standaloneZips.Count + ')</summary>')
+        $lines.Add('')
+        $lines.Add('每个单体版均具备独立进程名、单实例锁与 `%LOCALAPPDATA%\<Module>` 数据目录，可与主套件或其他单体版同时运行。')
+        $lines.Add('')
+        $lines.Add('| 文件 / Asset | 大小 / Size | SHA-256 |')
+        $lines.Add('| --- | ---: | --- |')
+        foreach ($zf in $standaloneZips) {
+            $zmb = '{0:F1} MB' -f ($zf.Length / 1MB)
+            $zsha = (Get-FileHash -LiteralPath $zf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines.Add("| ``$($zf.Name)`` | $zmb | ``$zsha`` |")
+        }
+        $lines.Add('')
+        $lines.Add('</details>')
+        $lines.Add('')
+    }
 }
 if ($prevTag) {
     $lines.Add("**Changelog**: https://github.com/$Repo/compare/$prevTag...$tag")
