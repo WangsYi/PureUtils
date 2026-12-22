@@ -36,6 +36,7 @@ type Plugin struct {
 	view         *historyView
 	previewWin   *mygo.Window
 	previewState historyPreviewState
+	qrWin        *qrWindow
 	historyDirty atomic.Bool
 
 	changeMu   sync.Mutex
@@ -151,6 +152,9 @@ func (p *Plugin) Stop() error {
 	if !p.headless() {
 		mygo.RunOnMain(func() {
 			p.closeHistoryPreview()
+			if p.qrWin != nil {
+				p.qrWin.closeWindow()
+			}
 			if p.win != nil {
 				w := p.win
 				p.win = nil
@@ -160,6 +164,8 @@ func (p *Plugin) Stop() error {
 				}
 			}
 		})
+	} else if p.qrWin != nil {
+		p.qrWin.closeWindow()
 	}
 	if svc != nil {
 		svc.StopMonitoring()
@@ -450,7 +456,7 @@ func (p *Plugin) canPreviewImage() bool {
 }
 
 func (p *Plugin) HasOpenWindows() bool {
-	return p.win != nil && !p.win.IsDestroyed() && p.win.IsVisible()
+	return (p.win != nil && !p.win.IsDestroyed() && p.win.IsVisible()) || (p.qrWin != nil && !p.qrWin.closed)
 }
 
 func (p *Plugin) ShouldStayInTray() bool { return true }

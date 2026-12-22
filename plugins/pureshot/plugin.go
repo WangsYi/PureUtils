@@ -53,6 +53,9 @@ type Plugin struct {
 
 	ocrSvc *ocr.Service
 	ocrWin *ocrWindow
+	qrWin  *qrWindow
+
+	colorFmt colorFormat
 
 	ocrDlMu       sync.Mutex
 	ocrDlActive   bool
@@ -184,6 +187,9 @@ func (p *Plugin) Stop() error {
 			if p.ocrWin != nil {
 				p.ocrWin.closeWindow()
 			}
+			if p.qrWin != nil {
+				p.qrWin.closeWindow()
+			}
 			for pw := range p.pins {
 				pw.closeWindow()
 			}
@@ -197,6 +203,10 @@ func (p *Plugin) Stop() error {
 		if p.ocrWin != nil {
 			p.ocrWin.closeWindow()
 			p.ocrWin = nil
+		}
+		if p.qrWin != nil {
+			p.qrWin.closeWindow()
+			p.qrWin = nil
 		}
 		for pw := range p.pins {
 			pw.closed = true
@@ -635,7 +645,7 @@ func (p *Plugin) handleImageOCR(ctx context.Context, raw any) (any, error) {
 }
 
 func (p *Plugin) HasOpenWindows() bool {
-	return p.overlay != nil || p.scrollSess != nil || p.ocrWin != nil || len(p.pins) > 0
+	return p.overlay != nil || p.scrollSess != nil || p.ocrWin != nil || p.qrWin != nil || len(p.pins) > 0
 }
 
 func (p *Plugin) ShouldStayInTray() bool { return true }

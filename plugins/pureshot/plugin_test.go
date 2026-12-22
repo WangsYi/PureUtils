@@ -1109,13 +1109,14 @@ func TestPinHUDOCRButtonAndTextPinExclusion(t *testing.T) {
 	if !imgPin.canOCR() {
 		t.Fatal("expected canOCR()=true for image pin")
 	}
-	if w, hPx := imgPin.hudSize(); w != pinHUDStandardWidth+pinHUDOCRWidthDelta || hPx != pinHUDHeight {
+	wantImageDelta := pinHUDOCRWidthDelta + pinHUDQRWidthDelta + pinHUDEyedropperWidthDelta
+	if w, hPx := imgPin.hudSize(); w != pinHUDStandardWidth+wantImageDelta || hPx != pinHUDHeight {
 		t.Fatalf("unexpected opaque image pin hudSize: (%d, %d)", w, hPx)
 	}
 
 	imgPin.opacity = 0.85
 	hw, hh := imgPin.hudSize()
-	if hw != pinHUDOpacityWidth+pinHUDOCRWidthDelta || hh != pinHUDHeight {
+	if hw != pinHUDOpacityWidth+wantImageDelta || hh != pinHUDHeight {
 		t.Fatalf("unexpected translucent image pin hudSize: (%d, %d)", hw, hh)
 	}
 
@@ -1125,12 +1126,14 @@ func TestPinHUDOCRButtonAndTextPinExclusion(t *testing.T) {
 	tt := ui.NewTester(imgPin.hudView, hw, hh)
 	tt.SetDark(true)
 	tt.Frame()
-	rect, ok := tt.Find("Extract Text")
-	if !ok {
-		t.Fatalf("expected Extract Text button in image pin HUD, texts=%v", tt.Texts())
-	}
-	if rect.X < 0 || rect.X+rect.W > float32(hw) {
-		t.Fatalf("Extract Text button out of HUD bounds [0, %d]: %+v", hw, rect)
+	for _, label := range []string{"Extract Text", "Scan QR Code", "Color Picker"} {
+		btnRect, found := tt.Find(label)
+		if !found {
+			t.Fatalf("expected %q button in image pin HUD, texts=%v", label, tt.Texts())
+		}
+		if btnRect.X < 0 || btnRect.X+btnRect.W > float32(hw) {
+			t.Fatalf("%q button out of HUD bounds [0, %d]: %+v", label, hw, btnRect)
+		}
 	}
 	if err := tt.Click("Extract Text"); err != nil {
 		t.Fatalf("failed to click Extract Text in image pin HUD: %v", err)

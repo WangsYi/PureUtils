@@ -22,6 +22,7 @@ import (
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
+	"pureutils/pkg/purekit/qr"
 	pureui "pureutils/pkg/purekit/ui"
 )
 
@@ -706,6 +707,8 @@ func (h *historyView) handleShortcuts(c *ui.Context) {
 	switch {
 	case c.Shortcut(ui.Cmd, ui.KeyP), inList && !inSearch && h.list.Shortcut(c, 0, ui.KeyP):
 		h.pending, h.pendingID = "pin", rec.ID
+	case c.Shortcut(ui.Cmd, ui.KeyQ), inList && !inSearch && h.list.Shortcut(c, 0, ui.KeyQ):
+		h.pending, h.pendingID = "qr", rec.ID
 	case c.Shortcut(ui.Cmd, ui.KeyDelete), (inList || (inSearch && h.query == "")) && c.Shortcut(0, ui.KeyDelete):
 		h.pending, h.pendingID = "delete", rec.ID
 	case (inList || (inSearch && h.query == "")) && c.Shortcut(ui.Cmd, ui.KeyC):
@@ -1010,6 +1013,11 @@ func (h *historyView) rowContextMenu(r ui.Element, rec Record) {
 		if h.plugin.canPin() {
 			if m.Item(i18n.S("贴成图片", "Pin to Screen")).Chosen() {
 				h.pending, h.pendingID = "pin", rec.ID
+			}
+		}
+		if rec.Kind != core.KindImage {
+			if m.Item(i18n.S("生成二维码", "Generate QR Code")).Chosen() {
+				h.pending, h.pendingID = "qr", rec.ID
 			}
 		}
 		if h.plugin.canPreviewImage() && (rec.Kind == core.KindImage || (rec.Kind == core.KindFiles && firstImageFileFromPayload(rec.PayloadJSON) != "")) {
@@ -1324,6 +1332,10 @@ func (h *historyView) previewPane(c *ui.Context, pal pureui.Palette) {
 			}
 			if h.plugin.canPin() && softActionButton(c, pureui.IconPin, i18n.S("贴图", "Pin"), i18n.S("贴到桌面悬浮显示 (P)", "Pin as floating widget (P)"), false, false, 32, pal).Clicked() {
 				h.pending, h.pendingID = "pin", rec.ID
+				h.invalidate()
+			}
+			if rec.Kind != core.KindImage && softActionButton(c, pureui.IconQRCode, i18n.S("生成二维码", "Generate QR Code"), i18n.F("生成二维码（上限 %d 字节 · Ctrl+Q）", "Generate QR code (limit %d bytes · Ctrl+Q)", qr.MaxEncodeBytes), false, false, 32, pal).Clicked() {
+				h.pending, h.pendingID = "qr", rec.ID
 				h.invalidate()
 			}
 			if rec.Kind == core.KindImage && h.plugin.canPreviewImage() {
@@ -1836,6 +1848,8 @@ func (h *historyView) applyPending(c *ui.Context) {
 		h.Reload()
 	case "pin":
 		h.pinRecord(id)
+	case "qr":
+		h.generateQR(id)
 	case "view":
 		h.viewInFreeImage(id)
 	case "copy-path":
@@ -1900,6 +1914,27 @@ func (h *historyView) copyToClipboard(id int64) {
 			h.invalidate()
 		})
 	}()
+}
+
+func (h *historyView) generateQR(id int64) {
+	if h.plugin == nil || h.plugin.Service() == nil {
+		return
+	}
+	rec, err := h.plugin.Service().Get(id)
+	if err != nil || rec == nil {
+		h.setStatus(i18n.S("未找到该剪贴板记录", "Clipboard entry not found"), 2)
+		return
+	}
+	h.suppressBlur = true
+	h.plugin.ShowQRWindowForRecord(rec)
+	if !h.plugin.headless() {
+		time.AfterFunc(400*time.Millisecond, func() {
+			mygo.RunOnMain(func() {
+				h.suppressBlur = false
+				h.invalidate()
+			})
+		})
+	}
 }
 
 func (h *historyView) pinRecord(id int64) {

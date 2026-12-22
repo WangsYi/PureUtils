@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"math"
 	"os"
 	"path/filepath"
@@ -22,13 +23,16 @@ import (
 	"pureutils/pkg/purekit/platform"
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/pureshot/annotate"
+	"pureutils/plugins/pureshot/ocr"
 )
 
 const (
 	pinHUDHeight        = 36
 	pinHUDStandardWidth = 208
 	pinHUDOpacityWidth  = 246
-	pinHUDOCRWidthDelta = 30
+	pinHUDOCRWidthDelta        = 30
+	pinHUDQRWidthDelta         = 30
+	pinHUDEyedropperWidthDelta = 30
 	pinHUDGap           = 6
 	pinHUDHideGrace     = 260 * time.Millisecond
 )
@@ -80,6 +84,19 @@ type pinWindow struct {
 	hudHovered    bool
 	hudSyncQueued atomic.Bool
 	hudHideTimer  *time.Timer
+
+	pickingColor       bool
+	colorImg           *image.RGBA
+	colorMag           *ui.Bitmap
+	colorMagBuf        *image.RGBA
+	colorPX            int
+	colorPY            int
+	colorVal           color.RGBA
+	colorCopiedText    string
+	colorCopiedAt      time.Time
+	colorFlyout        *mygo.Window
+	colorFlyoutVisible bool
+	colorSyncQueued    atomic.Bool
 }
 
 // proportionalSize computes proportional dimensions from natW×natH at display
@@ -178,6 +195,10 @@ func (p *pinWindow) handleClosed() {
 	hadImage := p.img != nil || p.bitmap != nil
 	p.closed = true
 	p.closeHUD()
+	p.closeColorFlyout()
+	p.colorImg = nil
+	p.colorMag = nil
+	p.colorMagBuf = nil
 	p.img = nil
 	p.bitmap = nil
 	p.text = ""
@@ -308,8 +329,21 @@ func (p *pinWindow) view(c *ui.Context) {
 	p.dark = pal.Dark
 
 	if c.Shortcut(0, ui.KeyEscape) {
+		if p.pickingColor {
+			p.toggleColorPicker()
+			return
+		}
 		p.closeWindow()
 		return
+	}
+	if p.canPickColor() && c.Shortcut(0, ui.KeyI) {
+		p.toggleColorPicker()
+	}
+	if p.pickingColor && c.Shortcut(0, ui.KeyC) {
+		p.copyPickedColor()
+	}
+	if p.pickingColor && c.Shortcut(0, ui.KeyTab) {
+		p.cyclePickedColorFormat()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyC) {
 		p.copy()
@@ -328,6 +362,9 @@ func (p *pinWindow) view(c *ui.Context) {
 	}
 	if p.canOCR() && c.Shortcut(0, ui.KeyO) {
 		p.ocrImage()
+	}
+	if p.canQR() && c.Shortcut(0, ui.KeyQ) {
+		p.qrImage()
 	}
 	if p.canPan() {
 		stepY := math.Max(60, float64(p.height)*0.8)
@@ -352,7 +389,9 @@ func (p *pinWindow) view(c *ui.Context) {
 	}
 
 	cursor := ui.CursorMove
-	if p.panning {
+	if p.pickingColor {
+		cursor = ui.CursorCrosshair
+	} else if p.panning {
 		cursor = ui.CursorGrabbing
 	} else if p.canPan() {
 		cursor = ui.CursorGrab
@@ -385,6 +424,16 @@ func (p *pinWindow) view(c *ui.Context) {
 		if p.canOCR() {
 			if m.Item(i18n.S("提取文字 (OCR)", "Extract Text (OCR)")).Shortcut(0, ui.KeyO).Chosen() {
 				p.ocrImage()
+			}
+		}
+		if p.canQR() {
+			if m.Item(i18n.S("识别二维码", "Scan QR Code")).Shortcut(0, ui.KeyQ).Chosen() {
+				p.qrImage()
+			}
+		}
+		if p.canPickColor() {
+			if m.Item(i18n.S("取色笔", "Color Picker")).Checked(p.pickingColor).Shortcut(0, ui.KeyI).Chosen() {
+				p.toggleColorPicker()
 			}
 		}
 		if !isText && p.plugin != nil && p.img != nil {
@@ -495,6 +544,210 @@ func (p *pinWindow) ocrImage() {
 	p.plugin.StartOCRForImage(p.img)
 }
 
+func (p *pinWindow) canQR() bool {
+	return p.text == "" && p.img != nil && p.plugin != nil
+}
+
+func (p *pinWindow) qrImage() {
+	if !p.canQR() {
+		return
+	}
+	p.hideHUDImmediate()
+	p.plugin.ShowQRWindowForImage(p.img)
+}
+
+func (p *pinWindow) canPickColor() bool {
+	return p.text == "" && p.img != nil && p.plugin != nil
+}
+
+func (p *pinWindow) toggleColorPicker() {
+	if !p.canPickColor() {
+		return
+	}
+	p.pickingColor = !p.pickingColor
+	if p.pickingColor {
+		p.panning = false
+		p.dragging = false
+		if p.colorImg == nil {
+			p.colorImg = ocr.ToRGBA(p.img)
+		}
+		if p.colorMagBuf == nil {
+			p.colorMagBuf = image.NewRGBA(image.Rect(0, 0, magBitmapDim, magBitmapDim))
+		}
+		if p.colorMag == nil && !p.plugin.headless() {
+			p.colorMag = ui.NewBitmap(p.colorMagBuf)
+			p.colorMag.Pixelated()
+		}
+		p.colorPX = math.MinInt
+		p.colorPY = math.MinInt
+		if p.colorImg != nil {
+			b := p.colorImg.Bounds()
+			p.updateColorAtPixel(b.Min.X+b.Dx()/2, b.Min.Y+b.Dy()/2)
+		}
+		if p.win != nil && !p.plugin.headless() {
+			p.win.Focus()
+		}
+		p.scheduleColorFlyoutSync()
+	} else {
+		p.hideColorFlyoutImmediate()
+	}
+	p.invalidate()
+	p.scheduleHUDSync()
+}
+
+func (p *pinWindow) mapDIPToImagePixel(x, y float32) (int, int, bool) {
+	if p.colorImg == nil || p.natW <= 0 || p.natH <= 0 {
+		return 0, 0, false
+	}
+	src, dst := p.imageDrawRects(ui.Rect{W: float32(p.width), H: float32(p.height)})
+	if dst.W <= 0 || dst.H <= 0 {
+		return 0, 0, false
+	}
+	if x < dst.X || x >= dst.X+dst.W || y < dst.Y || y >= dst.Y+dst.H {
+		return 0, 0, false
+	}
+	fx := float64(src.X) + (float64(x-dst.X)/float64(dst.W))*float64(src.W)
+	fy := float64(src.Y) + (float64(y-dst.Y)/float64(dst.H))*float64(src.H)
+	b := p.colorImg.Bounds()
+	px := clampInt(int(math.Floor(fx))+b.Min.X, b.Min.X, b.Max.X-1)
+	py := clampInt(int(math.Floor(fy))+b.Min.Y, b.Min.Y, b.Max.Y-1)
+	return px, py, true
+}
+
+func (p *pinWindow) updateColorAtPixel(px, py int) {
+	if p.colorImg == nil {
+		return
+	}
+	if px == p.colorPX && py == p.colorPY {
+		return
+	}
+	p.colorPX, p.colorPY = px, py
+	if p.colorMagBuf == nil {
+		p.colorMagBuf = image.NewRGBA(image.Rect(0, 0, magBitmapDim, magBitmapDim))
+	}
+	p.colorVal = fillMagnifierBuffer(p.colorImg, p.colorMagBuf, px, py)
+	if p.colorMag != nil {
+		p.colorMag.Update(p.colorMagBuf)
+	}
+	if p.colorFlyout != nil && p.colorFlyoutVisible && !p.plugin.headless() {
+		p.colorFlyout.Invalidate()
+	}
+}
+
+func (p *pinWindow) copyPickedColor() {
+	if !p.pickingColor || p.plugin == nil {
+		return
+	}
+	val := formatColor(p.colorVal, p.plugin.colorFormat())
+	if err := p.plugin.copyEphemeralText(val); err != nil {
+		return
+	}
+	p.colorCopiedText = val
+	p.colorCopiedAt = time.Now()
+	if p.colorFlyout != nil && p.colorFlyoutVisible && !p.plugin.headless() {
+		p.colorFlyout.Invalidate()
+	}
+}
+
+func (p *pinWindow) cyclePickedColorFormat() {
+	if p.plugin == nil {
+		return
+	}
+	p.plugin.cycleColorFormat()
+	if p.colorFlyout != nil && p.colorFlyoutVisible && !p.plugin.headless() {
+		p.colorFlyout.Invalidate()
+	}
+	p.invalidate()
+}
+
+func (p *pinWindow) colorFlyoutView(c *ui.Context) {
+	if p.closed || !p.pickingColor {
+		return
+	}
+	root := ui.Box(c).Fill().Cursor(ui.CursorPointer).OnClick(func() {
+		p.cyclePickedColorFormat()
+	})
+	root.Draw(func(painter *ui.Painter, r ui.Rect) {
+		copied := ""
+		if p.colorCopiedText != "" && time.Since(p.colorCopiedAt) < 1500*time.Millisecond {
+			copied = p.colorCopiedText
+		}
+		px, py := max(0, p.colorPX), max(0, p.colorPY)
+		drawMagnifierCard(painter, r.X, r.Y, p.colorMag, p.colorVal, p.plugin.colorFormat(), px, py, copied)
+	})
+}
+
+func (p *pinWindow) hideColorFlyoutImmediate() {
+	p.colorFlyoutVisible = false
+	if p.colorFlyout != nil && (p.plugin == nil || !p.plugin.headless()) && p.colorFlyout.IsVisible() {
+		p.colorFlyout.Hide()
+	}
+}
+
+func (p *pinWindow) closeColorFlyout() {
+	p.colorFlyoutVisible = false
+	if w := p.colorFlyout; w != nil {
+		p.colorFlyout = nil
+		if p.plugin == nil || !p.plugin.headless() {
+			w.Close()
+		}
+	}
+}
+
+func (p *pinWindow) scheduleColorFlyoutSync() {
+	if p.closed || p.win == nil || (p.plugin != nil && p.plugin.headless()) {
+		return
+	}
+	if p.colorSyncQueued.Swap(true) {
+		return
+	}
+	go func() {
+		mygo.RunOnMain(func() {
+			p.colorSyncQueued.Store(false)
+			p.syncColorFlyout()
+		})
+	}()
+}
+
+func (p *pinWindow) syncColorFlyout() {
+	if p.closed || p.win == nil || !p.pickingColor || (p.plugin != nil && (p.plugin.headless() || p.plugin.pinsHidden)) {
+		p.hideColorFlyoutImmediate()
+		return
+	}
+	anchor := mygo.Rectangle{X: 0, Y: 0, Width: p.width, Height: p.height}
+	fwW, fwH := int(magCardW), int(magCardH)
+	if p.colorFlyout == nil {
+		fw := mygo.NewFlyout(mygo.FlyoutOptions{
+			Parent:       p.win,
+			Anchor:       anchor,
+			Placement:    mygo.PlacementRight,
+			Gap:          8,
+			Width:        fwW,
+			Height:       fwH,
+			Focusable:    false,
+			Hidden:       true,
+			Shadow:       false,
+			CornerRadius: 12,
+			Content:      ui.View(p.colorFlyoutView),
+		})
+		fw.OnClose(func(_ *mygo.CloseEvent) {
+			if p.colorFlyout == fw {
+				p.colorFlyout = nil
+				p.colorFlyoutVisible = false
+			}
+		})
+		p.colorFlyout = fw
+	} else {
+		p.colorFlyout.SetAnchor(anchor)
+	}
+	if !p.colorFlyoutVisible || !p.colorFlyout.IsVisible() {
+		p.colorFlyout.ShowInactive()
+		p.colorFlyout.SetAlwaysOnTop(p.alwaysOnTop)
+		p.colorFlyoutVisible = true
+	}
+	p.colorFlyout.Invalidate()
+}
+
 func (p *pinWindow) hudBadgeText() string {
 	zoomPct := p.zoomPercent()
 	if p.opacity < 0.995 {
@@ -512,6 +765,12 @@ func (p *pinWindow) hudSize() (int, int) {
 	}
 	if p.canOCR() {
 		w += pinHUDOCRWidthDelta
+	}
+	if p.canQR() {
+		w += pinHUDQRWidthDelta
+	}
+	if p.canPickColor() {
+		w += pinHUDEyedropperWidthDelta
 	}
 	if extra := utf8.RuneCountInString(p.hudBadgeText()) - baseline; extra > 0 {
 		w += extra * 8
@@ -568,6 +827,14 @@ func (p *pinWindow) hudView(c *ui.Context) {
 			if p.canOCR() {
 				pureui.HudIconButton(c, pureui.IconScanText, i18n.S("提取文字", "Extract Text"), i18n.S("提取文字 (O)", "Extract text (O)"), false, false, false, pal).
 					Size(26, 26).Radius(999).OnClick(p.ocrImage)
+			}
+			if p.canQR() {
+				pureui.HudIconButton(c, pureui.IconQRCode, i18n.S("识别二维码", "Scan QR Code"), i18n.S("识别二维码 (Q)", "Scan QR code (Q)"), false, false, false, pal).
+					Size(26, 26).Radius(999).OnClick(p.qrImage)
+			}
+			if p.canPickColor() {
+				pureui.HudIconButton(c, pureui.IconPipette, i18n.S("取色笔", "Color Picker"), i18n.S("取色笔 (I) · C 复制 · Tab 切换格式", "Color picker (I) · C copy · Tab format"), p.pickingColor, false, false, pal).
+					Size(26, 26).Radius(999).OnClick(p.toggleColorPicker)
 			}
 			ui.Box(c).Width(1).Height(14).Background(pal.HudDivider)
 			pureui.HudIconButton(c, pureui.IconClose, i18n.S("关闭", "Close"), i18n.S("关闭贴图 (双击 / Esc)", "Close pin (Double-click / Esc)"), false, false, true, pal).
@@ -817,6 +1084,28 @@ func (p *pinWindow) zoomPercent() int {
 }
 
 func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
+	if p.pickingColor {
+		switch ev.Kind {
+		case ui.InputPointerMove:
+			if px, py, ok := p.mapDIPToImagePixel(ev.X, ev.Y); ok {
+				p.updateColorAtPixel(px, py)
+				p.invalidate()
+				return true
+			}
+			return false
+		case ui.InputPointerDown:
+			if ev.Button == 0 {
+				if px, py, ok := p.mapDIPToImagePixel(ev.X, ev.Y); ok {
+					p.updateColorAtPixel(px, py)
+				}
+				p.copyPickedColor()
+				return true
+			}
+			return false
+		case ui.InputPointerUp:
+			return ev.Button == 0
+		}
+	}
 	switch ev.Kind {
 	case ui.InputPointerDown:
 		if ev.Button == 0 && ev.Clicks >= 2 {
@@ -1103,7 +1392,9 @@ func (p *pinWindow) setPassthrough(v bool) {
 func (p *pinWindow) applyPassthrough(v bool) {
 	p.passthrough = v
 	if v {
+		p.pickingColor = false
 		p.hideHUDImmediate()
+		p.hideColorFlyoutImmediate()
 	}
 	if p.win != nil {
 		p.win.SetIgnoreMouseEvents(v)
@@ -1119,6 +1410,10 @@ func (p *pinWindow) setAlwaysOnTop(v bool) {
 	if p.hudWin != nil && (p.plugin == nil || !p.plugin.headless()) {
 		p.hudWin.SetAlwaysOnTop(v)
 		p.hudWin.Invalidate()
+	}
+	if p.colorFlyout != nil && (p.plugin == nil || !p.plugin.headless()) {
+		p.colorFlyout.SetAlwaysOnTop(v)
+		p.colorFlyout.Invalidate()
 	}
 	p.invalidate()
 }

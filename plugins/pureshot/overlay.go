@@ -68,11 +68,14 @@ type captureSession struct {
 
 	shotBitmap     *ui.Bitmap
 	dimmedBitmap   *ui.Bitmap
-	magnifier      *ui.Bitmap
-	magnifierBuf   *image.RGBA
-	magnifierPX    int
-	magnifierPY    int
-	magnifierColor color.RGBA
+	magnifier       *ui.Bitmap
+	magnifierBuf    *image.RGBA
+	magnifierPX     int
+	magnifierPY     int
+	magnifierColor  color.RGBA
+	pickingColor    bool
+	copiedColorText string
+	copiedColorAt   time.Time
 
 	contentW, contentH float64
 	cursor             core.Point
@@ -347,13 +350,24 @@ func (s *captureSession) view(c *ui.Context) {
 		}
 	} else {
 		if c.Shortcut(0, ui.KeyEscape) {
+			if s.pickingColor {
+				s.pickingColor = false
+				s.invalidate()
+				return
+			}
 			s.cancel()
 			return
 		}
-		if c.Shortcut(0, ui.KeyC) {
+		if s.magnifierVisible() && c.Shortcut(0, ui.KeyC) {
 			s.copyMagnifierColor()
 		}
+		if s.magnifierVisible() && c.Shortcut(0, ui.KeyTab) {
+			s.cycleColorFormat()
+		}
 		if s.pickMode == pickModeCapture {
+			if s.hasSelection() && c.Shortcut(0, ui.KeyI) {
+				s.toggleColorPicker()
+			}
 			if c.Shortcut(ui.Cmd, ui.KeyZ) {
 				s.undo()
 			}
@@ -374,6 +388,9 @@ func (s *captureSession) view(c *ui.Context) {
 			}
 			if s.hasSelection() && c.Shortcut(0, ui.KeyO) {
 				s.startOCRFromSelection()
+			}
+			if s.hasSelection() && c.Shortcut(0, ui.KeyQ) {
+				s.startQRFromSelection()
 			}
 			if s.hasSelection() && s.plugin != nil && s.plugin.canScreenRecord() && c.Shortcut(0, ui.KeyR) {
 				s.startRecordFromSelection()
@@ -486,6 +503,9 @@ func (s *captureSession) resolvedMosaicBlock() float64 {
 }
 
 func (s *captureSession) currentCursor() ui.Cursor {
+	if s.pickingColor {
+		return ui.CursorCrosshair
+	}
 	h := s.hoverHandle
 	if s.mode == modeResize || s.mode == modeMove {
 		h = s.activeHandle
@@ -913,79 +933,22 @@ func (s *captureSession) drawMagnifier(p *ui.Painter) {
 	}
 	mon := s.monitorDIPRect(s.monitorBoundsAt(s.cursor))
 	cx, cy := s.toDIP(s.cursor.X, s.cursor.Y)
-	const panelW = float32(168)
-	const panelH = float32(214)
-	const imgSize = float32(152)
 
 	x, y := cx+18, cy+18
-	if x+panelW+10 > mon.X+mon.W {
-		x = cx - panelW - 18
+	if x+magCardW+10 > mon.X+mon.W {
+		x = cx - magCardW - 18
 	}
-	if y+panelH+10 > mon.Y+mon.H {
-		y = cy - panelH - 18
+	if y+magCardH+10 > mon.Y+mon.H {
+		y = cy - magCardH - 18
 	}
-	x = clampf(x, mon.X+8, maxf(mon.X+8, mon.X+mon.W-panelW-8))
-	y = clampf(y, mon.Y+8, maxf(mon.Y+8, mon.Y+mon.H-panelH-8))
+	x = clampf(x, mon.X+8, maxf(mon.X+8, mon.X+mon.W-magCardW-8))
+	y = clampf(y, mon.Y+8, maxf(mon.Y+8, mon.Y+mon.H-magCardH-8))
 
-	card := ui.Rect{X: x, Y: y, W: panelW, H: panelH}
-	if p.Accelerated() && !pureui.UseReducedEffects() {
-		p.Shadow(card, 12, 0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.50))
+	copied := ""
+	if s.copiedColorText != "" && time.Since(s.copiedColorAt) < 1500*time.Millisecond {
+		copied = s.copiedColorText
 	}
-	p.Fill(card, ui.RGBA(14, 17, 24, 0.92), 12)
-	p.Stroke(card, ui.RGBA(255, 255, 255, 0.16), 12, 1)
-	p.Line(card.X+12, card.Y+1, card.X+card.W-12, card.Y+1, 1, ui.RGBA(255, 255, 255, 0.14))
-
-	imgRect := ui.Rect{X: x + 8, Y: y + 8, W: imgSize, H: imgSize}
-	cell := imgSize / 31
-	midX := imgRect.X + imgSize/2 - cell/2
-	midY := imgRect.Y + imgSize/2 - cell/2
-	p.Clip(imgRect, 10, func() {
-		p.Image(s.magnifier, imgRect, ui.FillBox)
-		if p.Accelerated() {
-			gridCol := ui.RGBA(255, 255, 255, 0.08)
-			for i := 1; i < 31; i++ {
-				off := float32(i) * cell
-				p.Line(imgRect.X+off, imgRect.Y, imgRect.X+off, imgRect.Y+imgSize, 0.75, gridCol)
-				p.Line(imgRect.X, imgRect.Y+off, imgRect.X+imgSize, imgRect.Y+off, 0.75, gridCol)
-			}
-		}
-		axisCol := ui.RGBA(96, 165, 250, 0.52)
-		cyLine := midY + cell/2
-		cxLine := midX + cell/2
-		p.Line(imgRect.X, cyLine, midX-1, cyLine, 1, axisCol)
-		p.Line(midX+cell+1, cyLine, imgRect.X+imgSize, cyLine, 1, axisCol)
-		p.Line(cxLine, imgRect.Y, cxLine, midY-1, 1, axisCol)
-		p.Line(cxLine, midY+cell+1, cxLine, imgRect.Y+imgSize, 1, axisCol)
-
-		p.Stroke(ui.Rect{X: midX - 1, Y: midY - 1, W: cell + 2, H: cell + 2}, ui.RGBA(0, 0, 0, 0.90), 1, 1.2)
-		p.Stroke(ui.Rect{X: midX, Y: midY, W: cell, H: cell}, ui.RGB(255, 255, 255), 1, 1.4)
-	})
-	p.Stroke(imgRect, ui.RGBA(255, 255, 255, 0.16), 10, 1)
-
-	c := s.magnifierColor
-	hex := fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
-	row1Y := y + imgSize + 15
-	swatch := ui.Rect{X: x + 10, Y: row1Y, W: 18, H: 18}
-	p.Fill(swatch, ui.RGB(c.R, c.G, c.B), 6)
-	p.Stroke(swatch, ui.RGBA(0, 0, 0, 0.45), 6, 1)
-	p.Stroke(ui.Rect{X: swatch.X + 1, Y: swatch.Y + 1, W: swatch.W - 2, H: swatch.H - 2}, ui.RGBA(255, 255, 255, 0.55), 5, 1)
-	_, hexH := p.MeasureText(0, ui.Span{Text: hex, Size: 12})
-	p.Text(x+34, row1Y+(18-hexH)/2, hex, 12, ui.RGB(245, 247, 250))
-
-	copyTag := i18n.S("C 复制", "C Copy")
-	tw, th := p.MeasureText(0, ui.Span{Text: copyTag, Size: 10})
-	tagW, tagH := tw+12, float32(18)
-	tagRect := ui.Rect{X: x + panelW - 10 - tagW, Y: row1Y, W: tagW, H: tagH}
-	p.Fill(tagRect, ui.RGBA(255, 255, 255, 0.10), 5)
-	p.Stroke(tagRect, ui.RGBA(255, 255, 255, 0.18), 5, 1)
-	p.Text(tagRect.X+6, tagRect.Y+(tagH-th)/2, copyTag, 10, ui.RGB(209, 213, 219))
-
-	p.Line(x+10, y+imgSize+38, x+panelW-10, y+imgSize+38, 1, ui.RGBA(255, 255, 255, 0.06))
-	rgbText := fmt.Sprintf("RGB(%d,%d,%d)", c.R, c.G, c.B)
-	posText := fmt.Sprintf("(%d,%d)", int(s.cursor.X), int(s.cursor.Y))
-	posW, _ := p.MeasureText(0, ui.Span{Text: posText, Size: 10})
-	p.Text(x+10, y+imgSize+42, rgbText, 10, ui.RGB(156, 163, 175))
-	p.Text(x+panelW-10-posW, y+imgSize+42, posText, 10, ui.RGB(156, 163, 175))
+	drawMagnifierCard(p, x, y, s.magnifier, s.magnifierColor, s.plugin.colorFormat(), int(s.cursor.X), int(s.cursor.Y), copied)
 }
 
 func (s *captureSession) drawItem(p *ui.Painter, it *annotate.Item) {
@@ -1277,6 +1240,10 @@ func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 		s.updateMagnifier(p)
 		if s.textEditing {
 			s.commitText()
+		}
+		if s.pickingColor {
+			s.copyMagnifierColor()
+			return true
 		}
 		if h := s.hitHandle(ev.X, ev.Y); h != handleNone {
 			s.badgeAddedOnClick = false
@@ -1588,6 +1555,35 @@ func (s *captureSession) startOCRFromSelection() {
 	}
 }
 
+func (s *captureSession) startQRFromSelection() {
+	if s.finishing || !s.hasSelection() || s.frame == nil {
+		return
+	}
+	sel := s.selection
+	if sel.W < 8 || sel.H < 8 {
+		s.status = i18n.S("二维码识别区域太小（至少 8×8 像素）", "QR scan region must be at least 8×8 px")
+		s.invalidate()
+		return
+	}
+	crop := image.Rect(
+		sel.X-s.monitor.Bounds.X, sel.Y-s.monitor.Bounds.Y,
+		sel.X-s.monitor.Bounds.X+sel.W, sel.Y-s.monitor.Bounds.Y+sel.H,
+	).Intersect(s.frame.Bounds())
+	if crop.Empty() {
+		return
+	}
+	cropped := ocr.ToRGBA(s.frame.SubImage(crop))
+	plug := s.plugin
+	s.finishing = true
+	if s.win != nil {
+		s.win.Hide()
+	}
+	s.closeWindow()
+	if plug != nil && cropped != nil {
+		plug.ShowQRWindowForImage(cropped)
+	}
+}
+
 func (s *captureSession) startRecordFromSelection() {
 	if s.finishing || !s.hasSelection() {
 		return
@@ -1647,8 +1643,33 @@ func (s *captureSession) finalizeDraft(p core.Point) {
 }
 
 func (s *captureSession) magnifierVisible() bool {
-	return s.plugin != nil && s.plugin.Config().Capture.ShowMagnifier && !s.textEditing &&
+	if s.textEditing {
+		return false
+	}
+	if s.pickingColor {
+		return true
+	}
+	return s.plugin != nil && s.plugin.Config().Capture.ShowMagnifier &&
 		((s.mode == modeNone && !s.hasSelection()) || s.mode == modeSelect || s.mode == modeResize)
+}
+
+func (s *captureSession) toggleColorPicker() {
+	s.pickingColor = !s.pickingColor
+	if s.pickingColor {
+		s.magnifierPX = math.MinInt
+		s.magnifierPY = math.MinInt
+		s.updateMagnifier(s.cursor)
+		s.status = i18n.S("取色笔已开启：点击或按 C 复制，Tab 切换格式，Esc 退出", "Color picker active: click or press C to copy, Tab for format, Esc to exit")
+	} else {
+		s.status = ""
+	}
+	s.invalidate()
+}
+
+func (s *captureSession) cycleColorFormat() {
+	next := s.plugin.cycleColorFormat()
+	s.status = i18n.F("取色格式已切换为 %s", "Color format: %s", next.Label())
+	s.invalidate()
 }
 
 func (s *captureSession) updateMagnifier(p core.Point) {
@@ -1660,71 +1681,25 @@ func (s *captureSession) updateMagnifier(p core.Point) {
 		return
 	}
 	s.magnifierPX, s.magnifierPY = cx, cy
-	b := s.frame.Bounds()
-	s.magnifierColor = color.RGBA{}
-	if cx >= b.Min.X && cx < b.Max.X && cy >= b.Min.Y && cy < b.Max.Y {
-		si := s.frame.PixOffset(cx, cy)
-		pix := s.frame.Pix
-		s.magnifierColor = color.RGBA{R: pix[si], G: pix[si+1], B: pix[si+2], A: pix[si+3]}
-	}
-	if cx-15 >= b.Max.X || cx+15 < b.Min.X || cy-15 >= b.Max.Y || cy+15 < b.Min.Y {
-		return
-	}
 	if s.magnifierBuf == nil {
-		s.magnifierBuf = image.NewRGBA(image.Rect(0, 0, 120, 120))
+		s.magnifierBuf = image.NewRGBA(image.Rect(0, 0, magBitmapDim, magBitmapDim))
 	}
-	const magDim = 120
-	var sxLUT [magDim]int
-	for dx := 0; dx < magDim; dx++ {
-		sxLUT[dx] = cx - 15 + (dx*31)/magDim
-	}
-	srcPix := s.frame.Pix
-	dstPix := s.magnifierBuf.Pix
-	dstStride := s.magnifierBuf.Stride
-	prevSY := b.Min.Y - 1000
-	for dy := 0; dy < magDim; dy++ {
-		sy := cy - 15 + (dy*31)/magDim
-		dstOff := dy * dstStride
-		if dy > 0 && sy == prevSY {
-			copy(dstPix[dstOff:dstOff+magDim*4], dstPix[(dy-1)*dstStride:(dy-1)*dstStride+magDim*4])
-			continue
-		}
-		prevSY = sy
-		if sy < b.Min.Y || sy >= b.Max.Y {
-			clear(dstPix[dstOff : dstOff+magDim*4])
-			continue
-		}
-		for dx := 0; dx < magDim; dx++ {
-			sx := sxLUT[dx]
-			di := dstOff + dx*4
-			if sx < b.Min.X || sx >= b.Max.X {
-				dstPix[di] = 0
-				dstPix[di+1] = 0
-				dstPix[di+2] = 0
-				dstPix[di+3] = 0
-				continue
-			}
-			si := s.frame.PixOffset(sx, sy)
-			dstPix[di] = srcPix[si]
-			dstPix[di+1] = srcPix[si+1]
-			dstPix[di+2] = srcPix[si+2]
-			dstPix[di+3] = srcPix[si+3]
-		}
-	}
+	s.magnifierColor = fillMagnifierBuffer(s.frame, s.magnifierBuf, cx, cy)
 	s.magnifier.Update(s.magnifierBuf)
 }
 
 func (s *captureSession) copyMagnifierColor() {
-	c := s.magnifierColor
-	hex := fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
+	val := formatColor(s.magnifierColor, s.plugin.colorFormat())
 	if s.plugin != nil {
-		if err := s.plugin.copyEphemeralText(hex); err != nil {
+		if err := s.plugin.copyEphemeralText(val); err != nil {
 			s.status = i18n.S("复制色值失败: ", "Failed to copy color: ") + err.Error()
 			s.invalidate()
 			return
 		}
 	}
-	s.status = i18n.S("已复制色值 ", "Copied color ") + hex
+	s.copiedColorText = val
+	s.copiedColorAt = time.Now()
+	s.status = i18n.S("已复制色值 ", "Copied color ") + val
 	s.invalidate()
 }
 
@@ -1778,8 +1753,9 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 			ui.Row(c).Padding(3).Gap(2).Radius(10).Background(pal.HudWell).Children(func() {
 				for i, tool := range annotate.Tools {
 					tip := fmt.Sprintf("%s (%d)", annotate.ToolLabel(tool), i+1)
-					btn := pureui.HudIconButton(c, toolIcon(tool), annotate.ToolLabel(tool), tip, s.tool == tool, false, false, pal)
+					btn := pureui.HudIconButton(c, toolIcon(tool), annotate.ToolLabel(tool), tip, !s.pickingColor && s.tool == tool, false, false, pal)
 					btn.OnClick(func() {
+						s.pickingColor = false
 						s.tool = tool
 						s.badgeAddedOnClick = false
 						s.invalidate()
@@ -1804,6 +1780,9 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 				s.actionPill(c, pureui.IconScrollLong, i18n.S("长截图", "Scroll"), i18n.S("滚动长截图 (L)", "Scrolling capture (L)"), false, pal, s.startScrollFromSelection)
 				s.actionPill(c, pureui.IconScanText, i18n.S("提取文字", "OCR"), i18n.S("提取选中区域文字 (O)", "Extract text from selection (O)"), false, pal, s.startOCRFromSelection)
+				s.actionPill(c, pureui.IconQRCode, i18n.S("扫码", "QR"), i18n.S("识别选中区域二维码 (Q)", "Scan QR code in selection (Q)"), false, pal, s.startQRFromSelection)
+				pureui.HudIconButton(c, pureui.IconPipette, i18n.S("取色笔", "Color Picker"), i18n.S("取色笔 (I) · C 复制 · Tab 切换格式", "Color picker (I) · C copy · Tab format"), s.pickingColor, false, false, pal).
+					OnClick(s.toggleColorPicker)
 				if s.plugin != nil && s.plugin.canScreenRecord() {
 					s.actionPill(c, pureui.IconVideoRec, i18n.S("录屏(测试)", "Record (Beta)"), i18n.S("录制选中区域（测试功能） (R)", "Record selected region (Beta) (R)"), false, pal, s.startRecordFromSelection)
 				}
