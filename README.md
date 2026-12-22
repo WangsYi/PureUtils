@@ -68,8 +68,8 @@
 
 前往 [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases) 下载（单用户免管理员安装，可自由勾选组件、右键菜单与文件关联）：
 
-- **标准安装包** `PureUtils-1.12.0-setup.exe`：轻量打包核心程序、`libmpv-2.dll`、`pureimage_codecs.dll` 与 `purerecord_engine.dll`。
-- **离线全组件大包** `PureUtils-1.12.0-setup-full.exe`：额外预装 `PP-OCRv5` 增强识别引擎与 `PawnIO` 传感器扩展，免额外下载。
+- **标准安装包** `PureUtils-1.13.0-setup.exe`：轻量打包核心程序、`libmpv-2.dll`、`pureimage_codecs.dll` 与 `purerecord_engine.dll`。
+- **离线全组件大包** `PureUtils-1.13.0-setup-full.exe`：额外预装 `PP-OCRv5` 增强识别引擎与 `PawnIO` 传感器扩展，免额外下载。
 
 ## 默认快捷键
 
