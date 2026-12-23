@@ -1311,7 +1311,8 @@ func (h *historyView) previewPane(c *ui.Context, pal pureui.Palette) {
 				pasteBtn.Gradient(pal.Accent, pal.AccentEnd, 135)
 			}
 			pasteBtn.Children(func() {
-				ui.Text(c, i18n.S("粘贴 ↵", "Paste ↵")).FontSize(12).FontWeight(600).SingleLine().TextColor(pal.AccentText)
+				ui.Icon(c, pureui.IconPaste).Size(13, 13).TextColor(pal.AccentText)
+				ui.Text(c, i18n.S("粘贴", "Paste")).FontSize(12).FontWeight(600).SingleLine().TextColor(pal.AccentText)
 			})
 			pasteBtn.OnClick(func() {
 				h.pending, h.pendingID = "paste", rec.ID

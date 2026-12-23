@@ -334,7 +334,13 @@ func (w *qrWindow) view(c *ui.Context) {
 							ui.Icon(c, pureui.IconAlertCircle).Size(24, 24).TextColor(pal.Warning)
 							ui.Text(c, w.errMsg).FontSize(12.5).LineHeight(1.45).TextAlign(ui.Center).
 								MaxWidth(360).TextColor(pal.Text)
-							ui.Button(c, i18n.S("重试", "Retry")).OnClick(w.startScan).Border(0, ui.Transparent)
+							retryBtn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(7).Gap(5).AlignItems(ui.Center).
+								Label(i18n.S("重试", "Retry")).Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+							retryBtn.Children(func() {
+								ui.Icon(c, pureui.IconRefreshCw).Size(13, 13).TextColor(pal.TextSecondary)
+								ui.Text(c, i18n.S("重试", "Retry")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+							})
+							retryBtn.OnClick(w.startScan)
 						})
 
 				case len(w.results) == 0:
@@ -370,23 +376,38 @@ func (w *qrWindow) view(c *ui.Context) {
 
 		ui.Row(c).FillWidth().Shrink(0).Padding(2, 14, 12, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 			if len(w.results) > 0 {
-				ui.Text(c, i18n.F("共 %d 个结果 · Ctrl+Enter 复制并关闭", "%d result(s) · Ctrl+Enter copy & close", len(w.results))).
+				ui.Text(c, i18n.F("共 %d 个结果", "%d result(s)", len(w.results))).
 					FontSize(11).SingleLine().TextColor(pal.TextMuted)
-			}
-			ui.Spacer(c)
-			ui.Button(c, i18n.S("关闭", "Close")).Height(28).FontSize(11.5).
-				OnClick(w.closeWindow).Border(0, ui.Transparent)
-			if len(w.results) > 0 {
+				ui.Spacer(c)
 				copyLabel := i18n.S("复制内容", "Copy")
 				if len(w.results) > 1 {
 					copyLabel = i18n.S("复制全部", "Copy All")
 				}
+				copyIcon := pureui.IconCopy
 				if w.copiedIdx == -2 && !w.copiedAt.IsZero() && time.Since(w.copiedAt) < 1500*time.Millisecond {
 					copyLabel = i18n.S("已复制", "Copied")
+					copyIcon = pureui.IconCheck
 				}
-				ui.PrimaryButton(c, copyLabel).Height(28).FontSize(11.5).
-					OnClick(func() { w.copyText(w.combinedText(), -2, false) })
+				copyBtn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(7).Gap(5).Center().
+					Label(copyLabel).
+					Tooltip(i18n.S("复制并支持 Ctrl+Enter 复制关闭", "Copy (Ctrl+Enter copy & close)"))
+				if copyBtn.Pressed() {
+					copyBtn.Background(pal.AccentPressed)
+				} else if copyBtn.Hovered() {
+					copyBtn.Gradient(pal.AccentHover, pal.Accent, 135)
+				} else {
+					copyBtn.Gradient(pal.Accent, pal.AccentEnd, 135)
+				}
+				copyBtn.Children(func() {
+					ui.Icon(c, copyIcon).Size(13, 13).TextColor(pal.AccentText)
+					ui.Text(c, copyLabel).FontSize(11.5).FontWeight(600).SingleLine().TextColor(pal.AccentText)
+				})
+				copyBtn.OnClick(func() { w.copyText(w.combinedText(), -2, false) })
+				return
 			}
+			ui.Spacer(c)
+			ui.Button(c, i18n.S("关闭", "Close")).Height(28).FontSize(11.5).
+				OnClick(w.closeWindow).Border(0, ui.Transparent)
 		})
 	})
 }
@@ -407,15 +428,19 @@ func (w *qrWindow) resultCard(c *ui.Context, pal pureui.Palette, idx int, res qr
 				ui.Text(c, i18n.F("%d 字节", "%d bytes", len(res.Text))).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
 				ui.Spacer(c)
 				if res.IsURL {
-					ui.Button(c, i18n.S("打开链接", "Open Link")).Height(26).FontSize(11).
-						OnClick(func() { w.openURL(res.Text) }).Border(0, ui.Transparent)
+					pureui.IconButton(c, pureui.IconExternalLink,
+						i18n.S("打开链接", "Open Link"), i18n.S("在浏览器中打开链接", "Open link in browser"),
+						false, false, pal).Size(26, 26).OnClick(func() { w.openURL(res.Text) })
 				}
+				copied := w.copiedIdx == idx && !w.copiedAt.IsZero() && time.Since(w.copiedAt) < 1500*time.Millisecond
+				copyIcon := pureui.IconCopy
 				label := i18n.S("复制", "Copy")
-				if w.copiedIdx == idx && !w.copiedAt.IsZero() && time.Since(w.copiedAt) < 1500*time.Millisecond {
+				if copied {
+					copyIcon = pureui.IconCheck
 					label = i18n.S("已复制", "Copied")
 				}
-				ui.Button(c, label).Height(26).FontSize(11).
-					OnClick(func() { w.copyText(res.Text, idx, false) }).Border(0, ui.Transparent)
+				pureui.IconButton(c, copyIcon, label, label, copied, false, pal).Size(26, 26).
+					OnClick(func() { w.copyText(res.Text, idx, false) })
 			})
 
 			ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(pal.BgInset).Border(1, pal.Border).Children(func() {

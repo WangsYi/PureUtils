@@ -2153,10 +2153,10 @@ func (v *Viewer) drawEmpty(c *ui.Context) {
 		})
 		ui.Text(c, "PureImage").FontSize(30).FontWeight(700).TextColor(ui.Hex("#F3F4F6"))
 		ui.Text(c, tr(lang, "emptyHint")).FontSize(13).TextColor(ui.Hex("#8B92A5"))
-		ui.Row(c).Gap(10).Children(func() {
-			v.emptyButton(c, "emptyOpen", tr(lang, "open"), v.openDialog)
-			v.emptyButton(c, "emptyFolder", tr(lang, "openFolder"), v.openFolderDialog)
-			v.emptyButton(c, "emptySettings", tr(lang, "settings"), func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			v.emptyButton(c, "emptyOpen", iconOpenFile, tr(lang, "open"), v.openDialog)
+			v.emptyIconButton(c, "emptyFolder", iconFolder, tr(lang, "openFolder"), v.openFolderDialog)
+			v.emptyIconButton(c, "emptySettings", iconSettings, tr(lang, "settings"), func() {
 				v.settingsOpen = true
 				v.menuOpenedAt = time.Now()
 				v.menuSub = ""
@@ -2166,10 +2166,13 @@ func (v *Viewer) drawEmpty(c *ui.Context) {
 	})
 }
 
-func (v *Viewer) emptyButton(c *ui.Context, key, label string, fn func()) {
+func (v *Viewer) emptyButton(c *ui.Context, key string, icon *ui.SVG, label string, fn func()) {
 	btn := ui.ButtonBase(c.Key(key)).
-		Padding(7, 14).
+		Height(32).
+		Padding(0, 14).
+		Gap(6).
 		Radius(8).
+		AlignItems(ui.Center).
 		Background(ui.Hex("#1E222B")).
 		Label(label)
 	if v.elemHovered(btn) {
@@ -2179,7 +2182,32 @@ func (v *Viewer) emptyButton(c *ui.Context, key, label string, fn func()) {
 		btn.Background(ui.Hex("#323846"))
 	}
 	btn.Children(func() {
+		if icon != nil {
+			ui.Icon(c, icon).Size(14, 14).TextColor(ui.Hex("#F3F4F6"))
+		}
 		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(ui.Hex("#F3F4F6"))
+	})
+	if btn.Clicked() {
+		fn()
+	}
+}
+
+func (v *Viewer) emptyIconButton(c *ui.Context, key string, icon *ui.SVG, label string, fn func()) {
+	btn := ui.ButtonBase(c.Key(key)).
+		Size(32, 32).
+		Radius(8).
+		Center().
+		Background(ui.Hex("#1E222B")).
+		Label(label).
+		Tooltip(label)
+	if v.elemHovered(btn) {
+		btn.Background(ui.Hex("#282D39"))
+	}
+	if v.elemPressed(btn, v.elemHovered(btn)) {
+		btn.Background(ui.Hex("#323846"))
+	}
+	btn.Children(func() {
+		ui.Icon(c, icon).Size(15, 15).TextColor(ui.Hex("#F3F4F6"))
 	})
 	if btn.Clicked() {
 		fn()

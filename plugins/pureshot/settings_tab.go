@@ -135,7 +135,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			ui.Text(c, i18n.S("保存目录", "Save Folder")).FontSize(13).FontWeight(500).TextColor(pal.Text)
 			ui.Row(c).Gap(8).Children(func() {
 				ui.TextInput(c, &v.draft.Capture.SaveFolder).Grow(1).MinWidth(0).Label(i18n.S("保存目录", "Save Folder")).Border(0, ui.Transparent).FocusRing(false)
-				ui.Button(c, i18n.S("浏览…", "Browse…")).Shrink(0).OnClick(func() {
+				pureui.IconButton(c, pureui.IconFolder, i18n.S("浏览…", "Browse…"), i18n.S("选择截图保存目录", "Select screenshot save folder"), false, false, pal).Shrink(0).OnClick(func() {
 					if v.headless() {
 						return
 					}
@@ -154,15 +154,15 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 							}
 						})
 					}()
-				}).Border(0, ui.Transparent)
+				})
 				if !v.headless() {
-					ui.Button(c, i18n.S("打开目录", "Open Folder")).Shrink(0).OnClick(func() {
+					pureui.IconButton(c, pureui.IconExternalLink, i18n.S("打开目录", "Open Folder"), i18n.S("打开截图保存目录", "Open screenshot save folder"), false, false, pal).Shrink(0).OnClick(func() {
 						folder := strings.TrimSpace(v.draft.Capture.SaveFolder)
 						if folder == "" {
 							folder = config.DefaultSaveFolder()
 						}
 						_ = mygo.Shell.OpenPath(folder)
-					}).Border(0, ui.Transparent)
+					})
 				}
 			})
 		})
@@ -415,16 +415,16 @@ func (v *settingsTabView) renderOCRCard(c *ui.Context, pal pureui.Palette) {
 					case installed:
 						pureui.PillBadge(c, i18n.S("已就绪", "Ready"), pal.Success, pal.SuccessSoft)
 						if svc.Manager() != nil && svc.Manager().IsInstalled() {
-							ui.Button(c, i18n.S("卸载", "Remove")).OnClick(v.uninstallOCREngine).Border(0, ui.Transparent)
+							pureui.IconButton(c, pureui.IconTrash, i18n.S("卸载", "Remove"), i18n.S("卸载增强引擎", "Remove enhanced engine"), false, true, pal).OnClick(v.uninstallOCREngine)
 						} else {
 							pureui.PillBadge(c, i18n.S("已内置", "Bundled"), pal.Accent, pal.AccentSoft)
 						}
 					case v.ocrDownloading:
 						pureui.PillBadge(c, i18n.S("下载中", "Downloading"), pal.Accent, pal.AccentSoft)
-						ui.Button(c, i18n.S("取消", "Cancel")).OnClick(v.cancelOCRDownload).Border(0, ui.Transparent)
+						pureui.IconButton(c, pureui.IconClose, i18n.S("取消", "Cancel"), i18n.S("取消下载", "Cancel download"), false, true, pal).OnClick(v.cancelOCRDownload)
 					default:
-						ui.Button(c, i18n.S("下载增强引擎", "Download Engine")).OnClick(v.downloadOCREngine).Border(0, ui.Transparent)
-						ui.Button(c, i18n.S("导入本地包", "Import .7z")).OnClick(v.importOCREngineLocal).Border(0, ui.Transparent)
+						pureui.IconButton(c, pureui.IconDownload, i18n.S("下载增强引擎", "Download Engine"), i18n.S("下载 PP-OCRv5 增强引擎 (~13 MB)", "Download PP-OCRv5 enhanced engine (~13 MB)"), false, false, pal).OnClick(v.downloadOCREngine)
+						pureui.IconButton(c, pureui.IconUpload, i18n.S("导入本地包", "Import .7z"), i18n.S("导入本地 .7z 引擎包", "Import local .7z engine package"), false, false, pal).OnClick(v.importOCREngineLocal)
 					}
 				})
 

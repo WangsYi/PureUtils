@@ -155,7 +155,7 @@ func (v *settingsTabView) renderEngineCard(c *ui.Context, pal pureui.Palette) {
 	}
 
 	pureui.SettingCardTip(c, i18n.S("libmpv 解码内核", "libmpv Decoder Backend"), i18n.S("PureVideo 默认内置裁剪版 libmpv-2.dll 硬件解码（支持 MP4 / MKV / MOV / HEVC / FLV / 字幕）；也可按需更新或导入自定义内核", "PureVideo bundles a trimmed libmpv-2.dll hardware decoder (MP4 / MKV / MOV / HEVC / FLV / subtitles). You can update or import a custom build below."), pal, func() {
-		pureui.SettingRow(c, i18n.S("libmpv 状态", "libmpv Status"), dllPath, pal, func() {
+		pureui.SettingRowTip(c, i18n.S("libmpv 状态", "libmpv Status"), dllPath, pal, func() {
 			if installed {
 				label := i18n.S("已就绪", "Ready")
 				if dllSize > 0 {
@@ -217,15 +217,15 @@ func (v *settingsTabView) renderEngineCard(c *ui.Context, pal pureui.Palette) {
 
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			if prog.Active {
-				ui.Button(c, i18n.S("取消下载", "Cancel Download")).OnClick(func() {
+				pureui.IconButton(c, pureui.IconXCircle, i18n.S("取消下载", "Cancel Download"), i18n.S("取消下载", "Cancel download"), false, true, pal).OnClick(func() {
 					if v.mpvMgr != nil {
 						v.mpvMgr.CancelDownload()
 					}
-				}).Border(0, ui.Transparent)
+				})
 			} else {
 				btnLabel := i18n.S("下载 libmpv", "Download libmpv")
 				if installed {
-					btnLabel = i18n.S("更新 / 重新下载 libmpv", "Update / Re-download libmpv")
+					btnLabel = i18n.S("更新 libmpv", "Update libmpv")
 				}
 				ui.PrimaryButton(c, btnLabel).OnClick(func() {
 					if v.mpvMgr == nil {
@@ -237,16 +237,16 @@ func (v *settingsTabView) renderEngineCard(c *ui.Context, pal pureui.Palette) {
 					src := DownloadSourceIDFromLabel(v.sourceLabel)
 					v.mpvMgr.StartDownload(src, v.draft.CustomMirrorURL)
 				})
-				ui.Button(c, i18n.S("从本地导入…", "Import Local File…")).OnClick(func() {
+				pureui.IconButton(c, pureui.IconUpload, i18n.S("从本地导入…", "Import Local File…"), i18n.S("从本地导入 libmpv…", "Import local libmpv…"), false, false, pal).OnClick(func() {
 					if v.headless() || v.mpvMgr == nil {
 						return
 					}
 					v.importLocalPackage(c)
-				}).Border(0, ui.Transparent)
+				})
 				if hasOverride {
-					ui.Button(c, i18n.S("恢复内置内核", "Restore Bundled Backend")).OnClick(func() {
+					pureui.IconButton(c, pureui.IconRotateCcw, i18n.S("恢复内置内核", "Restore Bundled Backend"), i18n.S("恢复内置 libmpv 内核", "Restore bundled libmpv backend"), false, false, pal).OnClick(func() {
 						v.removeLibMPV(c)
-					}).Border(0, ui.Transparent)
+					})
 				}
 			}
 		})
@@ -332,7 +332,7 @@ func (v *settingsTabView) renderPlaybackCard(c *ui.Context, pal pureui.Palette) 
 			ui.Switch(c, &v.draft.RememberVolume).Label(i18n.S("开关：记住音量与静音状态", "Toggle: Remember Volume & Mute"))
 		})
 		ui.Divider(c)
-		pureui.SettingRowTip(c, i18n.S("默认播放倍速", "Default Speed"), i18n.S("支持 0.75x 到 2x 预设或播放界面 C 键循环切换", "Presets from 0.75x to 2x, or cycle in player with C"), pal, func() {
+		pureui.SettingRowTip(c, i18n.S("默认播放倍速", "Default Speed"), i18n.S("支持 0.75×–2× 预设；播放界面点击倍速或 Backspace 重置 1×", "Presets 0.75×–2×; click speed badge in player or press Backspace for 1×"), pal, func() {
 			seg := ui.Segmented(c, &v.speedIdx, "0.75x", "1x", "1.25x", "1.5x", "2x").Label(i18n.S("默认播放倍速", "Default Speed"))
 			seg.Border(0, ui.Transparent)
 			if seg.Changed() {
@@ -357,14 +357,17 @@ func (v *settingsTabView) renderPlaybackCard(c *ui.Context, pal pureui.Palette) 
 		})
 		ui.Divider(c)
 		ui.Column(c).Gap(6).Children(func() {
-			ui.Text(c, i18n.S("视频截图默认目录（留空则使用视频所在目录）", "Default Screenshot Folder (blank = video folder)")).FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.S("截图默认目录", "Default Screenshot Folder")).FontSize(13).FontWeight(500).TextColor(pal.Text)
+				pureui.InfoTip(c, i18n.S("留空则默认保存至当前视频所在目录", "Leave blank to save beside the active video"), pal)
+			})
 			ui.Row(c).Gap(8).Children(func() {
 				ui.TextInput(c, &v.draft.ScreenshotFolder).
-					Placeholder(i18n.S("留空：保存至当前视频所在目录", "Leave empty: save beside active video")).
+					Placeholder(i18n.S("留空：视频同目录", "Blank: beside video")).
 					Grow(1).MinWidth(0).
 					Label(i18n.S("视频截图默认目录", "Video Screenshot Folder")).
 					Border(0, ui.Transparent).FocusRing(false)
-				ui.Button(c, i18n.S("浏览…", "Browse…")).Shrink(0).OnClick(func() {
+				pureui.IconButton(c, pureui.IconFolder, i18n.S("浏览…", "Browse…"), i18n.S("选择截图目录", "Select screenshot folder"), false, false, pal).Shrink(0).OnClick(func() {
 					if v.headless() {
 						return
 					}
@@ -383,11 +386,11 @@ func (v *settingsTabView) renderPlaybackCard(c *ui.Context, pal pureui.Palette) 
 							}
 						})
 					}()
-				}).Border(0, ui.Transparent)
+				})
 				if !v.headless() && strings.TrimSpace(v.draft.ScreenshotFolder) != "" {
-					ui.Button(c, i18n.S("打开目录", "Open Folder")).Shrink(0).OnClick(func() {
+					pureui.IconButton(c, pureui.IconExternalLink, i18n.S("打开目录", "Open Folder"), i18n.S("打开目录", "Open folder"), false, false, pal).Shrink(0).OnClick(func() {
 						_ = mygo.Shell.OpenPath(strings.TrimSpace(v.draft.ScreenshotFolder))
-					}).Border(0, ui.Transparent)
+					})
 				}
 			})
 		})
@@ -395,7 +398,7 @@ func (v *settingsTabView) renderPlaybackCard(c *ui.Context, pal pureui.Palette) 
 }
 
 func (v *settingsTabView) renderAssocCard(c *ui.Context, pal pureui.Palette) {
-	pureui.SettingCardTip(c, i18n.S("系统文件关联（21 种视频格式）", "System File Associations (21 Formats)"), i18n.S("写入当前用户的“打开方式”列表（HKCU），随后在 Windows“默认应用”设为默认后即可双击秒开视频", "Registers PureVideo in your Windows Open With list (HKCU); set as default in Windows Settings for double-click launch"), pal, func() {
+	pureui.SettingCardTip(c, i18n.S("文件关联", "File Associations"), i18n.S("将 21 种视频格式写入“打开方式”（HKCU），随后可在 Windows“默认应用”设为默认双击打开", "Registers 21 video formats in Windows Open With (HKCU); set default in Windows Settings"), pal, func() {
 		pureui.SettingRowTip(c, i18n.S("关联注册状态", "Registration Status"), i18n.S("涵盖 MP4 / MKV / MOV / WebM / AVI / WMV / FLV / TS 等常见格式", "Covers MP4, MKV, MOV, WebM, AVI, WMV, FLV, TS, and more"), pal, func() {
 			if v.assocRegistered {
 				pureui.PillBadge(c, i18n.S("已注册", "Registered"), pal.Success, pal.SuccessSoft)
@@ -404,7 +407,15 @@ func (v *settingsTabView) renderAssocCard(c *ui.Context, pal pureui.Palette) {
 			}
 		})
 		ui.Row(c).Gap(8).Wrap().Children(func() {
-			ui.Button(c, i18n.S("加入“打开方式”列表", "Add to Open With List")).OnClick(func() {
+			regBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).
+				Label(i18n.S("加入“打开方式”列表", "Add to Open With List")).
+				Tooltip(i18n.S("将 21 种视频格式加入系统打开方式", "Add 21 video formats to Windows Open With")).
+				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+			regBtn.Children(func() {
+				ui.Icon(c, pureui.IconPlus).Size(13, 13).TextColor(pal.TextSecondary)
+				ui.Text(c, i18n.S("注册打开方式", "Register")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+			})
+			regBtn.OnClick(func() {
 				if !v.headless() {
 					if err := RegisterFileAssoc(); err != nil {
 						v.status = i18n.F("注册打开方式失败: %v", "Failed to register file associations: %v", err)
@@ -414,8 +425,8 @@ func (v *settingsTabView) renderAssocCard(c *ui.Context, pal pureui.Palette) {
 						c.Toast(i18n.S("已加入打开方式列表", "Added to Open With list"))
 					}
 				}
-			}).Border(0, ui.Transparent)
-			ui.Button(c, i18n.S("移除文件关联", "Remove Associations")).OnClick(func() {
+			})
+			pureui.IconButton(c, pureui.IconTrash, i18n.S("移除文件关联", "Remove Associations"), i18n.S("移除文件关联", "Remove file associations"), false, true, pal).OnClick(func() {
 				if !v.headless() {
 					if err := UnregisterFileAssoc(); err != nil {
 						v.status = i18n.F("移除文件关联失败: %v", "Failed to remove file associations: %v", err)
@@ -425,8 +436,8 @@ func (v *settingsTabView) renderAssocCard(c *ui.Context, pal pureui.Palette) {
 						c.Toast(i18n.S("已移除文件关联", "Removed file associations"))
 					}
 				}
-			}).Border(0, ui.Transparent)
-			ui.Button(c, i18n.S("打开系统默认应用设置", "Open Windows Default Apps")).OnClick(func() {
+			})
+			pureui.IconButton(c, pureui.IconExternalLink, i18n.S("打开系统默认应用设置", "Open Windows Default Apps"), i18n.S("打开系统默认应用设置", "Open Windows Default Apps"), false, false, pal).OnClick(func() {
 				if !v.headless() {
 					if !FileAssocRegistered() {
 						if err := RegisterFileAssoc(); err == nil {
@@ -435,7 +446,7 @@ func (v *settingsTabView) renderAssocCard(c *ui.Context, pal pureui.Palette) {
 					}
 					_ = mygo.Shell.OpenExternal(DefaultAppsURI)
 				}
-			}).Border(0, ui.Transparent)
+			})
 		})
 	})
 }

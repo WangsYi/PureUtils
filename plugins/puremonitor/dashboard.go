@@ -437,7 +437,20 @@ func renderSparklineBox(c *ui.Context, pal pureui.Palette, lineCol ui.Color, sam
 
 func (d *Dashboard) renderHardware(c *ui.Context, pal pureui.Palette, inv collector.HardwareInventory) {
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-		ui.PrimaryButton(c, i18n.S("复制硬件配置单", "Copy Hardware Spec")).OnClick(func() {
+		copyBtn := ui.ButtonBase(c).Height(30).Padding(0, 12).Radius(7).Gap(6).Center().
+			Label(i18n.S("复制硬件配置单", "Copy Hardware Spec"))
+		if copyBtn.Pressed() {
+			copyBtn.Background(pal.AccentPressed)
+		} else if copyBtn.Hovered() {
+			copyBtn.Gradient(pal.AccentHover, pal.Accent, 135)
+		} else {
+			copyBtn.Gradient(pal.Accent, pal.AccentEnd, 135)
+		}
+		copyBtn.Children(func() {
+			ui.Icon(c, pureui.IconCopy).Size(13, 13).TextColor(pal.AccentText)
+			ui.Text(c, i18n.S("复制硬件配置单", "Copy Hardware Spec")).FontSize(12).FontWeight(600).SingleLine().TextColor(pal.AccentText)
+		})
+		copyBtn.OnClick(func() {
 			summary := collector.FormatSpecSummary(inv)
 			if d.host != nil && d.host.Clipboard() != nil {
 				_ = d.host.Clipboard().WriteText(summary, PluginID)
@@ -445,7 +458,7 @@ func (d *Dashboard) renderHardware(c *ui.Context, pal pureui.Palette, inv collec
 			d.status = i18n.S("已复制完整硬件配置单到剪贴板", "Hardware specification copied to clipboard")
 			c.Toast(d.status)
 		})
-		ui.Button(c, i18n.S("重新扫描硬件", "Rescan Hardware")).OnClick(func() {
+		pureui.IconButton(c, pureui.IconRefreshCw, i18n.S("重新扫描硬件", "Rescan Hardware"), i18n.S("重新扫描硬件信息", "Rescan hardware inventory"), false, false, pal).Size(30, 30).OnClick(func() {
 			if d.plugin.engine != nil && d.host != nil && !d.host.Headless() {
 				go func() {
 					d.plugin.engine.RefreshInventory()
@@ -453,7 +466,7 @@ func (d *Dashboard) renderHardware(c *ui.Context, pal pureui.Palette, inv collec
 				}()
 			}
 			d.status = i18n.S("已刷新硬件信息", "Hardware inventory refreshed")
-		}).Border(0, ui.Transparent)
+		})
 		if d.status != "" {
 			ui.Text(c, d.status).FontSize(11.5).TextColor(pal.Success).ContentTransition(ui.ContentTransition{})
 		}
@@ -603,11 +616,11 @@ func (d *Dashboard) renderSensors(c *ui.Context, pal pureui.Palette, cfg config.
 								}
 							}
 						})
-						ui.Button(c, i18n.S("打开设置", "Settings")).OnClick(func() {
+						pureui.IconButton(c, pureui.IconSettings, i18n.S("打开设置", "Settings"), i18n.S("打开设置", "Open settings"), false, false, pal).Size(30, 30).OnClick(func() {
 							if d.host != nil {
 								d.host.OpenSettings(PluginID)
 							}
-						}).Border(0, ui.Transparent)
+						})
 					})
 				})
 		} else {
@@ -687,13 +700,16 @@ func (d *Dashboard) renderGamesAndProcs(c *ui.Context, pal pureui.Palette, cfg c
 		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 			switch {
 			case etwRun:
-				pureui.PillBadge(c, i18n.S("ETW 帧率引擎运行中（免注入）", "ETW Engine Active (Zero-Injection)"), pal.Success, pal.SuccessSoft)
+				pureui.PillBadge(c, i18n.S("ETW 运行中", "ETW Active"), pal.Success, pal.SuccessSoft).
+					Tooltip(i18n.S("原生 ETW 帧率引擎（免注入）", "Native ETW engine (zero injection)"))
 			case helperConn:
-				pureui.PillBadge(c, i18n.S("便携提权采集服务已连接", "Elevated Helper Connected"), pal.Success, pal.SuccessSoft)
+				pureui.PillBadge(c, i18n.S("提权采集已连接", "Helper Active"), pal.Success, pal.SuccessSoft)
 			case perm.CanStartETW:
-				pureui.PillBadge(c, i18n.S("已授权（Performance Log Users）", "Authorized (Perf Log Users)"), pal.Accent, pal.AccentSoft)
+				pureui.PillBadge(c, i18n.S("已授权", "Authorized"), pal.Accent, pal.AccentSoft).
+					Tooltip("Performance Log Users")
 			default:
-				pureui.PillBadge(c, i18n.S("需要权限以捕获其他进程 FPS", "Permission Required for ETW FPS"), pal.Warning, pal.WarningSoft)
+				pureui.PillBadge(c, i18n.S("需要权限", "Permission Needed"), pal.Warning, pal.WarningSoft).
+					Tooltip(i18n.S("需要权限以捕获其他进程 FPS", "Permission required to capture FPS of other processes"))
 			}
 			if gState.Active {
 				pureui.PillBadge(c, fmt.Sprintf("%s (%s)", gState.ExeName, gState.Reason), pal.Accent, pal.AccentSoft)
@@ -750,14 +766,20 @@ func (d *Dashboard) renderGamesAndProcs(c *ui.Context, pal pureui.Palette, cfg c
 						ui.Text(c, truncateShort(app.Title, 44)).FontSize(11).TextColor(pal.TextMuted)
 					}
 				})
-				ui.Button(c, i18n.S("+ 白名单", "+ Whitelist")).Shrink(0).OnClick(func() {
+				pureui.IconButton(c, pureui.IconShieldCheck,
+					i18n.S("+ 白名单", "+ Whitelist"),
+					i18n.S("加入游戏白名单（始终显示 HUD）", "Add to whitelist (always show HUD)"),
+					false, false, pal).Size(26, 26).Shrink(0).OnClick(func() {
 					_ = d.plugin.AddGameRule(exe, true)
 					d.status = i18n.F("已将 %s 加入游戏白名单", "Added %s to game whitelist", exe)
-				}).Border(0, ui.Transparent)
-				ui.Button(c, i18n.S("+ 黑名单", "+ Blacklist")).Shrink(0).OnClick(func() {
+				})
+				pureui.IconButton(c, pureui.IconBan,
+					i18n.S("+ 黑名单", "+ Blacklist"),
+					i18n.S("加入游戏黑名单（强制屏蔽 HUD）", "Add to blacklist (never show HUD)"),
+					false, true, pal).Size(26, 26).Shrink(0).OnClick(func() {
 					_ = d.plugin.AddGameRule(exe, false)
 					d.status = i18n.F("已将 %s 加入游戏黑名单", "Added %s to game blacklist", exe)
-				}).Border(0, ui.Transparent)
+				})
 			})
 		}
 	})

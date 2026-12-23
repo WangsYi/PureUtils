@@ -377,7 +377,7 @@ func (d *compressDialog) view(c *ui.Context) {
 			ui.Column(c).Padding(14, 20).Gap(12).Children(func() {
 				pureui.SettingCard(c, i18n.S("要压缩的内容", "Files to Compress"), "", pal, func() {
 					if len(d.sources) == 0 {
-						ui.Text(c, i18n.S("尚未添加文件，可拖放到资源管理器右键菜单或点击下方按钮添加", "No files added yet. Drag files here or use the buttons below.")).FontSize(11.5).TextColor(pal.TextMuted)
+						ui.Text(c, i18n.S("暂无文件，点击下方按钮或拖放添加", "No files yet. Click below or drag to add.")).FontSize(11.5).TextColor(pal.TextMuted)
 					}
 					for i, s := range d.sources {
 						if i >= 4 {
@@ -393,22 +393,22 @@ func (d *compressDialog) view(c *ui.Context) {
 							ui.Text(c, s).FontSize(12).SingleLine().Grow(1).MinWidth(0).TextColor(pal.Text)
 						})
 					}
-					ui.Row(c).Gap(8).Children(func() {
-						ui.Button(c, i18n.S("添加文件…", "Add Files…")).OnClick(func() {
+					ui.Row(c).Gap(6).Children(func() {
+						pureui.IconButton(c, pureui.IconFilePlus, i18n.S("添加文件…", "Add Files…"), i18n.S("添加文件", "Add files"), false, false, pal).OnClick(func() {
 							d.plugin.pickFiles(d.win, i18n.S("选择要压缩的文件", "Select Files to Compress"), false, true, nil, d.addSources)
-						}).Border(0, ui.Transparent)
-						ui.Button(c, i18n.S("添加文件夹…", "Add Folder…")).OnClick(func() {
+						})
+						pureui.IconButton(c, pureui.IconFolder, i18n.S("添加文件夹…", "Add Folder…"), i18n.S("添加文件夹", "Add folder"), false, false, pal).OnClick(func() {
 							d.plugin.pickFiles(d.win, i18n.S("选择要压缩的文件夹", "Select Folder to Compress"), true, true, nil, d.addSources)
-						}).Border(0, ui.Transparent)
+						})
 						if len(d.sources) > 0 {
-							ui.Button(c, i18n.S("清空", "Clear")).OnClick(func() { d.sources = nil }).Border(0, ui.Transparent)
+							pureui.IconButton(c, pureui.IconTrash, i18n.S("清空", "Clear"), i18n.S("清空列表", "Clear list"), false, true, pal).OnClick(func() { d.sources = nil })
 						}
 					})
 				})
 				pureui.SettingCard(c, i18n.S("压缩文件", "Destination Archive"), "", pal, func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.TextInput(c, &d.dest).Grow(1).Placeholder(i18n.S("压缩文件保存路径", "Output archive path")).Label(i18n.S("压缩文件名", "Archive filename")).Border(0, ui.Transparent).FocusRing(false)
-						ui.Button(c, i18n.S("浏览…", "Browse…")).OnClick(d.browse).Border(0, ui.Transparent)
+						pureui.IconButton(c, pureui.IconFolder, i18n.S("浏览…", "Browse…"), i18n.S("选择保存位置", "Choose save path"), false, false, pal).OnClick(d.browse)
 					})
 					pureui.SettingRowTip(c, i18n.S("格式", "Format"), i18n.S("ZIP 兼容性最好；7Z 压缩率更高；TAR 系列适合 Linux", "ZIP for best compatibility, 7Z for highest ratio, TAR for Linux"), pal, func() {
 						ui.Select(c, &d.format, zipFormatLabels()).Width(130).Label(i18n.S("压缩格式", "Archive Format")).Border(0, ui.Transparent)
@@ -622,7 +622,7 @@ func (d *extractDialog) preview() string {
 	if d.modeIdx == 1 {
 		return filepath.Join(dest, archive.BaseName(d.archives[0]))
 	}
-	return i18n.F("自动：单一根文件夹时解压到 %s，否则解压到 %s", "Auto: extract to %s if single root folder, otherwise %s", dest, filepath.Join(dest, archive.BaseName(d.archives[0])))
+	return i18n.F("自动：%s 或同名子文件夹", "Auto: %s or subfolder", dest)
 }
 
 func (d *extractDialog) view(c *ui.Context) {
@@ -645,9 +645,9 @@ func (d *extractDialog) view(c *ui.Context) {
 				pureui.SettingCard(c, i18n.S("目标文件夹", "Destination Folder"), d.preview(), pal, func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.TextInput(c, &d.dest).Grow(1).Placeholder(i18n.S("解压到…", "Extract to…")).Label(i18n.S("解压目标文件夹", "Destination Folder")).Border(0, ui.Transparent).FocusRing(false)
-						ui.Button(c, i18n.S("浏览…", "Browse…")).OnClick(func() {
+						pureui.IconButton(c, pureui.IconFolder, i18n.S("浏览…", "Browse…"), i18n.S("选择目标文件夹", "Choose destination folder"), false, false, pal).OnClick(func() {
 							d.plugin.pickFiles(d.win, i18n.S("选择解压目标文件夹", "Select Destination Folder"), true, false, nil, func(p []string) { d.dest = p[0] })
-						}).Border(0, ui.Transparent)
+						})
 					})
 					if !selective {
 						pureui.SettingRow(c, i18n.S("解压方式", "Extract Mode"), "", pal, func() {

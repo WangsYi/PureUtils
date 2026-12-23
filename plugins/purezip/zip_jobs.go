@@ -605,7 +605,7 @@ func (j *zipJob) view(c *ui.Context) {
 				ui.Text(c, summary).FontSize(12).LineHeight(1.45).TextColor(pal.TextSecondary).Grow(1)
 				ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 					if j.target != "" {
-						ui.Button(c, i18n.S("打开所在位置", "Open Location")).OnClick(func() {
+						pureui.IconButton(c, pureui.IconExternalLink, i18n.S("打开所在位置", "Open Location"), i18n.S("打开所在位置", "Open location"), false, false, pal).Size(30, 30).OnClick(func() {
 							mygo.Shell.ShowItemInFolder(j.target)
 							j.closeWindow()
 						})
@@ -704,11 +704,13 @@ func (j *zipJob) progressView(c *ui.Context, pal pureui.Palette, prog archive.Pr
 		ui.Text(c, i18n.F("速度 %s/s · 已用 %s · 剩余 %s", "Speed %s/s · Elapsed %s · Remaining %s", zipSize(int64(speed)), zipDuration(elapsed), remain)).FontSize(11.5).TextColor(pal.TextMuted)
 	})
 	ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+		icon := pureui.IconPause
 		label := i18n.S("暂停", "Pause")
 		if paused {
+			icon = pureui.IconPlay
 			label = i18n.S("继续", "Resume")
 		}
-		ui.Button(c, label).OnClick(j.TogglePause)
+		pureui.IconButton(c, icon, label, label, paused, false, pal).Size(30, 30).OnClick(j.TogglePause)
 		ui.Button(c, i18n.S("取消", "Cancel")).OnClick(j.Cancel)
 	})
 }

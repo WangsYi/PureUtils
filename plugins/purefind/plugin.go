@@ -359,7 +359,7 @@ func (p *Plugin) SettingsTab() *purekit.SettingsTab {
 	return &purekit.SettingsTab{
 		ID:       PluginID,
 		Title:    i18n.S("PureFind · 搜索", "PureFind · Find"),
-		Subtitle: i18n.S("全盘 NTFS 索引服务、目录范围与快捷启动器联动", "NTFS USN index service, indexed scopes, and Quick Launcher integration"),
+		Subtitle: "",
 		Icon:     pureui.IconSearch,
 		Order:    75,
 		NewView: func(host purekit.Host) purekit.SettingsTabView {

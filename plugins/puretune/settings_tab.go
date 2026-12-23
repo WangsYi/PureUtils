@@ -485,16 +485,29 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 				pureui.PillBadge(c, i18n.F("待应用 %d 项", "%d pending", pending), pal.Accent, pal.AccentSoft)
 			}
 
-			restBtn := ui.Button(c, i18n.S("全部还原", "Restore All")).Shrink(0)
-			if v.busy || (appCount == 0 && v.backupCount == 0) {
+			restBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).Shrink(0).
+				Label(i18n.S("全部还原", "Restore All")).
+				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+			restDisabled := v.busy || (appCount == 0 && v.backupCount == 0)
+			if restDisabled {
 				restBtn.Disabled(true)
 			}
+			restFg := pal.Text
+			if restDisabled {
+				restFg = pal.TextMuted
+			}
+			restBtn.Children(func() {
+				ui.Icon(c, pureui.IconRotateCcw).Size(13, 13).TextColor(restFg)
+				ui.Text(c, i18n.S("全部还原", "Restore All")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(restFg)
+			})
 			if restBtn.Clicked() {
 				v.confirmRestoreAll = true
 			}
 
-			refBtn := ui.Button(c, i18n.S("刷新", "Refresh")).Shrink(0).
-				Tooltip(i18n.S("刷新当前注册表策略状态", "Refresh live registry policy status"))
+			refBtn := pureui.IconButton(c, pureui.IconRefreshCw,
+				i18n.S("刷新", "Refresh"),
+				i18n.S("刷新当前注册表策略状态", "Refresh live registry policy status"),
+				false, false, pal).Shrink(0)
 			if v.busy {
 				refBtn.Disabled(true)
 			}
@@ -505,11 +518,17 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 				v.invalidate()
 			}
 
-			ui.Button(c, "edge://policy").Shrink(0).
+			polBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).Shrink(0).
+				Label("edge://policy").
 				Tooltip(i18n.S("复制 edge://policy 到剪贴板，在 Edge 地址栏粘贴查看生效策略", "Copy edge://policy and paste in Edge address bar to inspect")).
-				OnClick(func() {
-					v.copyPolicyURL(c)
-				})
+				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+			polBtn.Children(func() {
+				ui.Icon(c, pureui.IconCopy).Size(12, 12).TextColor(pal.TextSecondary)
+				ui.Text(c, "edge://policy").FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+			})
+			polBtn.OnClick(func() {
+				v.copyPolicyURL(c)
+			})
 		})
 
 		if v.statusMsg != "" {
@@ -530,12 +549,12 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			ui.Icon(c, pureui.IconInfo).Size(15, 15).TextColor(pal.Accent).Shrink(0)
 			ui.Text(c, i18n.S("已更新，请重启 Edge 生效", "Updated — restart Edge to apply")).
 				FontSize(12).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0).Shrink(1)
-			ui.Button(c, i18n.S("复制地址", "Copy URL")).Shrink(0).
-				Tooltip(i18n.S("复制 edge://policy", "Copy edge://policy")).
-				OnClick(func() {
-					v.copyPolicyURL(c)
-				})
-			ui.Button(c, i18n.S("知道了", "Dismiss")).Shrink(0).Border(0, ui.Transparent).OnClick(func() {
+			pureui.IconButton(c, pureui.IconCopy, i18n.S("复制地址", "Copy URL"), i18n.S("复制 edge://policy", "Copy edge://policy"), false, false, pal).
+				Shrink(0).OnClick(func() {
+				v.copyPolicyURL(c)
+			})
+			pureui.IconButton(c, pureui.IconClose, i18n.S("知道了", "Dismiss"), i18n.S("关闭提示", "Dismiss"), false, false, pal).
+				Shrink(0).OnClick(func() {
 				v.showRestartHint = false
 				v.invalidate()
 			})
@@ -559,12 +578,14 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			ui.Row(c).FillWidth().Padding(0, 2).AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Text(c, grp.Title()).FontSize(13).FontWeight(600).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
 				pureui.PillBadge(c, i18n.F("%d / %d", "%d / %d", grpDraftOn, len(tweaks)), pal.TextSecondary, pal.ControlBg)
-				ui.Button(c.Key("grp-all-"+grpID), i18n.S("全选", "All")).Shrink(0).Padding(3, 8).FontSize(11).
-					Border(0, ui.Transparent).OnClick(func() {
+				pureui.IconButton(c.Key("grp-all-"+grpID), pureui.IconCheck,
+					i18n.S("全选", "All"), i18n.S("全选本组", "Select all in group"),
+					false, false, pal).Size(24, 24).Radius(6).Shrink(0).OnClick(func() {
 					v.setGroupSelection(grpID, true)
 				})
-				ui.Button(c.Key("grp-none-"+grpID), i18n.S("清空", "None")).Shrink(0).Padding(3, 8).FontSize(11).
-					Border(0, ui.Transparent).OnClick(func() {
+				pureui.IconButton(c.Key("grp-none-"+grpID), pureui.IconXCircle,
+					i18n.S("清空", "None"), i18n.S("清空本组", "Clear group selection"),
+					false, false, pal).Size(24, 24).Radius(6).Shrink(0).OnClick(func() {
 					v.setGroupSelection(grpID, false)
 				})
 			})

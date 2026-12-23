@@ -55,8 +55,8 @@ func (p *Plugin) SetupGuideItems(onChange func()) []purekit.SetupGuideItem {
 	fpsState := purekit.SetupStateOptional
 	fpsStatus := i18n.S("未授权", "Optional")
 	fpsDetail := i18n.S(
-		"将当前用户加入 Performance Log Users 组（需 1 次 UAC，注销/重启生效），不影响常规硬件监控。",
-		"Adds user to Performance Log Users (1 UAC, sign-out/restart required). General telemetry already works.",
+		"加入 Performance Log Users 组（1 次 UAC，注销生效）",
+		"Adds user to Performance Log Users (1 UAC, re-sign in)",
 	)
 	switch {
 	case permBusy:

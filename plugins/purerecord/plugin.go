@@ -428,7 +428,7 @@ func (p *Plugin) CLICommands() []purekit.CLICommandSpec {
 func (p *Plugin) SettingsTab() *purekit.SettingsTab {
 	return &purekit.SettingsTab{
 		ID:       PluginID,
-		Title:    i18n.S("PureRecord · 录屏（测试）", "PureRecord · Record (Beta)"),
+		Title:    i18n.S("PureRecord · 录屏", "PureRecord · Record"),
 		Subtitle: "",
 		Icon:     pureui.IconVideoRec,
 		Order:    15,

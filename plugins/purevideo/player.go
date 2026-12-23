@@ -1141,9 +1141,9 @@ func (p *Player) View(c *ui.Context) {
 }
 
 func (p *Player) renderEmptyState(c *ui.Context, pal pureui.Palette) {
-	engineHint := i18n.S("未检测到 libmpv-2.dll，请前往设置页下载或导入内核", "libmpv-2.dll not found. Download or import it in Settings")
+	engineHint := i18n.S("未检测到 libmpv-2.dll", "libmpv-2.dll not found")
 	if _, ok := FindLibMPV(p.cb.PluginDir); ok {
-		engineHint = i18n.S("内置 libmpv 硬件解码内核（支持 MP4 / MKV / MOV / HEVC / FLV / 外挂字幕）", "Built-in libmpv hardware decoding backend (MP4 / MKV / MOV / HEVC / FLV / Subtitles)")
+		engineHint = i18n.S("内置 libmpv 硬件解码", "Built-in libmpv hardware decoding")
 	}
 
 	ui.Column(c).Fill().Center().Padding(28).Gap(14).Children(func() {
@@ -1155,14 +1155,14 @@ func (p *Player) renderEmptyState(c *ui.Context, pal pureui.Palette) {
 		})
 		ui.Column(c).AlignItems(ui.Center).Gap(5).Children(func() {
 			ui.Text(c, i18n.S("PureVideo 极速视频浏览", "PureVideo Fast Video Player")).FontSize(16).FontWeight(600).TextColor(pal.Text)
-			ui.Text(c, i18n.S("拖拽视频或文件夹到此窗口即可秒开 · ", "Drop a video or folder here to play · ")+engineHint).
+			ui.Text(c, i18n.S("拖拽视频或文件夹到此 · ", "Drop a video or folder here · ")+engineHint).
 				FontSize(11.5).TextColor(pal.TextMuted).TextAlign(ui.Center).MaxWidth(480)
 		})
 		ui.Row(c).Gap(8).Wrap().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-			ui.PrimaryButton(c, i18n.S("打开视频文件…", "Open Video…")).OnClick(p.pickFile)
-			ui.Button(c, i18n.S("打开文件夹…", "Open Folder…")).OnClick(p.pickFolder).Border(0, ui.Transparent)
+			ui.PrimaryButton(c, i18n.S("打开视频", "Open Video")).OnClick(p.pickFile)
+			pureui.IconButton(c, pureui.IconFolder, i18n.S("打开文件夹…", "Open Folder…"), i18n.S("打开视频文件夹", "Open video folder"), false, false, pal).Size(32, 32).OnClick(p.pickFolder)
 			if p.cb.OnOpenSettings != nil {
-				ui.Button(c, i18n.S("播放与内核设置", "Playback & Backend Settings")).OnClick(p.cb.OnOpenSettings).Border(0, ui.Transparent)
+				pureui.IconButton(c, pureui.IconSettings, i18n.S("播放与内核设置", "Playback & Backend Settings"), i18n.S("播放与内核设置", "Playback & backend settings"), false, false, pal).Size(32, 32).OnClick(p.cb.OnOpenSettings)
 			}
 		})
 		ui.Row(c).Gap(8).Wrap().Justify(ui.Center).Margin(4, 0, 0, 0).AlignItems(ui.Center).Children(func() {
@@ -1188,18 +1188,18 @@ func (p *Player) renderErrorState(c *ui.Context, pal pureui.Palette) {
 			ui.Text(c, i18n.S("无法播放 ", "Cannot play ")+p.displayName).FontSize(15).FontWeight(600).TextColor(pal.Text)
 			ui.Text(c, p.errText).FontSize(12).LineHeight(1.45).TextColor(pal.TextSecondary).TextAlign(ui.Center)
 		})
-		ui.Row(c).Gap(8).Wrap().Justify(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).Wrap().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 			if !mpvInstalled && p.cb.OnOpenSettings != nil {
-				ui.PrimaryButton(c, i18n.S("前往下载 / 导入 libmpv 内核", "Download / Import libmpv Backend")).OnClick(p.cb.OnOpenSettings)
+				ui.PrimaryButton(c, i18n.S("配置 libmpv", "Setup libmpv")).OnClick(p.cb.OnOpenSettings)
 			} else if p.path != "" {
 				ui.PrimaryButton(c, i18n.S("重新加载", "Reload")).OnClick(p.Reload)
 			}
 			if p.path != "" && !p.cb.Headless {
-				ui.Button(c, i18n.S("用系统默认程序打开", "Open in Default App")).OnClick(func() {
+				pureui.IconButton(c, pureui.IconExternalLink, i18n.S("用系统默认程序打开", "Open in Default App"), i18n.S("用系统默认程序打开", "Open in default app"), false, false, pal).Size(30, 30).OnClick(func() {
 					_ = mygo.Shell.OpenPath(p.path)
-				}).Border(0, ui.Transparent)
+				})
 			}
-			ui.Button(c, i18n.S("打开其他视频…", "Open Another Video…")).OnClick(p.pickFile).Border(0, ui.Transparent)
+			pureui.IconButton(c, pureui.IconFolder, i18n.S("打开其他视频…", "Open Another Video…"), i18n.S("打开其他视频", "Open another video"), false, false, pal).Size(30, 30).OnClick(p.pickFile)
 		})
 	})
 	p.renderTransportBar(c, pal)
@@ -1360,7 +1360,7 @@ func (p *Player) renderControlsRow(c *ui.Context, pal pureui.Palette) {
 			OnClick(p.ToggleLoop)
 
 		spdBtn := ui.ButtonBase(c).Height(26).Padding(0, 9).Radius(7).Center().
-			Label(i18n.S("播放倍速", "Playback Speed")).Tooltip(i18n.S("点击切换倍速，或右键/下拉选择", "Click to cycle speed, or right-click to choose"))
+			Label(i18n.S("播放倍速", "Playback Speed")).Tooltip(i18n.S("点击切换倍速，右键选择，Backspace 重置 1×", "Click to cycle speed, right-click to choose, Backspace for 1×"))
 		spdBg := pal.ControlBg
 		if spdBtn.Hovered() {
 			spdBg = pal.CardHover

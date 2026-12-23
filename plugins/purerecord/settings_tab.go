@@ -104,8 +104,9 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 	ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Radius(10).AlignItems(ui.Center).
 		Background(pal.WarningSoft).Border(1, pal.Warning.Alpha(0.32)).Children(func() {
 		pureui.PillBadge(c, i18n.S("测试", "Beta"), pal.Warning, pal.WarningSoft)
-		ui.Text(c, i18n.S("录屏功能当前处于测试阶段，部分场景与编码适配仍在持续完善中。", "Screen recording is currently in beta; capture and encoding compatibility are still being refined.")).
-			FontSize(11.5).TextColor(pal.TextSecondary).Grow(1).MinWidth(0)
+		ui.Text(c, i18n.S("测试阶段，部分场景仍在完善中", "Beta — compatibility is still evolving")).
+			FontSize(11.5).TextColor(pal.TextSecondary).Grow(1).MinWidth(0).
+			Tooltip(i18n.S("录屏功能当前处于测试阶段，部分场景与编码适配仍在持续完善中。", "Screen recording is currently in beta; capture and encoding compatibility are still being refined."))
 	})
 
 	pureui.SettingCardTip(c, i18n.S("默认微信预置与导出路径", "Default WeChat Preset & Save Path"), i18n.S("支持区域、窗口、全屏与游戏零注入录制；录完自动适配体积并写入剪贴板，去微信按 Ctrl+V 直接发送", "Record regions, windows, displays, or games; auto-convert to WeChat limits and copy file path"), pal, func() {
@@ -140,7 +141,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			ui.Text(c, i18n.S("录屏保存目录", "Recording Save Folder")).FontSize(13).FontWeight(500).TextColor(pal.Text)
 			ui.Row(c).Gap(8).Children(func() {
 				ui.TextInput(c, &v.draft.SaveFolder).Grow(1).MinWidth(0).Label(i18n.S("录屏保存目录", "Recording Save Folder")).Border(0, ui.Transparent).FocusRing(false)
-				ui.Button(c, i18n.S("浏览…", "Browse…")).Shrink(0).OnClick(func() {
+				pureui.IconButton(c, pureui.IconFolder, i18n.S("浏览…", "Browse…"), i18n.S("选择录屏保存目录", "Select recording save folder"), false, false, pal).Shrink(0).OnClick(func() {
 					if v.headless() {
 						return
 					}
@@ -158,15 +159,15 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 							}
 						})
 					}()
-				}).Border(0, ui.Transparent)
+				})
 				if !v.headless() {
-					ui.Button(c, i18n.S("打开目录", "Open Folder")).Shrink(0).OnClick(func() {
+					pureui.IconButton(c, pureui.IconExternalLink, i18n.S("打开目录", "Open Folder"), i18n.S("打开录屏保存目录", "Open recording save folder"), false, false, pal).Shrink(0).OnClick(func() {
 						folder := strings.TrimSpace(v.draft.SaveFolder)
 						if folder == "" {
 							folder = config.DefaultRecordFolder()
 						}
 						_ = mygo.Shell.OpenPath(folder)
-					}).Border(0, ui.Transparent)
+					})
 				}
 			})
 		})
@@ -247,18 +248,21 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			case probing:
 				pureui.PillBadge(c, i18n.S("检测中…", "Checking…"), pal.Accent, pal.AccentSoft)
 			case !isNative:
-				btnTxt := i18n.S("下载原生引擎", "Download Engine")
 				if v.engineDownloading {
-					btnTxt = i18n.S("下载中…", "Downloading…")
+					pureui.PillBadge(c, i18n.S("下载中…", "Downloading…"), pal.Accent, pal.AccentSoft)
+				} else {
+					pureui.IconButton(c, pureui.IconDownload, i18n.S("下载原生引擎", "Download Engine"), i18n.S("下载原生录屏引擎 purerecord_engine.dll", "Download native recorder engine"), false, false, pal).Shrink(0).OnClick(v.downloadEngine)
 				}
-				ui.Button(c, btnTxt).Shrink(0).OnClick(v.downloadEngine).Border(0, ui.Transparent)
 			default:
 				pureui.PillBadge(c, i18n.S("已就绪", "Ready"), pal.Success, pal.SuccessSoft)
 			}
 		})
 		ui.Divider(c)
 		ui.Column(c).Gap(6).Children(func() {
-			ui.Text(c, i18n.S("可选：外部 ffmpeg.exe 路径（留空则自动探测 PATH）", "Optional: Custom ffmpeg.exe Path (blank = auto-detect PATH)")).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.S("外部 FFmpeg 路径", "External FFmpeg Path")).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
+				pureui.InfoTip(c, i18n.S("可选；留空则自动探测 PATH 中的 ffmpeg.exe", "Optional; leave blank to auto-detect ffmpeg.exe in PATH"), pal)
+			})
 			ui.TextInput(c, &v.draft.ExternalFFmpegPath).Placeholder(i18n.S("自动探测", "Auto-detect")).Label(i18n.S("外部 FFmpeg 路径", "External FFmpeg Path")).Border(0, ui.Transparent).FocusRing(false)
 		})
 		if v.engineMsg != "" {

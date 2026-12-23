@@ -33,7 +33,7 @@ func (p *Plugin) SetupGuideItems(_ func()) []purekit.SetupGuideItem {
 		statusText = i18n.S("已就绪", "Ready")
 	}
 
-	detail := i18n.S("内置 Go 基础解码；同目录放置 pureimage_codecs.dll 可开启原生加速。", "Built-in Go decoder; place pureimage_codecs.dll alongside exe for native SIMD.")
+	detail := i18n.S("内置 Go 基础解码；可选 pureimage_codecs.dll 加速", "Built-in Go decoder; optional pureimage_codecs.dll for SIMD")
 	if CodecsLoadedFast() || HasCodecsDLLFile() {
 		detail = i18n.S("原生 SIMD 解码加速已就绪 (pureimage_codecs.dll)", "Native SIMD codecs active (pureimage_codecs.dll)")
 	} else if HasTurboDLLFile() {

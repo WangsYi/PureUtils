@@ -692,7 +692,7 @@ func TestPureClipVibrantRender(t *testing.T) {
 			ht.SetDark(dark)
 			ht.Advance(500 * time.Millisecond)
 			ht.Frame()
-			if !ht.HasText("粘贴 ↵") {
+			if !ht.HasText("粘贴") {
 				t.Fatalf("expanded vibrant=%v dark=%v missing action bar: %v", vibrant, dark, ht.Texts())
 			}
 		}

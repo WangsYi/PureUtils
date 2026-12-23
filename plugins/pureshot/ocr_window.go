@@ -464,9 +464,15 @@ func (w *ocrWindow) view(c *ui.Context) {
 							ui.Text(c, w.errMsg).FontSize(12.5).LineHeight(1.45).TextAlign(ui.Center).
 								MaxWidth(360).TextColor(pal.Text)
 							ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-								ui.Button(c, i18n.S("重试", "Retry")).OnClick(func() {
+								retryBtn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(7).Gap(5).AlignItems(ui.Center).
+									Label(i18n.S("重试", "Retry")).Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+								retryBtn.Children(func() {
+									ui.Icon(c, pureui.IconRefreshCw).Size(13, 13).TextColor(pal.TextSecondary)
+									ui.Text(c, i18n.S("重试", "Retry")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+								})
+								retryBtn.OnClick(func() {
 									w.startRecognize(w.engineMode)
-								}).Border(0, ui.Transparent)
+								})
 								if w.engineMode != ocr.EngineWindows && w.plugin != nil && w.plugin.ocrSvc != nil && w.plugin.ocrSvc.WindowsAvailable() {
 									ui.Button(c, i18n.S("使用 Windows OCR", "Use Windows OCR")).OnClick(func() {
 										w.startRecognize(ocr.EngineWindows)
@@ -500,24 +506,10 @@ func (w *ocrWindow) view(c *ui.Context) {
 
 		ui.Row(c).FillWidth().Shrink(0).Padding(2, 14, 12, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Grow(1).MinWidth(0).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-				mergeBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(4).AlignItems(ui.Center).
-					Label(i18n.S("合并断行", "Merge Lines")).
-					Tooltip(i18n.S("将视觉自动换行的连续文本合并为自然段落", "Merge visually wrapped lines into paragraphs"))
-				if w.mergeLines {
-					mergeBtn.Background(pal.AccentSoft).Border(1, pal.Accent)
-				} else if mergeBtn.Hovered() {
-					mergeBtn.Background(pal.CardHover).Border(1, pal.Border)
-				} else {
-					mergeBtn.Background(pal.ControlBg).Border(1, pal.Border)
-				}
-				mergeFg := pal.Text
-				if w.mergeLines {
-					mergeFg = pal.AccentHover
-				}
-				mergeBtn.Children(func() {
-					ui.Text(c, i18n.S("合并断行", "Merge Lines")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(mergeFg)
-				})
-				mergeBtn.OnClick(w.toggleMergeLines)
+				pureui.IconButton(c, pureui.IconWrapText,
+					i18n.S("合并断行", "Merge Lines"),
+					i18n.S("合并视觉自动换行的连续文本", "Merge visually wrapped lines into paragraphs"),
+					w.mergeLines, false, pal).OnClick(w.toggleMergeLines)
 
 				switch {
 				case enhancedReady:
@@ -529,9 +521,11 @@ func (w *ocrWindow) view(c *ui.Context) {
 						switchLabel = i18n.S("用 Windows OCR 重识别", "Re-run Windows OCR")
 						nextEngine = ocr.EngineWindows
 					}
-					ui.Button(c, switchLabel).Height(28).FontSize(11.5).Disabled(w.loading).OnClick(func() {
-						w.startRecognize(nextEngine)
-					}).Border(0, ui.Transparent)
+					pureui.IconButton(c, pureui.IconRefreshCw, switchLabel, switchLabel, false, false, pal).
+						Disabled(w.loading).
+						OnClick(func() {
+							w.startRecognize(nextEngine)
+						})
 
 				case w.downloading:
 					pctText := i18n.S("下载中…", "Downloading…")
@@ -541,28 +535,54 @@ func (w *ocrWindow) view(c *ui.Context) {
 						pctText = i18n.F("已下载 %.1f MB", "Downloaded %.1f MB", float64(w.dlDownloaded)/(1024*1024))
 					}
 					pureui.PillBadge(c, pctText, pal.Accent, pal.AccentSoft)
-					ui.Button(c, i18n.S("取消", "Cancel")).Height(28).FontSize(11.5).OnClick(w.cancelDownload).Border(0, ui.Transparent)
+					pureui.IconButton(c, pureui.IconClose, i18n.S("取消", "Cancel"), i18n.S("取消下载", "Cancel download"), false, true, pal).
+						OnClick(w.cancelDownload)
 
 				default:
-					ui.Button(c, i18n.S("下载 PP-OCRv5 增强引擎", "Get PP-OCRv5 Engine")).
-						Height(28).FontSize(11.5).
-						Tooltip(i18n.S("按需下载约 13 MB 本地 PP-OCRv5 Mobile 引擎，中英混排与代码识别更准", "Download ~13 MB offline PP-OCRv5 Mobile engine for higher CJK & code accuracy")).
-						OnClick(w.startDownload).Border(0, ui.Transparent)
+					dlBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).
+						Label(i18n.S("下载 PP-OCRv5 增强引擎", "Get PP-OCRv5 Engine")).
+						Tooltip(i18n.S("下载约 13 MB 本地 PP-OCRv5 引擎，中英混排与代码更准", "Download ~13 MB offline PP-OCRv5 engine for higher CJK & code accuracy")).
+						Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+					dlBtn.Children(func() {
+						ui.Icon(c, pureui.IconDownload).Size(13, 13).TextColor(pal.TextSecondary)
+						ui.Text(c, "PP-OCRv5").FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+					})
+					dlBtn.OnClick(w.startDownload)
 				}
 			})
 
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 				empty := strings.TrimSpace(w.text) == ""
-				ui.Button(c, i18n.S("贴到桌面", "Pin")).Height(28).FontSize(11.5).Disabled(empty).
-					OnClick(w.pinText).Border(0, ui.Transparent)
+				pureui.IconButton(c, pureui.IconPin, i18n.S("贴到桌面", "Pin"), i18n.S("贴到桌面", "Pin to screen"), false, false, pal).
+					Disabled(empty).OnClick(w.pinText)
 
 				copyLabel := i18n.S("复制全部", "Copy All")
+				copyIcon := pureui.IconCopy
 				if !w.copiedAt.IsZero() && time.Since(w.copiedAt) < 1500*time.Millisecond {
 					copyLabel = i18n.S("已复制", "Copied")
+					copyIcon = pureui.IconCheck
 				}
-				ui.PrimaryButton(c, copyLabel).Height(28).FontSize(11.5).Disabled(empty).
-					Tooltip(i18n.S("复制全部识别文本 (Ctrl+Enter 复制并关闭)", "Copy all text (Ctrl+Enter copy & close)")).
-					OnClick(func() { w.copyAll(false) })
+				copyBtn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(7).Gap(5).Center().
+					Label(copyLabel).Disabled(empty).
+					Tooltip(i18n.S("复制全部识别文本 (Ctrl+Enter 复制并关闭)", "Copy all text (Ctrl+Enter copy & close)"))
+				if empty {
+					copyBtn.Background(pal.ControlBg)
+				} else if copyBtn.Pressed() {
+					copyBtn.Background(pal.AccentPressed)
+				} else if copyBtn.Hovered() {
+					copyBtn.Gradient(pal.AccentHover, pal.Accent, 135)
+				} else {
+					copyBtn.Gradient(pal.Accent, pal.AccentEnd, 135)
+				}
+				fg := pal.AccentText
+				if empty {
+					fg = pal.TextMuted
+				}
+				copyBtn.Children(func() {
+					ui.Icon(c, copyIcon).Size(13, 13).TextColor(fg)
+					ui.Text(c, copyLabel).FontSize(11.5).FontWeight(600).SingleLine().TextColor(fg)
+				})
+				copyBtn.OnClick(func() { w.copyAll(false) })
 			})
 		})
 	})

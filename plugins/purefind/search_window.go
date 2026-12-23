@@ -538,7 +538,7 @@ func (v *searchView) view(c *ui.Context) {
 
 	ui.Column(c).Fill().Background(rootBg).Children(func() {
 		pureui.WindowTitleBar(c, pal, pureui.IconSearch, pal.Accent, pal.AccentEnd,
-			i18n.S("PureFind — 极速全局搜索", "PureFind — Instant Search"), "", 40, func() {
+			"PureFind", "", 40, func() {
 				badgeBtn := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(12).Center().
 					Background(modeBG).Label(modeLabel).
 					Tooltip(i18n.S("点击进入 PureFind 索引设置", "Click to open PureFind index settings")).
@@ -559,8 +559,8 @@ func (v *searchView) view(c *ui.Context) {
 				Background(pal.ControlBg).Border(1, pal.BorderStrong).AlignItems(ui.Center).Children(func() {
 				field := ui.SearchField(c, &v.query).
 					Placeholder(i18n.S(
-						"搜索全盘文件名、ext:pdf、folder:、路径 \\ 或拼音首字母…",
-						"Search files, apps, ext:pdf, folder:, path \\, or Pinyin…",
+						"搜索文件、应用或拼音…",
+						"Search files, apps, or Pinyin…",
 					)).
 					Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).
 					Grow(1).MinWidth(80).Bind(&v.search)
@@ -670,15 +670,15 @@ func (v *searchView) view(c *ui.Context) {
 }
 
 func (v *searchView) renderEmpty(c *ui.Context, pal pureui.Palette, st engine.Stats) {
-	title := i18n.S("输入关键词秒搜全盘文件", "Type keywords for instant file search")
+	title := i18n.S("输入关键词搜索", "Type to search")
 	sub := i18n.F(
-		"已索引 %d 个文件与 %d 个目录。支持空格分词、ext:png、folder:、!排除 与中文拼音首字母。",
-		"Indexed %d files & %d folders. Supports spaces, ext:png, folder:, !exclude, and Pinyin.",
+		"已索引 %d 个文件 · %d 个目录",
+		"%d files · %d folders indexed",
 		st.TotalFiles, st.TotalDirs,
 	)
 	if strings.TrimSpace(v.query) != "" {
-		title = i18n.S("未找到匹配文件或应用", "No matching files or apps found")
-		sub = i18n.S("可尝试缩短关键词、清除分类筛选，或在设置中添加更多索引目录。", "Try shorter keywords, clear category filters, or configure scopes in Settings.")
+		title = i18n.S("未找到匹配项", "No matching items")
+		sub = i18n.S("缩短关键词或调整筛选条件", "Try shorter keywords or clear filters")
 	}
 	var action func()
 	if st.Mode == engine.ModeUserFallback && st.TotalFiles < 100 && v.plugin != nil && !v.plugin.headless() {
@@ -845,13 +845,13 @@ func (v *searchView) renderFooter(c *ui.Context, pal pureui.Palette) {
 func engineModeBadge(st engine.Stats) (label string, fg, bg ui.Color) {
 	switch st.Mode {
 	case engine.ModeService:
-		return i18n.S("NTFS 服务实时同步", "NTFS Service Live"), ui.RGB(16, 185, 129), ui.RGBA(16, 185, 129, 0.14)
+		return i18n.S("NTFS 服务", "NTFS Live"), ui.RGB(16, 185, 129), ui.RGBA(16, 185, 129, 0.14)
 	case engine.ModeDirectNTFS:
-		return i18n.S("NTFS 直连引擎", "Direct NTFS"), ui.RGB(59, 130, 246), ui.RGBA(59, 130, 246, 0.14)
+		return i18n.S("NTFS 直连", "Direct NTFS"), ui.RGB(59, 130, 246), ui.RGBA(59, 130, 246, 0.14)
 	case engine.ModeHelper:
-		return i18n.S("便携提权 NTFS", "Helper NTFS"), ui.RGB(59, 130, 246), ui.RGBA(59, 130, 246, 0.14)
+		return i18n.S("提权 NTFS", "Helper NTFS"), ui.RGB(59, 130, 246), ui.RGBA(59, 130, 246, 0.14)
 	default:
-		return i18n.S("用户目录模式", "User Folders"), ui.RGB(245, 158, 11), ui.RGBA(245, 158, 11, 0.14)
+		return i18n.S("用户目录", "User Folders"), ui.RGB(245, 158, 11), ui.RGBA(245, 158, 11, 0.14)
 	}
 }
 

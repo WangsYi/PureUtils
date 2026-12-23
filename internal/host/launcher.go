@@ -510,7 +510,7 @@ func (a *App) hostFeatures() []purekit.Feature {
 			ID:       "host.onboarding",
 			PluginID: "host",
 			Title:    i18n.S("首次使用引导", "Open Setup Guide"),
-			Subtitle: i18n.S("检查管理员权限、USN 服务、可选组件下载与右键关联", "Review privileges, background services, optional engines, and shell setup"),
+			Subtitle: i18n.S("权限、服务与右键集成", "Privileges, services & shell setup"),
 			Keywords: []string{"onboarding", "setup", "guide", "wizard", "first", "引导", "向导", "初始化", "组件"},
 			Command:  core.CmdShowOnboarding,
 			Badge:    "PureUtils",
@@ -524,7 +524,7 @@ func (a *App) hostFeatures() []purekit.Feature {
 			ID:       "host.check_update",
 			PluginID: "host",
 			Title:    i18n.S("检查软件更新", "Check for Updates"),
-			Subtitle: i18n.S("检查 GitHub 新版本并支持多镜像加速下载安装", "Check GitHub Releases with mirror acceleration"),
+			Subtitle: i18n.S("检查并下载最新版本", "Check & install updates"),
 			Keywords: []string{"update", "upgrade", "version", "check", "更新", "升级", "版本", "检查更新"},
 			Command:  core.CmdCheckUpdate,
 			Badge:    "PureUtils",
@@ -1082,7 +1082,7 @@ func (l *launcherView) view(c *ui.Context) {
 			Background(headerBg).DragWindow().Children(func() {
 			ui.Icon(c, pureui.IconSearch).Size(16, 16).TextColor(pal.TextMuted).Shrink(0)
 			field := ui.TextInputBase(c, &l.query).
-				Placeholder(i18n.S("搜索应用、功能、剪贴板或文件（app / f 关键词）…", "Search apps, actions, clipboard, or files (app / f query)…")).
+				Placeholder(i18n.S("搜索应用、文件或命令…", "Search apps, files, or actions…")).
 				Label(i18n.S("搜索", "Search")).
 				Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).
 				Grow(1).MinWidth(120).Bind(&l.search).
@@ -1177,11 +1177,11 @@ func (l *launcherView) view(c *ui.Context) {
 		// Footer bar
 		ui.Box(c).Height(1).FillWidth().Background(pal.Border)
 		ui.Row(c).Height(32).Padding(0, 14).Gap(8).AlignItems(ui.Center).Background(pal.SidebarBg).Children(func() {
-			hint := i18n.S("↑↓ 选择 · Enter 执行 · Ctrl+1–9 快捷执行 · Esc 关闭", "↑↓ Select · Enter Run · Ctrl+1–9 Quick Run · Esc Close")
+			hint := i18n.S("↑↓ 选择 · Enter 执行 · Ctrl+1–9 · Esc", "↑↓ Select · Enter Run · Ctrl+1–9 · Esc")
 			if l.menuOpen {
-				hint = i18n.S("↑↓ 选择操作 · Enter 执行 · Esc 返回", "↑↓ Select Action · Enter Run · Esc Back")
+				hint = i18n.S("↑↓ 选择 · Enter 执行 · Esc 返回", "↑↓ Select · Enter Run · Esc Back")
 			} else if firstSelectableAction(l.selectedActions()) >= 0 {
-				hint = i18n.S("↑↓ 选择 · Enter 打开 · Alt+Enter 操作 · Ctrl+Enter 定位 · Esc 关闭", "↑↓ Select · Enter Open · Alt+Enter Actions · Ctrl+Enter Reveal · Esc Close")
+				hint = i18n.S("↑↓ 选择 · Enter 打开 · Alt+Enter 操作 · Ctrl+Enter 定位 · Esc", "↑↓ Select · Enter Open · Alt+Enter Actions · Ctrl+Enter Reveal · Esc")
 			}
 			ui.Text(c, hint).
 				FontSize(10.5).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0)
@@ -1308,7 +1308,9 @@ func (l *launcherView) contextRibbon(c *ui.Context, pal pureui.Palette) {
 			}
 		}
 		ui.Spacer(c)
-		ui.Button(c, i18n.S("清除上下文", "Clear")).Shrink(0).Background(pal.ControlBg).Border(0, ui.Transparent).OnClick(func() { l.clearContext() })
+		pureui.IconButton(c, pureui.IconXCircle, i18n.S("清除上下文", "Clear"), i18n.S("清除当前上下文", "Clear attached context"), false, false, pal).
+			Size(24, 24).Radius(6).Shrink(0).
+			OnClick(func() { l.clearContext() })
 	})
 }
 

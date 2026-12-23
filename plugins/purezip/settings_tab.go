@@ -156,14 +156,17 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 		})
 		ui.Divider(c)
 		ui.Column(c).Gap(6).Children(func() {
-			ui.Text(c, i18n.S("默认解压目录（留空则使用压缩包所在目录）", "Default Extract Folder (blank = beside archive)")).FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.S("默认解压目录", "Default Extract Folder")).FontSize(13).FontWeight(500).TextColor(pal.Text)
+				pureui.InfoTip(c, i18n.S("留空则解压到压缩包所在目录", "Leave blank to extract beside the archive"), pal)
+			})
 			ui.Row(c).Gap(8).Children(func() {
 				ui.TextInput(c, &v.draft.DefaultExtractFolder).
-					Placeholder(i18n.S("留空：解压到压缩包所在位置", "Leave empty: extract beside archive")).
+					Placeholder(i18n.S("留空：压缩包同目录", "Blank: beside archive")).
 					Grow(1).MinWidth(0).
 					Label(i18n.S("默认解压目录", "Default Extract Folder")).
 					Border(0, ui.Transparent).FocusRing(false)
-				ui.Button(c, i18n.S("浏览…", "Browse…")).Shrink(0).OnClick(func() {
+				pureui.IconButton(c, pureui.IconFolder, i18n.S("浏览…", "Browse…"), i18n.S("选择默认解压目录", "Select default extract folder"), false, false, pal).Shrink(0).OnClick(func() {
 					if v.headless() {
 						return
 					}
@@ -182,11 +185,11 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 							}
 						})
 					}()
-				}).Border(0, ui.Transparent)
+				})
 				if !v.headless() && strings.TrimSpace(v.draft.DefaultExtractFolder) != "" {
-					ui.Button(c, i18n.S("打开目录", "Open Folder")).Shrink(0).OnClick(func() {
+					pureui.IconButton(c, pureui.IconExternalLink, i18n.S("打开目录", "Open Folder"), i18n.S("打开目录", "Open folder"), false, false, pal).Shrink(0).OnClick(func() {
 						_ = mygo.Shell.OpenPath(strings.TrimSpace(v.draft.DefaultExtractFolder))
-					}).Border(0, ui.Transparent)
+					})
 				}
 			})
 		})
@@ -200,11 +203,11 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 		})
 		ui.Divider(c)
 		pureui.SettingRow(c, i18n.S("PureZip 压缩管理器", "PureZip Archive Manager"), "", pal, func() {
-			ui.Button(c, i18n.S("打开 PureZip 压缩管理器", "Open Archive Manager")).OnClick(func() {
+			pureui.IconButton(c, pureui.IconExternalLink, i18n.S("打开 PureZip 压缩管理器", "Open Archive Manager"), i18n.S("打开 PureZip 压缩管理器", "Open Archive Manager"), false, false, pal).OnClick(func() {
 				if !v.headless() {
 					v.plugin.OpenZipManager("")
 				}
-			}).Border(0, ui.Transparent)
+			})
 		})
 	})
 
@@ -217,7 +220,15 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			}
 		})
 		ui.Row(c).Gap(8).Wrap().Children(func() {
-			ui.Button(c, i18n.S("注册右键菜单", "Register Context Menu")).OnClick(func() {
+			ctxBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).
+				Label(i18n.S("注册右键菜单", "Register Context Menu")).
+				Tooltip(i18n.S("添加资源管理器级联压缩/解压菜单", "Add Explorer context menu submenu")).
+				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+			ctxBtn.Children(func() {
+				ui.Icon(c, pureui.IconPlus).Size(13, 13).TextColor(pal.TextSecondary)
+				ui.Text(c, i18n.S("注册右键菜单", "Register")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+			})
+			ctxBtn.OnClick(func() {
 				if !v.headless() {
 					if err := zipshell.RegisterContextMenu(); err != nil {
 						v.status = i18n.F("注册右键菜单失败: %v", "Failed to register context menu: %v", err)
@@ -227,8 +238,8 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 						c.Toast(i18n.S("已注册右键菜单", "Context menu registered"))
 					}
 				}
-			}).Border(0, ui.Transparent)
-			ui.Button(c, i18n.S("移除右键菜单", "Remove Context Menu")).OnClick(func() {
+			})
+			pureui.IconButton(c, pureui.IconTrash, i18n.S("移除右键菜单", "Remove Context Menu"), i18n.S("移除右键菜单", "Remove context menu"), false, true, pal).OnClick(func() {
 				if !v.headless() {
 					if err := zipshell.UnregisterContextMenu(); err != nil {
 						v.status = i18n.F("移除右键菜单失败: %v", "Failed to remove context menu: %v", err)
@@ -238,7 +249,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 						c.Toast(i18n.S("已移除右键菜单", "Context menu removed"))
 					}
 				}
-			}).Border(0, ui.Transparent)
+			})
 		})
 		ui.Divider(c)
 		pureui.SettingRowTip(c, i18n.S("压缩文件关联状态", "File Association Status"), i18n.S("将 zip、7z、rar、tar 等格式加入系统“打开方式”与默认应用", "Registers zip, 7z, rar, tar, and more in Windows Open With & Default Apps"), pal, func() {
@@ -249,7 +260,15 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			}
 		})
 		ui.Row(c).Gap(8).Wrap().Children(func() {
-			ui.Button(c, i18n.S("加入“打开方式”列表", "Add to Open With List")).OnClick(func() {
+			assocBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).
+				Label(i18n.S("加入“打开方式”列表", "Add to Open With List")).
+				Tooltip(i18n.S("将 13 种压缩格式加入系统打开方式", "Add 13 archive formats to Windows Open With")).
+				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+			assocBtn.Children(func() {
+				ui.Icon(c, pureui.IconPlus).Size(13, 13).TextColor(pal.TextSecondary)
+				ui.Text(c, i18n.S("注册打开方式", "Register")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+			})
+			assocBtn.OnClick(func() {
 				if !v.headless() {
 					if err := zipshell.RegisterFileAssoc(); err != nil {
 						v.status = i18n.F("注册压缩关联失败: %v", "Failed to register file associations: %v", err)
@@ -259,8 +278,8 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 						c.Toast(i18n.S("已加入打开方式列表", "Added to Open With list"))
 					}
 				}
-			}).Border(0, ui.Transparent)
-			ui.Button(c, i18n.S("移除文件关联", "Remove Associations")).OnClick(func() {
+			})
+			pureui.IconButton(c, pureui.IconTrash, i18n.S("移除文件关联", "Remove Associations"), i18n.S("移除文件关联", "Remove file associations"), false, true, pal).OnClick(func() {
 				if !v.headless() {
 					if err := zipshell.UnregisterFileAssoc(); err != nil {
 						v.status = i18n.F("移除压缩关联失败: %v", "Failed to remove file associations: %v", err)
@@ -270,8 +289,8 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 						c.Toast(i18n.S("已移除压缩文件关联", "Removed file associations"))
 					}
 				}
-			}).Border(0, ui.Transparent)
-			ui.Button(c, i18n.S("打开系统默认应用设置", "Open Windows Default Apps")).OnClick(func() {
+			})
+			pureui.IconButton(c, pureui.IconExternalLink, i18n.S("打开系统默认应用设置", "Open Windows Default Apps"), i18n.S("打开系统默认应用设置", "Open Windows Default Apps"), false, false, pal).OnClick(func() {
 				if !v.headless() {
 					if !zipshell.FileAssocRegistered() {
 						if err := zipshell.RegisterFileAssoc(); err == nil {
@@ -280,7 +299,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 					}
 					_ = mygo.Shell.OpenExternal(zipshell.DefaultAppsURI)
 				}
-			}).Border(0, ui.Transparent)
+			})
 		})
 		if v.status != "" {
 			ui.Text(c, v.status).FontSize(11.5).TextColor(pal.TextMuted)

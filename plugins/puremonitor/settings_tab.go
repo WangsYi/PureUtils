@@ -403,16 +403,16 @@ func (v *settingsTabView) renderDisplayCard(c *ui.Context, pal pureui.Palette) {
 		ui.Divider(c)
 		pureui.SettingBlockTip(c, i18n.S("任务栏显示模式", "Taskbar Integration Mode"), i18n.S("自动模式在 Win11 使用置顶分层锚定、Win10 使用原生子窗口嵌入", "Auto uses Topmost overlay anchoring on Win11 and child embedding on Win10"), pal, func() {
 			ui.Segmented(c, &v.tbModeIdx,
-				i18n.S("自动（推荐）", "Auto"),
-				i18n.S("置顶浮层", "Overlay"),
-				i18n.S("原生嵌入", "Embed"),
+				i18n.S("自动", "Auto"),
+				i18n.S("浮层", "Overlay"),
+				i18n.S("嵌入", "Embed"),
 			).Label(i18n.S("任务栏显示模式", "Taskbar mode"))
 		})
 		ui.Divider(c)
 		pureui.SettingBlock(c, i18n.S("任务栏位置与排版", "Taskbar Alignment & Layout"), "", pal, func() {
 			ui.Row(c).Gap(8).Wrap().Children(func() {
-				ui.Segmented(c, &v.tbAlignIdx, i18n.S("托盘左侧", "Right (Near Tray)"), i18n.S("任务栏左侧", "Left")).Label(i18n.S("任务栏对齐", "Taskbar alignment"))
-				ui.Segmented(c, &v.tbLayoutIdx, i18n.S("双行紧凑", "2-Row Compact"), i18n.S("单行横排", "Single Row")).Label(i18n.S("任务栏排版", "Taskbar layout"))
+				ui.Segmented(c, &v.tbAlignIdx, i18n.S("靠右", "Right"), i18n.S("靠左", "Left")).Label(i18n.S("任务栏对齐", "Taskbar alignment"))
+				ui.Segmented(c, &v.tbLayoutIdx, i18n.S("双行", "2-Row"), i18n.S("单行", "1-Row")).Label(i18n.S("任务栏排版", "Taskbar layout"))
 			})
 		})
 		ui.Divider(c)
@@ -481,7 +481,7 @@ func (v *settingsTabView) renderMetricsAndThresholdsCard(c *ui.Context, pal pure
 		ui.Divider(c)
 		pureui.SettingBlockTip(
 			c,
-			i18n.S("收起竖线栏液位指标（最多 2 项）", "Collapsed Bar Level Metrics (Max 2)"),
+			i18n.S("收起液位指标", "Collapsed Bar Metrics"),
 			i18n.S("悬浮窗收起后，左/右（贴顶时上/下）两条动态液位条对应的实时指标；若未单独修改且悬浮窗仅选了网速，会自动切换为下行/上行网速", "Up to 2 live metrics mapped to the left/right (or top/bottom) dynamic level bars when collapsed; auto-adapts to Net Down/Up when floating metrics only track network"),
 			pal,
 			func() {
@@ -653,21 +653,24 @@ func (v *settingsTabView) renderRuleListBlock(c *ui.Context, pal pureui.Palette,
 		})
 		ui.Row(c).Gap(8).FillWidth().Children(func() {
 			ui.TextInput(c, input).Placeholder(placeholder).Grow(1).MinWidth(0).Label(title).Border(0, ui.Transparent).FocusRing(false)
-			ui.Button(c, i18n.S("添加", "Add")).Shrink(0).OnClick(func() {
+			pureui.IconButton(c, pureui.IconPlus, i18n.S("添加", "Add"), i18n.S("添加规则", "Add rule"), false, false, pal).Shrink(0).OnClick(func() {
 				norm := normalizeRuleName(*input)
 				if norm != "" {
 					*list = appendUnique(*list, norm)
 					*input = ""
 				}
-			}).Border(0, ui.Transparent)
+			})
 		})
 		if len(*list) > 0 {
 			ui.Row(c).Gap(6).Wrap().Children(func() {
 				for _, item := range *list {
 					proc := item
-					b := ui.ButtonBase(c).Padding(3, 8).Radius(999).Background(pal.ControlBg).Border(1, pal.Border).Label(proc + " ×")
+					b := ui.ButtonBase(c).Padding(3, 8).Radius(999).Gap(4).AlignItems(ui.Center).
+						Background(pal.ControlBg).Border(1, pal.Border).Label(proc + " ×").
+						Tooltip(i18n.S("移除此规则", "Remove rule"))
 					b.Children(func() {
-						ui.Text(c, proc+" ×").FontSize(11).SingleLine().TextColor(pal.TextSecondary)
+						ui.Text(c, proc).FontSize(11).SingleLine().TextColor(pal.TextSecondary)
+						ui.Icon(c, pureui.IconClose).Size(10, 10).TextColor(pal.TextMuted)
 					})
 					if b.Clicked() {
 						*list = removeFromList(*list, proc)
@@ -692,7 +695,7 @@ func (v *settingsTabView) renderPawnIOCard(c *ui.Context, pal pureui.Palette) {
 			ui.Switch(c, &v.draft.PawnIOEnabled).Label(i18n.S("开关：启用 PawnIO 传感器", "Toggle: PawnIO CPU sensors"))
 		})
 		ui.Divider(c)
-		pureui.SettingRow(c, i18n.S("扩展状态", "Extension Status"), st.SensorDir, pal, func() {
+		pureui.SettingRowTip(c, i18n.S("扩展状态", "Extension Status"), st.SensorDir, pal, func() {
 			ui.Row(c).Gap(6).Wrap().Children(func() {
 				switch {
 				case st.DriverInstalled && !st.ModulesReady:
@@ -762,11 +765,11 @@ func (v *settingsTabView) renderPawnIOCard(c *ui.Context, pal pureui.Palette) {
 		if !prog.Active || !prog.Installing {
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				if prog.Active {
-					ui.Button(c, i18n.S("取消下载", "Cancel Download")).OnClick(func() {
+					pureui.IconButton(c, pureui.IconXCircle, i18n.S("取消下载", "Cancel Download"), i18n.S("取消下载", "Cancel download"), false, true, pal).OnClick(func() {
 						if v.sensorMgr != nil {
 							v.sensorMgr.CancelDownload()
 						}
-					}).Border(0, ui.Transparent)
+					})
 				} else {
 					switch {
 					case st.DriverInstalled && st.ModulesReady:
@@ -829,19 +832,19 @@ func (v *settingsTabView) renderPawnIOCard(c *ui.Context, pal pureui.Palette) {
 							}).Border(0, ui.Transparent)
 						}
 					}
-					ui.Button(c, i18n.S("从本地导入…", "Import Local…")).OnClick(func() {
+					pureui.IconButton(c, pureui.IconUpload, i18n.S("从本地导入…", "Import Local…"), i18n.S("从本地导入 PawnIO 文件…", "Import local PawnIO asset…"), false, false, pal).OnClick(func() {
 						if !v.headless() && v.sensorMgr != nil {
 							v.importLocalSensorFile(c)
 						}
-					}).Border(0, ui.Transparent)
+					})
 					if st.SetupDownloaded || st.ModulesReady {
-						ui.Button(c, i18n.S("移除本地文件", "Remove Local Files")).OnClick(func() {
+						pureui.IconButton(c, pureui.IconTrash, i18n.S("移除本地文件", "Remove Local Files"), i18n.S("移除本地传感器扩展文件", "Remove local sensor extension files"), false, true, pal).OnClick(func() {
 							if v.sensorMgr != nil {
 								_ = v.sensorMgr.RemoveLocalFiles()
 								v.status = i18n.S("已移除本地传感器扩展文件", "Removed local sensor extension files")
 								v.invalidate()
 							}
-						}).Border(0, ui.Transparent)
+						})
 					}
 				}
 			})

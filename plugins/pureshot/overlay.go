@@ -431,13 +431,13 @@ func (s *captureSession) guidePill(c *ui.Context, pal pureui.Palette) {
 		return
 	}
 	icon := pureui.IconCrop
-	guideText := i18n.S("拖拽框选区域 · 单击选中窗口 · 双击完成", "Drag to select · Click window · Double-click to finish")
+	guideText := i18n.S("拖拽框选 · 单击窗口 · 双击完成", "Drag region · Click window · Dbl-click finish")
 	if s.pickMode == pickModeScroll {
 		icon = pureui.IconScrollLong
-		guideText = i18n.S("拖拽或单击选中要滚动长截图的区域", "Drag or click a region to start scrolling capture")
+		guideText = i18n.S("拖拽或单击选中滚动区域", "Drag or click region to scroll")
 	} else if s.pickMode == pickModeOCR {
 		icon = pureui.IconScanText
-		guideText = i18n.S("拖拽框选或单击窗口以提取文字 (OCR)", "Drag a region or click a window to extract text (OCR)")
+		guideText = i18n.S("拖拽框选或单击窗口以 OCR", "Drag region or click window for OCR")
 	}
 	ui.Row(c).Absolute().Top(mon.Y + 16).Left(mon.X).Width(mon.W).Justify(ui.Center).PassThrough().Children(func() {
 		pillRow := ui.Row(c).Padding(7, 14).Gap(8).Radius(999).AlignItems(ui.Center).
@@ -453,9 +453,6 @@ func (s *captureSession) guidePill(c *ui.Context, pal pureui.Palette) {
 			})
 			ui.Text(c, guideText).
 				FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudText)
-			ui.Box(c).Width(1).Height(12).Background(pal.HudDivider)
-			pureui.HudKeycap(c, "C", pal)
-			ui.Text(c, i18n.S("复制色值", "Copy Color")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudMuted)
 			ui.Box(c).Width(1).Height(12).Background(pal.HudDivider)
 			pureui.HudKeycap(c, "Esc", pal)
 			ui.Text(c, i18n.S("退出", "Exit")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.HudMuted)
@@ -1886,7 +1883,7 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 						})
 					}
 				})
-				s.toggleChip(c, nil, i18n.S("文字背景", "Text BG"), s.textHasBg, pal, func() {
+				s.toggleChip(c, pureui.IconTextBg, i18n.S("文字背景", "Text BG"), s.textHasBg, pal, func() {
 					s.textHasBg = !s.textHasBg
 					s.invalidate()
 				})
@@ -1911,11 +1908,8 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 			ui.Spacer(c)
 
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				defLabel := captureActionLabel(s.plugin.Config().Capture.DefaultAction)
 				telemetry := fmt.Sprintf("#%02X%02X%02X · %.0fpx", s.color.R(), s.color.G(), s.color.B(), s.thickness)
 				ui.Text(c, telemetry).FontSize(10).FontWeight(500).SingleLine().TextColor(pal.HudMuted)
-				pureui.HudKeycap(c, "Enter", pal)
-				ui.Text(c, i18n.S("双击 · ", "Dbl-click · ")+defLabel).FontSize(10).FontWeight(500).SingleLine().TextColor(pal.HudMuted)
 			})
 		})
 	})
@@ -1926,7 +1920,7 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 }
 
 func (s *captureSession) toggleChip(c *ui.Context, icon *ui.SVG, label string, on bool, pal pureui.Palette, fn func()) {
-	b := ui.ButtonBase(c).Padding(4, 8).Radius(7).Gap(4).AlignItems(ui.Center).Label(label)
+	b := ui.ButtonBase(c).Size(24, 24).Radius(7).Center().Label(label).Tooltip(label)
 	bg := pal.HudWell
 	fg := pal.HudText
 	if on {
@@ -1938,9 +1932,10 @@ func (s *captureSession) toggleChip(c *ui.Context, icon *ui.SVG, label string, o
 	b.Background(bg)
 	b.Children(func() {
 		if icon != nil {
-			ui.Icon(c, icon).Size(12, 12).TextColor(fg)
+			ui.Icon(c, icon).Size(13, 13).TextColor(fg)
+		} else {
+			ui.Text(c, label).FontSize(10.5).FontWeight(500).SingleLine().TextColor(fg)
 		}
-		ui.Text(c, label).FontSize(11).FontWeight(500).SingleLine().TextColor(fg)
 	})
 	b.OnClick(fn)
 }

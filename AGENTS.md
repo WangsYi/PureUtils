@@ -18,6 +18,9 @@ All UI windows, dialogs, floating toolbars, settings views, and panels across Pu
   - Full-screen frozen screen-capture / picker overlays (`PureShot` overlay, `PureRecord` region/window picker) and pure raw media/pin canvases may keep opaque media/dim canvases, while all independent tool windows, floating bars, dialogs, and panels must use Mica.
 - **UI & Layout Testing**:
   - Every UI layout test must cover both `tt.SetVibrancy(true)` (Dark & Light Mica) and `tt.SetVibrancy(false)`, calling `tt.Advance(500 * time.Millisecond)` after theme/state transitions when rendering or asserting visual screenshots.
+- **Icon-First & Low Cognitive Load (All UI Surfaces)**:
+  - Control representation priority: **Pure Icon > Icon + Tooltip > Icon + Text > Text**. Prefer icon buttons (with accessible `.Label(...)` and concise `.Tooltip(...)` including shortcuts) for standard/toolbar/action controls; reserve text labels for genuinely ambiguous actions or primary commit CTAs.
+  - Across **every** UI surface (not just primary views — also settings tabs, dialogs, cards, and popovers), keep visible text concise and focused on what matters most. Detailed descriptions must always live in a secondary layer (such as `Tooltip` / `SettingRowTip` / `SettingBlockTip` / `InfoTip` / expandable details) and appear only when the concise UI alone cannot make the meaning clear.
 
 ## 2. Architecture, Build & Safety Constraints
 

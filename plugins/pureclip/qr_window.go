@@ -369,9 +369,6 @@ func (w *qrWindow) view(c *ui.Context) {
 							} else {
 								pureui.PillBadge(c, i18n.S("原文预览", "Source"), pal.TextSecondary, pal.ControlBg)
 							}
-							ui.Spacer(c)
-							ui.Text(c, i18n.F("%d / %d 字节", "%d / %d bytes", w.byteSize, qr.MaxEncodeBytes)).
-								FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
 						})
 						ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 							ui.Text(c, w.content).FontSize(12).LineHeight(1.48).TextColor(pal.Text)
@@ -394,18 +391,39 @@ func (w *qrWindow) view(c *ui.Context) {
 				ui.PrimaryButton(c, i18n.S("关闭", "Close")).Height(30).FontSize(12).OnClick(w.closeWindow)
 				return
 			}
+			copiedText := w.copiedKind == "text" && !w.copiedAt.IsZero() && time.Since(w.copiedAt) < 1500*time.Millisecond
+			textIcon := pureui.IconCopy
 			textLabel := i18n.S("复制原文", "Copy Text")
-			if w.copiedKind == "text" && !w.copiedAt.IsZero() && time.Since(w.copiedAt) < 1500*time.Millisecond {
+			if copiedText {
+				textIcon = pureui.IconCheck
 				textLabel = i18n.S("已复制", "Copied")
 			}
-			ui.Button(c, textLabel).Height(30).FontSize(11.5).OnClick(w.copyText).Border(0, ui.Transparent)
-			ui.Button(c, i18n.S("保存 PNG…", "Save PNG…")).Height(30).FontSize(11.5).OnClick(w.savePNG).Border(0, ui.Transparent)
+			pureui.IconButton(c, textIcon, textLabel, textLabel, copiedText, false, pal).Size(30, 30).OnClick(w.copyText)
+			pureui.IconButton(c, pureui.IconSave, i18n.S("保存 PNG…", "Save PNG…"), i18n.S("保存二维码为 PNG (Ctrl+S)", "Save QR code as PNG (Ctrl+S)"), false, false, pal).
+				Size(30, 30).OnClick(w.savePNG)
 			ui.Spacer(c)
+			copiedImg := w.copiedKind == "image" && !w.copiedAt.IsZero() && time.Since(w.copiedAt) < 1500*time.Millisecond
+			imgIcon := pureui.IconCopy
 			imgLabel := i18n.S("复制图片", "Copy Image")
-			if w.copiedKind == "image" && !w.copiedAt.IsZero() && time.Since(w.copiedAt) < 1500*time.Millisecond {
+			if copiedImg {
+				imgIcon = pureui.IconCheck
 				imgLabel = i18n.S("已复制", "Copied")
 			}
-			ui.PrimaryButton(c, imgLabel).Height(30).FontSize(11.5).OnClick(w.copyImage)
+			copyImgBtn := ui.ButtonBase(c).Height(30).Padding(0, 14).Radius(8).Gap(5).Center().
+				Label(imgLabel).
+				Tooltip(i18n.S("复制二维码图片 (Ctrl+C)", "Copy QR image (Ctrl+C)"))
+			if copyImgBtn.Pressed() {
+				copyImgBtn.Background(pal.AccentPressed)
+			} else if copyImgBtn.Hovered() {
+				copyImgBtn.Gradient(pal.AccentHover, pal.Accent, 135)
+			} else {
+				copyImgBtn.Gradient(pal.Accent, pal.AccentEnd, 135)
+			}
+			copyImgBtn.Children(func() {
+				ui.Icon(c, imgIcon).Size(13, 13).TextColor(pal.AccentText)
+				ui.Text(c, imgLabel).FontSize(11.5).FontWeight(600).SingleLine().TextColor(pal.AccentText)
+			})
+			copyImgBtn.OnClick(w.copyImage)
 		})
 	})
 }

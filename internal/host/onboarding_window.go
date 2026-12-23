@@ -231,14 +231,14 @@ func buildOnboardingSteps() []onboardingStep {
 			id:    "features",
 			label: i18n.S("功能一览", "Features"),
 			title: i18n.S("核心工具，开箱即用", "Essential Tools, Ready to Go"),
-			sub:   i18n.S("随时按快捷键唤起；截图与录屏通知由应用内原生弹窗接管，点击直达文件", "Summon anytime with hotkeys; click in-app completion toasts to jump straight to files"),
+			sub:   i18n.S("按快捷键随时唤起，通知点击直达文件", "Launch via hotkeys; click notifications to open files"),
 			icon:  pureui.IconLayers,
 		},
 		{
 			id:       "paths",
 			label:    i18n.S("保存路径", "Folders"),
 			title:    i18n.S("设置默认保存位置", "Choose Default Save Folders"),
-			sub:      i18n.S("自定义截图、录屏与解压目录；留空项将默认保存在原文件同目录", "Customize default folders; leave optional entries blank to save beside source files"),
+			sub:      i18n.S("留空项默认保存在原文件同目录", "Blank entries save beside the source file"),
 			icon:     pureui.IconFolder,
 			category: purekit.SetupCategoryPaths,
 		},
@@ -246,7 +246,7 @@ func buildOnboardingSteps() []onboardingStep {
 			id:       "components",
 			label:    i18n.S("扩展组件", "Engines"),
 			title:    i18n.S("按需获取增强组件", "Optional Enhancement Engines"),
-			sub:      i18n.S("基础功能零等待开箱即用；以下扩展均默认通过镜像加速源按需下载", "Core features work right away; optional engines download via accelerated mirrors on demand"),
+			sub:      i18n.S("核心功能开箱即用，扩展按需下载", "Core works instantly; optional engines download on demand"),
 			icon:     pureui.IconDownload,
 			category: purekit.SetupCategoryComponents,
 		},
@@ -254,7 +254,7 @@ func buildOnboardingSteps() []onboardingStep {
 			id:    "integration",
 			label: i18n.S("权限与集成", "System"),
 			title: i18n.S("权限服务与系统集成", "Permissions & Explorer Integration"),
-			sub:   i18n.S("按需开启全盘秒搜、跨权限热键、右键菜单与文件关联，随时可在设置中调整", "Enable full-disk search, admin hotkeys, context menus & file types — changeable anytime"),
+			sub:   i18n.S("按需开启系统集成，随时可在设置中调整", "Enable integrations on demand; adjust anytime in Settings"),
 			icon:  pureui.IconShield,
 		},
 	}
@@ -655,8 +655,9 @@ func (v *onboardingView) view(c *ui.Context) {
 	ui.Column(c).Fill().Background(pal.Bg).Children(func() {
 		pureui.WindowTitleBar(c, pal, pureui.IconCompass, pal.Accent, pal.AccentEnd,
 			"PureUtils", core.ShortVersion(core.AppVersion), 40, func() {
-				ui.Button(c.Key("open-full-settings"), i18n.S("完整设置", "Settings")).
-					Height(26).Padding(0, 10).Border(0, ui.Transparent).OnClick(func() {
+				pureui.IconButton(c.Key("open-full-settings"), pureui.IconSettings,
+					i18n.S("完整设置", "Settings"), i18n.S("打开完整设置", "Open full settings"),
+					false, false, pal).Size(26, 26).OnClick(func() {
 					v.flushDirtyPathDrafts()
 					v.app.ShowSettings("")
 				})
@@ -1114,8 +1115,9 @@ func (v *onboardingView) renderPathsStep(
 		ui.Icon(c, pureui.IconFolder).Size(13, 13).TextColor(pal.TextMuted).Shrink(0)
 		ui.Text(c, i18n.S("应用数据目录：", "App data folder: ")+v.app.Paths().Home).
 			FontSize(11.5).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0)
-		ui.Button(c.Key("open-app-data-dir"), i18n.S("打开目录", "Open Folder")).
-			Height(26).Padding(0, 10).Border(0, ui.Transparent).Shrink(0).OnClick(func() {
+		pureui.IconButton(c.Key("open-app-data-dir"), pureui.IconFolder,
+			i18n.S("打开目录", "Open Folder"), i18n.S("打开应用数据目录", "Open app data folder"),
+			false, false, pal).Size(26, 26).Shrink(0).OnClick(func() {
 			if !v.app.headless {
 				_ = os.MkdirAll(v.app.Paths().Home, 0o755)
 				_ = mygo.Shell.OpenPath(v.app.Paths().Home)
@@ -1258,7 +1260,9 @@ func (v *onboardingView) renderPathItemRow(c *ui.Context, pal pureui.Palette, it
 			if ph := strings.TrimSpace(pc.Placeholder); ph != "" {
 				ti.Placeholder(ph)
 			}
-			ui.Button(c.Key(item.ID+"-browse-path"), i18n.S("选择", "Browse")).Height(28).Padding(0, 10).Shrink(0).OnClick(func() {
+			pureui.IconButton(c.Key(item.ID+"-browse-path"), pureui.IconFolder,
+				i18n.S("选择", "Browse"), i18n.S("选择目录", "Browse folder"),
+				false, false, pal).Size(28, 28).Shrink(0).OnClick(func() {
 				if v.app.headless {
 					return
 				}
@@ -1290,17 +1294,21 @@ func (v *onboardingView) renderPathItemRow(c *ui.Context, pal pureui.Palette, it
 						}
 					})
 				}()
-			}).Border(0, ui.Transparent)
+			})
 			if notDefault {
-				ui.Button(c.Key(item.ID+"-reset-path"), i18n.S("重置", "Reset")).Height(28).Padding(0, 10).Shrink(0).OnClick(func() {
+				pureui.IconButton(c.Key(item.ID+"-reset-path"), pureui.IconRotateCcw,
+					i18n.S("重置", "Reset"), i18n.S("恢复默认目录", "Reset to default folder"),
+					false, false, pal).Size(28, 28).Shrink(0).OnClick(func() {
 					v.applyPathAndReport(item, pc.Default)
-				}).Border(0, ui.Transparent)
+				})
 			}
 			if !v.app.headless && effDir != "" {
-				ui.Button(c.Key(item.ID+"-open-path"), i18n.S("打开", "Open")).Height(28).Padding(0, 10).Shrink(0).OnClick(func() {
+				pureui.IconButton(c.Key(item.ID+"-open-path"), pureui.IconExternalLink,
+					i18n.S("打开", "Open"), i18n.S("打开目录", "Open folder"),
+					false, false, pal).Size(28, 28).Shrink(0).OnClick(func() {
 					_ = os.MkdirAll(effDir, 0o755)
 					_ = mygo.Shell.OpenPath(effDir)
-				}).Border(0, ui.Transparent)
+				})
 			}
 		})
 
@@ -1429,19 +1437,23 @@ func (v *onboardingView) footerBar(c *ui.Context, pal pureui.Palette, stepIdx, s
 			if status != "" {
 				ui.Text(c, status).FontSize(11.5).SingleLine().TextColor(pal.TextSecondary).ContentTransition(ui.ContentTransition{})
 			} else {
-				ui.Text(c, i18n.F("已就绪 %d / %d · 可随时在托盘重新打开", "%d / %d ready · Reopen anytime from tray", readyCount, totalCount)).
-					FontSize(11.5).SingleLine().TextColor(pal.TextMuted).ContentTransition(ui.ContentTransition{})
+				ui.Text(c, i18n.F("已就绪 %d / %d", "%d / %d ready", readyCount, totalCount)).
+					FontSize(11.5).SingleLine().TextColor(pal.TextMuted).
+					Tooltip(i18n.S("可随时在托盘重新打开", "Reopen anytime from tray")).
+					ContentTransition(ui.ContentTransition{})
 			}
 		})
 
 		if stepIdx >= 2 {
-			ui.Button(c.Key("footer-refresh"), i18n.S("刷新", "Refresh")).Shrink(0).OnClick(func() {
+			pureui.IconButton(c.Key("footer-refresh"), pureui.IconRefreshCw,
+				i18n.S("刷新", "Refresh"), i18n.S("刷新状态", "Refresh status"),
+				false, false, pal).Size(28, 28).Shrink(0).OnClick(func() {
 				v.refreshItems()
 				v.mu.Lock()
 				v.status = i18n.S("已刷新", "Refreshed")
 				v.mu.Unlock()
 				v.invalidate()
-			}).Border(0, ui.Transparent)
+			})
 		}
 
 		if stepIdx == 0 {

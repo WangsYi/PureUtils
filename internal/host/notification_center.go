@@ -629,6 +629,14 @@ func (t *toastItem) view(c *ui.Context) {
 							b.OnClick(func() {
 								t.triggerAction(act)
 							})
+						} else if act.ID == "show_folder" {
+							b := pureui.IconButton(c.Key(act.ID), pureui.IconFolder, act.Label, act.Label, false, false, pal).Size(26, 26).Radius(6)
+							if b.Hovered() {
+								anyHovered = true
+							}
+							b.OnClick(func() {
+								t.triggerAction(act)
+							})
 						} else {
 							b := ui.Button(c.Key(act.ID), act.Label).Height(26).Padding(0, 10).Border(0, ui.Transparent)
 							if b.Hovered() {

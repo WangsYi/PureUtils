@@ -29,8 +29,8 @@ func (p *Plugin) SetupGuideItems(onChange func()) []purekit.SetupGuideItem {
 
 	memMB := float64(st.ApproxMemBytes) / (1024.0 * 1024.0)
 	detail := i18n.S(
-		"安装约 2 MB 系统服务（仅一次 UAC），不安装也可用并会自动扫描常用目录。",
-		"Optional ~2 MB service (1 UAC prompt); user folders still scan automatically without it.",
+		"可选约 2 MB 服务（仅一次 UAC），不装也会扫描常用目录",
+		"Optional ~2 MB service (1 UAC); user folders scan without it",
 	)
 	if svcRunning || st.TotalFiles > 0 {
 		detail = i18n.F(

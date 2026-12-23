@@ -847,12 +847,9 @@ func (s *scrollSession) view(c *ui.Context) {
 
 		if note != "" {
 			ui.Text(c, note).FontSize(10).SingleLine().Shrink(1).MinWidth(0).TextColor(pal.Warning)
-		} else {
-			ui.Text(c, i18n.S("Esc 取消 · 可随时手动滚轮微调", "Esc cancel · Scroll manually anytime")).
-				FontSize(10).SingleLine().Shrink(1).MinWidth(0).TextColor(pal.TextMuted)
 		}
 
-		// Row 1: Pause/Resume + Copy + Save + Pin
+		// Single-row compact controls: Pause/Auto, Copy, Save, Pin, Finish, Cancel
 		pauseLabel := i18n.S("暂停", "Pause")
 		pauseIcon := pureui.IconPause
 		if st == scrollStateManual {
@@ -860,16 +857,18 @@ func (s *scrollSession) view(c *ui.Context) {
 			pauseIcon = pureui.IconPlay
 		}
 		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-			scrollPillBtn(c, pauseIcon, pauseLabel, pal, false, st == scrollStateMaxHeight, s.togglePause).Grow(1)
-			scrollPillBtn(c, pureui.IconCopy, i18n.S("复制", "Copy"), pal, false, false, func() { s.finish("copy") }).Grow(1)
-			scrollPillBtn(c, pureui.IconSave, i18n.S("保存", "Save"), pal, false, false, func() { s.finish("save") }).Grow(1)
-			scrollPillBtn(c, pureui.IconPin, i18n.S("贴图", "Pin"), pal, false, false, func() { s.finish("pin") }).Grow(1)
-		})
-
-		// Row 2: Done (Primary) + Cancel (Danger)
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			doneBtn := ui.ButtonBase(c).Height(28).Grow(1).Padding(0, 10).Radius(8).Gap(5).Center().
-				Label(i18n.S("完成", "Done"))
+			pureui.IconButton(c, pauseIcon, pauseLabel, pauseLabel, st == scrollStateManual, false, pal).
+				Size(28, 28).Disabled(st == scrollStateMaxHeight).OnClick(s.togglePause)
+			pureui.IconButton(c, pureui.IconCopy, i18n.S("复制", "Copy"), i18n.S("复制长图", "Copy image"), false, false, pal).
+				Size(28, 28).OnClick(func() { s.finish("copy") })
+			pureui.IconButton(c, pureui.IconSave, i18n.S("保存", "Save"), i18n.S("保存长图", "Save image"), false, false, pal).
+				Size(28, 28).OnClick(func() { s.finish("save") })
+			pureui.IconButton(c, pureui.IconPin, i18n.S("贴图", "Pin"), i18n.S("贴到桌面", "Pin to screen"), false, false, pal).
+				Size(28, 28).OnClick(func() { s.finish("pin") })
+			ui.Spacer(c)
+			doneBtn := ui.ButtonBase(c).Size(32, 28).Radius(8).Center().
+				Label(i18n.S("完成", "Done")).
+				Tooltip(i18n.S("完成滚动长截图", "Finish scrolling capture"))
 			if doneBtn.Pressed() {
 				doneBtn.Background(pal.AccentPressed)
 			} else if doneBtn.Hovered() {
@@ -878,12 +877,11 @@ func (s *scrollSession) view(c *ui.Context) {
 				doneBtn.Gradient(pal.Accent, pal.AccentEnd, 135)
 			}
 			doneBtn.Children(func() {
-				ui.Icon(c, pureui.IconCheck).Size(12, 12).TextColor(pal.AccentText)
-				ui.Text(c, i18n.S("完成截图", "Finish")).FontSize(11).FontWeight(600).SingleLine().TextColor(pal.AccentText)
+				ui.Icon(c, pureui.IconCheck).Size(14, 14).TextColor(pal.AccentText)
 			})
 			doneBtn.OnClick(func() { s.finish("done") })
-
-			scrollPillBtn(c, pureui.IconClose, i18n.S("取消", "Cancel"), pal, true, false, s.cancel)
+			pureui.IconButton(c, pureui.IconClose, i18n.S("取消", "Cancel"), i18n.S("取消 (Esc)", "Cancel (Esc)"), false, true, pal).
+				Size(28, 28).OnClick(s.cancel)
 		})
 	})
 }
@@ -901,38 +899,4 @@ func scrollStateMeta(st scrollState, pal pureui.Palette) (string, ui.Color) {
 	default:
 		return i18n.S("准备中", "Ready"), pal.TextMuted
 	}
-}
-
-func scrollPillBtn(c *ui.Context, icon *ui.SVG, label string, pal pureui.Palette, danger, disabled bool, fn func()) ui.Element {
-	b := ui.ButtonBase(c).Height(26).Padding(0, 7).Radius(7).Gap(4).Center().Label(label).
-		Border(1, pal.Border).Transition(pureui.HoverTransition)
-	bg := pal.ControlBg
-	fg := pal.Text
-	switch {
-	case disabled:
-		fg = pal.TextMuted
-	case danger && b.Pressed():
-		bg = pal.Danger.Alpha(0.28)
-		fg = pal.Danger
-		b.Border(1, pal.Danger.Alpha(0.5))
-	case danger && b.Hovered():
-		bg = pal.DangerSoft
-		fg = pal.Danger
-		b.Border(1, pal.Danger.Alpha(0.4))
-	case b.Pressed():
-		bg = pal.CardActive
-	case b.Hovered():
-		bg = pal.CardHover
-	}
-	b.Background(bg)
-	b.Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).Size(11, 11).TextColor(fg)
-		}
-		ui.Text(c, label).FontSize(10.5).FontWeight(500).SingleLine().TextColor(fg)
-	})
-	if !disabled && fn != nil {
-		b.OnClick(fn)
-	}
-	return b
 }

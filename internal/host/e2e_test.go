@@ -335,8 +335,11 @@ func TestE2ELauncherContextAcrossAllPluginsBilingual(t *testing.T) {
 		}
 		lt := ui.NewTester(lv.view, launcherWidth, launcherHeight)
 		lt.Frame()
-		if !lt.HasText(ctxHeading) || !lt.HasText(clearBtn) {
-			t.Fatalf("[%s] launcher missing context ribbon (%q/%q): %v", lang, ctxHeading, clearBtn, lt.Texts())
+		if !lt.HasText(ctxHeading) {
+			t.Fatalf("[%s] launcher missing context ribbon (%q): %v", lang, ctxHeading, lt.Texts())
+		}
+		if _, ok := lt.Find(clearBtn); !ok {
+			t.Fatalf("[%s] launcher missing clear context button (%q)", lang, clearBtn)
 		}
 		if len(lv.items) >= 2 {
 			lt.Key(0, ui.KeyDown)
@@ -354,7 +357,7 @@ func TestE2ELauncherContextAcrossAllPluginsBilingual(t *testing.T) {
 			t.Fatalf("[%s] click %s: %v", lang, clearBtn, err)
 		}
 		lt.Frame()
-		if lt.HasText(clearBtn) {
+		if _, ok := lt.Find(clearBtn); ok {
 			t.Fatalf("[%s] expected context cleared after clicking %s", lang, clearBtn)
 		}
 		lv.query = "settings"

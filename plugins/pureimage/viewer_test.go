@@ -283,7 +283,7 @@ func TestViewerHeadlessEmptyMenusToolbarAndPin(t *testing.T) {
 		t.Fatalf("click settings in empty state: %v", err)
 	}
 	tt.Frame()
-	if !v.settingsOpen || !tt.HasText("滚轮缩放（关闭则滚轮切换）") {
+	if !v.settingsOpen || !tt.HasText("滚轮缩放") {
 		t.Fatalf("settings flyout not open: %v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -529,7 +529,7 @@ func TestViewerContextMenuZHAndEN(t *testing.T) {
 	if !v.prefs.ShowDetails {
 		t.Fatal("expected ShowDetails=true")
 	}
-	choose("视图与缩放", "透明区域棋盘格")
+	choose("视图与缩放", "透明棋盘格")
 	if v.prefs.Checkerboard {
 		t.Fatal("expected Checkerboard=false after toggle")
 	}
@@ -577,7 +577,7 @@ func TestViewerContextMenuZHAndEN(t *testing.T) {
 	if v.prefs.Sort != "size" || !v.prefs.SortDesc {
 		t.Fatalf("Sort = (%q, %v)", v.prefs.Sort, v.prefs.SortDesc)
 	}
-	choose("排序", "包含子目录（递归）")
+	choose("排序", "包含子目录")
 	if !v.prefs.Recursive {
 		t.Fatal("expected Recursive=true")
 	}
@@ -614,7 +614,7 @@ func TestViewerContextMenuZHAndEN(t *testing.T) {
 	if !v.alwaysOnTop {
 		t.Fatal("expected alwaysOnTop=true")
 	}
-	choose("选项与设置", "滚轮缩放（关闭则滚轮切换）")
+	choose("选项与设置", "滚轮缩放")
 	choose("选项与设置", "预读数量", "预读 2 张")
 	if v.prefs.PreloadCount != 2 {
 		t.Fatalf("PreloadCount = %d, want 2", v.prefs.PreloadCount)

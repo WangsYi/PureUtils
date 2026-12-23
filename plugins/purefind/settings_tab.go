@@ -149,15 +149,15 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 		),
 		pal,
 		func() {
-			pureui.SettingRow(c, i18n.S("当前索引引擎", "Active Engine Mode"), i18n.F("已索引 %d 个文件 · %d 个目录（约 %.1f MB 内存）", "%d files & %d folders indexed (~%.1f MB RAM)", st.TotalFiles, st.TotalDirs, memMB), pal, func() {
+			pureui.SettingRowTip(c, i18n.S("当前索引引擎", "Active Engine Mode"), i18n.F("已索引 %d 个文件 · %d 个目录（约 %.1f MB 内存）", "%d files & %d folders indexed (~%.1f MB RAM)", st.TotalFiles, st.TotalDirs, memMB), pal, func() {
 				pureui.PillBadge(c, modeLabel, modeFG, modeBG)
 			})
 
-			ui.Row(c).Gap(8).Wrap().Children(func() {
+			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 				if !v.svcInstalled || !v.svcRunning {
-					btnLabel := i18n.S("安装并启动 NTFS 服务（推荐）", "Install & Start NTFS Service")
+					btnLabel := i18n.S("安装并启动 NTFS 服务", "Install & Start NTFS Service")
 					if v.svcInstalled {
-						btnLabel = i18n.S("启动 NTFS 索引服务", "Start NTFS Service")
+						btnLabel = i18n.S("启动 NTFS 服务", "Start NTFS Service")
 					}
 					ui.PrimaryButton(c, btnLabel).OnClick(func() {
 						if !v.headless() {
@@ -173,7 +173,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 					})
 				}
 				if v.svcInstalled {
-					ui.Button(c, i18n.S("卸载 NTFS 服务", "Uninstall NTFS Service")).OnClick(func() {
+					pureui.IconButton(c, pureui.IconTrash, i18n.S("卸载 NTFS 服务", "Uninstall NTFS Service"), i18n.S("卸载 PureUtilsUSN 服务", "Uninstall PureUtilsUSN service"), false, true, pal).OnClick(func() {
 						if !v.headless() {
 							go func() {
 								if err := v.plugin.UninstallUSNService(); err != nil {
@@ -184,10 +184,10 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 								}
 							}()
 						}
-					}).Border(0, ui.Transparent)
+					})
 				}
 				if st.Mode == engine.ModeUserFallback {
-					ui.Button(c, i18n.S("临时提权扫描 NTFS", "Start Elevated Helper")).OnClick(func() {
+					pureui.IconButton(c, pureui.IconShield, i18n.S("临时提权扫描 NTFS", "Start Elevated Helper"), i18n.S("临时提权扫描 NTFS 卷", "Start temporary elevated NTFS helper"), false, false, pal).OnClick(func() {
 						if !v.headless() {
 							go func() {
 								if err := v.plugin.StartElevatedHelper(); err != nil {
@@ -197,17 +197,17 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 								}
 							}()
 						}
-					}).Border(0, ui.Transparent)
+					})
 				}
-				ui.Button(c, i18n.S("立即重建索引", "Rebuild Index")).OnClick(func() {
+				pureui.IconButton(c, pureui.IconRefreshCw, i18n.S("立即重建索引", "Rebuild Index"), i18n.S("立即重建索引", "Rebuild index"), false, false, pal).OnClick(func() {
 					v.plugin.Reindex()
 					v.status = i18n.S("已触发后台重建索引", "Background reindex started")
-				}).Border(0, ui.Transparent)
-				ui.Button(c, i18n.S("打开搜索窗口", "Open Search Window")).OnClick(func() {
+				})
+				pureui.IconButton(c, pureui.IconExternalLink, i18n.S("打开搜索窗口", "Open Search Window"), i18n.S("打开搜索窗口", "Open search window"), false, false, pal).OnClick(func() {
 					if !v.headless() {
 						v.plugin.OpenSearch("")
 					}
-				}).Border(0, ui.Transparent)
+				})
 			})
 			if v.status != "" {
 				ui.Text(c, v.status).FontSize(11.5).TextColor(pal.TextMuted)
@@ -217,19 +217,19 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 
 	// 2. Scope & Matching Preferences Card
 	pureui.SettingCard(c, i18n.S("索引范围与检索选项", "Index Scope & Matching"), "", pal, func() {
-		pureui.SettingRow(c, i18n.S("启用 NTFS 卷快速索引", "Enable NTFS Volume Indexing"), i18n.S("连接本地服务或提权进程后秒级建库", "Uses PureUtilsUSN service or elevation when available"), pal, func() {
+		pureui.SettingRowTip(c, i18n.S("启用 NTFS 卷快速索引", "Enable NTFS Volume Indexing"), i18n.S("连接本地服务或提权进程后秒级建库", "Uses PureUtilsUSN service or elevation when available"), pal, func() {
 			ui.Switch(c, &v.draft.EnableNTFS).Label(i18n.S("开关：NTFS 快速索引", "Toggle: NTFS Indexing"))
 		})
 		ui.Divider(c)
-		pureui.SettingRow(c, i18n.S("支持中文拼音与首字母检索", "Pinyin & Initials Matching"), i18n.S("输入 jietu 或 jt 可匹配「截图」等中文文件名", "Match Chinese filenames via full Pinyin or initials"), pal, func() {
+		pureui.SettingRowTip(c, i18n.S("中文拼音与首字母检索", "Pinyin & Initials Matching"), i18n.S("输入 jietu 或 jt 可匹配「截图」等中文文件名", "Match Chinese filenames via full Pinyin or initials"), pal, func() {
 			ui.Switch(c, &v.draft.EnablePinyin).Label(i18n.S("开关：中文拼音检索", "Toggle: Pinyin Search"))
 		})
 		ui.Divider(c)
-		pureui.SettingRow(c, i18n.S("显示隐藏文件与系统文件夹", "Show Hidden & Dot Files"), "", pal, func() {
+		pureui.SettingRow(c, i18n.S("显示隐藏文件", "Show Hidden & Dot Files"), "", pal, func() {
 			ui.Switch(c, &v.draft.ShowHidden).Label(i18n.S("开关：显示隐藏文件", "Toggle: Show Hidden Files"))
 		})
 		ui.Divider(c)
-		pureui.SettingBlock(c, i18n.S("指定索引 NTFS 盘符（留空为全部固定磁盘）", "NTFS Drive Letters (blank = all fixed NTFS drives)"), i18n.S("以逗号分隔，例如 C, D, E", "Comma-separated drive letters, e.g. C, D"), pal, func() {
+		pureui.SettingBlockTip(c, i18n.S("索引 NTFS 盘符", "NTFS Drive Letters"), i18n.S("留空为全部固定磁盘；以逗号分隔，例如 C, D, E", "Blank = all fixed NTFS drives; comma-separated, e.g. C, D"), pal, func() {
 			ui.Box(c).FillWidth().Padding(4, 8).Radius(7).Background(pal.ControlBg).Border(1, pal.Border).Children(func() {
 				ui.TextInput(c, &v.volumesInput).
 					Placeholder(i18n.S("全部 NTFS 磁盘", "All fixed NTFS drives")).
@@ -239,7 +239,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			})
 		})
 		ui.Divider(c)
-		pureui.SettingBlock(c, i18n.S("额外监听目录（非 NTFS / 网络 / 自定义路径）", "Extra Indexed Folders (non-NTFS or custom paths)"), "", pal, func() {
+		pureui.SettingBlockTip(c, i18n.S("额外监听目录", "Extra Indexed Folders"), i18n.S("适用于非 NTFS、网络盘或自定义路径", "For non-NTFS, network, or custom paths"), pal, func() {
 			ui.Row(c).Gap(8).FillWidth().AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Grow(1).MinWidth(0).Padding(4, 8).Radius(7).Background(pal.ControlBg).Border(1, pal.Border).Children(func() {
 					ui.TextInput(c, &v.newFolderIn).
@@ -248,7 +248,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 						Label(i18n.S("添加目录路径", "Add folder path")).
 						Border(0, ui.Transparent).FocusRing(false)
 				})
-				ui.Button(c, i18n.S("添加", "Add")).OnClick(func() {
+				pureui.IconButton(c, pureui.IconPlus, i18n.S("添加", "Add"), i18n.S("添加监听目录", "Add folder"), false, false, pal).Shrink(0).OnClick(func() {
 					clean := strings.TrimSpace(v.newFolderIn)
 					if clean != "" {
 						clean = filepath.Clean(clean)
@@ -257,18 +257,19 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 						}
 						v.newFolderIn = ""
 					}
-				}).Border(0, ui.Transparent)
+				})
 			})
 			if len(v.draft.ExtraFolders) > 0 {
 				ui.Row(c).Gap(6).Wrap().FillWidth().Children(func() {
 					for i, folder := range v.draft.ExtraFolders {
 						idx := i
-						lbl := folder + " ×"
 						b := ui.ButtonBase(c.Key(fmt.Sprintf("ef-%d", idx))).
-							Padding(3, 8).Radius(6).Background(pal.CardBg).Border(1, pal.Border).
-							Label(lbl)
+							Padding(3, 8).Radius(6).Gap(4).AlignItems(ui.Center).
+							Background(pal.CardBg).Border(1, pal.Border).
+							Label(folder + " ×").Tooltip(i18n.S("移除此目录", "Remove folder"))
 						b.Children(func() {
-							ui.Text(c, lbl).FontSize(11).SingleLine().TextColor(pal.TextSecondary)
+							ui.Text(c, folder).FontSize(11).SingleLine().TextColor(pal.TextSecondary)
+							ui.Icon(c, pureui.IconClose).Size(10, 10).TextColor(pal.TextMuted)
 						})
 						b.OnClick(func() {
 							v.draft.ExtraFolders = append(v.draft.ExtraFolders[:idx], v.draft.ExtraFolders[idx+1:]...)
@@ -278,7 +279,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			}
 		})
 		ui.Divider(c)
-		pureui.SettingBlock(c, i18n.S("排除目录名", "Excluded Directory Names"), i18n.S("逗号分隔需跳过的目录（如 node_modules, .git, $recycle.bin）", "Comma-separated folder names skipped from indexing"), pal, func() {
+		pureui.SettingBlockTip(c, i18n.S("排除目录名", "Excluded Directory Names"), i18n.S("逗号分隔需跳过的目录（如 node_modules, .git, $recycle.bin）", "Comma-separated folder names skipped from indexing"), pal, func() {
 			ui.Box(c).FillWidth().Padding(4, 8).Radius(7).Background(pal.ControlBg).Border(1, pal.Border).Children(func() {
 				ui.TextInput(c, &v.excludeInput).
 					Placeholder("node_modules, .git, $recycle.bin").
@@ -292,27 +293,27 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 	// 3. Quick Launcher Integration Card
 	pureui.SettingCardTip(
 		c,
-		i18n.S("快捷启动器融合（Quick Launcher）", "Quick Launcher Integration"),
+		i18n.S("快捷启动器融合", "Quick Launcher Integration"),
 		i18n.F("独立搜索窗口快捷键：%s（可在「常规与外观 → 全局快捷键」中修改）", "Standalone window shortcut: %s (customizable under General → Global Hotkeys)", v.openHotkeyDisplay()),
 		pal,
 		func() {
-			pureui.SettingRow(c, i18n.S("在快捷启动器中展示搜索结果", "Include File & App Hits in Launcher"), i18n.S("输入关键词时异步融合高相关文件，输入 f 关键词可优先搜文件", "Asynchronously merges top hits on query; prefix with 'f ' to focus files"), pal, func() {
+			pureui.SettingRowTip(c, i18n.S("在快捷启动器中展示搜索结果", "Include File & App Hits in Launcher"), i18n.S("输入关键词时异步融合高相关文件，输入 f 关键词可优先搜文件", "Asynchronously merges top hits on query; prefix with 'f ' to focus files"), pal, func() {
 				ui.Switch(c, &v.draft.ShowInLauncher).Label(i18n.S("开关：融合快捷启动器", "Toggle: Launcher Integration"))
 			})
 			ui.Divider(c)
 			pureui.SettingRow(c, i18n.S("启动器最多返回条数", "Max Launcher File Results"), "", pal, func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Button(c, "-").Size(28, 28).OnClick(func() {
+					pureui.IconButton(c, pureui.IconMinus, i18n.S("减少", "Decrease"), i18n.S("减少条数", "Decrease"), false, false, pal).OnClick(func() {
 						if v.draft.LauncherMaxResults > 1 {
 							v.draft.LauncherMaxResults--
 						}
-					}).Border(0, ui.Transparent)
+					})
 					ui.Text(c, fmt.Sprintf("%d", v.draft.LauncherMaxResults)).FontSize(13).FontWeight(600).Width(28).TextAlign(ui.Center).TextColor(pal.Text)
-					ui.Button(c, "+").Size(28, 28).OnClick(func() {
+					pureui.IconButton(c, pureui.IconPlus, i18n.S("增加", "Increase"), i18n.S("增加条数", "Increase"), false, false, pal).OnClick(func() {
 						if v.draft.LauncherMaxResults < 15 {
 							v.draft.LauncherMaxResults++
 						}
-					}).Border(0, ui.Transparent)
+					})
 				})
 			})
 		},

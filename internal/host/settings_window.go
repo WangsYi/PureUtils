@@ -459,7 +459,7 @@ func (h *settingsView) bottomSaveBar(c *ui.Context, pal pureui.Palette) {
 					ui.Text(c, h.recordingErr).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Danger).ContentTransition(ui.ContentTransition{})
 				} else {
 					ui.Box(c).Size(7, 7).Radius(3.5).Background(pal.Accent).Shrink(0)
-					ui.Text(c, i18n.S("录制中…请按下组合键（按 Esc 取消）", "Recording… press a key combination (Esc to cancel)")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Accent).ContentTransition(ui.ContentTransition{})
+					ui.Text(c, i18n.S("录制中 · 按下组合键 · Esc 取消", "Recording · Press shortcut · Esc to cancel")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Accent).ContentTransition(ui.ContentTransition{})
 				}
 			case dirty:
 				if h.statusIsRecorded && h.status != "" {
@@ -471,8 +471,6 @@ func (h *settingsView) bottomSaveBar(c *ui.Context, pal pureui.Palette) {
 				}
 			case h.status != "":
 				ui.Text(c, h.status).FontSize(11).SingleLine().TextColor(pal.TextMuted).ContentTransition(ui.ContentTransition{})
-			default:
-				ui.Text(c, i18n.S("配置保存后立即生效", "Changes take effect immediately after saving")).FontSize(11).SingleLine().TextColor(pal.TextMuted).ContentTransition(ui.ContentTransition{})
 			}
 		})
 		ui.Button(c, i18n.S("放弃更改", "Discard")).Disabled(!dirty).Shrink(0).OnClick(func() {
@@ -564,40 +562,25 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 			})
 			ui.TextInput(c, &entry.draft).Width(148).Label(i18n.S("快捷键：", "Shortcut: ")+spec.Label).Border(0, ui.Transparent).FocusRing(false)
 
-			recBtn := ui.ButtonBase(c).Padding(5, 11).Radius(7).Gap(5).AlignItems(ui.Center).Shrink(0).
-				Label(i18n.S("录制", "Record ") + spec.Label).Tooltip(i18n.S("按下组合键录制热键", "Press key combination to record")).
-				Transition(pureui.HoverTransition)
-			recBg := pal.ControlBg
-			recFg := pal.TextSecondary
-			recText := i18n.S("录制", "Record")
+			recIcon := pureui.IconRecord
+			recLabel := i18n.S("录制", "Record ") + spec.Label
+			recTip := i18n.S("按下组合键录制热键", "Press key combination to record")
 			if recording {
-				recBg = pal.AccentSoft
-				recFg = pal.Accent
-				recText = i18n.S("停止", "Stop")
-			} else {
-				recBtn.Border(1, pal.Border)
-				if recBtn.Pressed() {
-					recBg = pal.CardActive
-				} else if recBtn.Hovered() {
-					recBg = pal.CardHover
-					recFg = pal.Text
-				}
+				recIcon = pureui.IconStop
+				recLabel = i18n.S("停止", "Stop ") + spec.Label
+				recTip = i18n.S("停止录制 (Esc)", "Stop recording (Esc)")
 			}
-			recBtn.Background(recBg)
-			recBtn.Children(func() {
-				ui.Icon(c, pureui.IconRecord).Size(12, 12).TextColor(recFg)
-				ui.Text(c, recText).FontSize(11).FontWeight(500).SingleLine().TextColor(recFg)
-			})
-			recBtn.OnClick(func() {
-				if recording {
-					h.stopRecorder()
-					h.statusIsRecorded = false
-					h.status = i18n.S("已取消录制", "Recording canceled")
-					h.invalidate()
-				} else {
-					h.startRecording(spec.ID)
-				}
-			})
+			pureui.IconButton(c, recIcon, recLabel, recTip, recording, false, pal).
+				OnClick(func() {
+					if recording {
+						h.stopRecorder()
+						h.statusIsRecorded = false
+						h.status = i18n.S("已取消录制", "Recording canceled")
+						h.invalidate()
+					} else {
+						h.startRecording(spec.ID)
+					}
+				})
 
 			resetTooltip := i18n.F("恢复默认热键 (%s)", "Reset to default (%s)", spec.DefaultGesture)
 			if spec.DefaultGesture == "" {
@@ -670,13 +653,21 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 				} else {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						pureui.PillBadge(c, i18n.S("普通权限", "Standard User"), pal.TextMuted, pal.ControlBg)
-						ui.Button(c, i18n.S("以管理员身份重启", "Restart as Admin")).OnClick(func() {
+						elevBtn := ui.ButtonBase(c).Height(26).Padding(0, 9).Radius(6).Gap(5).AlignItems(ui.Center).
+							Label(i18n.S("以管理员身份重启", "Restart as Admin")).
+							Tooltip(i18n.S("以管理员身份重启 PureUtils", "Restart PureUtils with administrator privileges")).
+							Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+						elevBtn.Children(func() {
+							ui.Icon(c, pureui.IconShield).Size(12, 12).TextColor(pal.TextSecondary)
+							ui.Text(c, i18n.S("提权重启", "Elevate")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+						})
+						elevBtn.OnClick(func() {
 							if err := h.app.RestartAsAdmin(); err != nil {
 								h.statusIsRecorded = false
 								h.status = i18n.S("提权重启失败: ", "Elevated restart failed: ") + err.Error()
 								h.invalidate()
 							}
-						}).Border(0, ui.Transparent)
+						})
 					})
 				}
 			},
@@ -692,22 +683,28 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 			i18n.S("重新打开首次使用向导，查看系统权限、可选组件下载状态以及右键/文件关联配置", "Reopen the guided setup wizard to review privileges, optional engines, and Explorer integration"),
 			pal,
 			func() {
-				ui.Button(c, i18n.S("打开使用引导", "Open Setup Guide")).OnClick(func() {
+				pureui.IconButton(c, pureui.IconCompass,
+					i18n.S("打开使用引导", "Open Setup Guide"),
+					i18n.S("重新打开首次使用引导", "Reopen the setup guide"),
+					false, false, pal).OnClick(func() {
 					h.app.ShowOnboarding()
-				}).Border(0, ui.Transparent)
+				})
 			},
 		)
 	})
 
-	pureui.SettingCard(c, i18n.S("存储与维护", "Storage & Data"), i18n.S("数据目录：", "Data directory: ")+h.app.Paths().Home, pal, func() {
-		ui.Row(c).Gap(8).Wrap().Children(func() {
-			ui.Button(c, i18n.S("打开数据目录", "Open Data Folder")).OnClick(func() {
+	pureui.SettingCard(c, i18n.S("存储与维护", "Storage & Data"), "", pal, func() {
+		pureui.SettingRow(c, i18n.S("数据目录", "Data Folder"), h.app.Paths().Home, pal, func() {
+			pureui.IconButton(c, pureui.IconFolder,
+				i18n.S("打开数据目录", "Open Data Folder"),
+				i18n.S("在资源管理器中打开数据目录", "Open data folder in Explorer"),
+				false, false, pal).OnClick(func() {
 				if err := mygo.Shell.OpenPath(h.app.Paths().Home); err != nil {
 					h.statusIsRecorded = false
 					h.status = i18n.S("打开目录失败: ", "Failed to open folder: ") + err.Error()
 				}
 				h.invalidate()
-			}).Border(0, ui.Transparent)
+			})
 		})
 	})
 
@@ -740,7 +737,7 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 			}
 			seen[b.id] = true
 			active := h.app.ModuleEnabled(b.mod)
-			pureui.SettingRow(c, b.title, b.desc, pal, func() {
+			pureui.SettingRowTip(c, b.title, b.desc, pal, func() {
 				switch {
 				case !b.compiled:
 					pureui.PillBadge(c, i18n.S("精简构建未包含", "Not in Core build"), pal.TextMuted, pal.Bg)
@@ -763,7 +760,7 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 				continue
 			}
 			ui.Divider(c)
-			pureui.SettingRow(c, info.Name, info.Description, pal, func() {
+			pureui.SettingRowTip(c, info.Name, info.Description, pal, func() {
 				pureui.PillBadge(c, i18n.S("已启用", "Enabled"), pal.Success, pal.SuccessSoft)
 			})
 		}
@@ -837,7 +834,6 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 			if snap.Release != nil {
 				statusTitle = i18n.F("新版本 %s 已就绪", "Version %s Ready", snap.Release.TagName)
 			}
-			statusDesc = i18n.S("点击「立即安装并重启」将自动完成升级并重新启动", "Click Install & Restart to upgrade automatically")
 		case UpdateInstalling:
 			badgeLabel = i18n.S("正在安装…", "Installing…")
 			badgeFg, badgeBg = pal.Accent, pal.AccentSoft
@@ -869,8 +865,9 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 						})
 					}
 					if extra := totalHighlights - len(highlights); extra > 0 {
-						ui.Text(c, i18n.F("另有 %d 项变更，点击「查看详情」查看完整说明", "%d more change(s) — click View Details for full notes", extra)).
-							FontSize(10.5).TextColor(pal.TextMuted).Padding(2, 0, 0, 11)
+						ui.Text(c, i18n.F("另有 %d 项变更", "+%d more", extra)).
+							FontSize(10.5).TextColor(pal.TextMuted).Padding(2, 0, 0, 11).
+							Tooltip(i18n.S("点击查看详情打开完整更新说明", "Click View Details for full release notes"))
 					}
 				})
 			}
@@ -904,9 +901,11 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			switch snap.Status {
 			case UpdateDownloading:
-				ui.Button(c, i18n.S("取消下载", "Cancel Download")).OnClick(func() {
+				pureui.IconButton(c, pureui.IconXCircle,
+					i18n.S("取消下载", "Cancel Download"), i18n.S("取消下载", "Cancel download"),
+					false, true, pal).OnClick(func() {
 					h.app.CancelUpdateDownload()
-				}).Border(0, ui.Transparent)
+				})
 			case UpdateReady:
 				ui.PrimaryButton(c, i18n.S("立即安装并重启", "Install & Restart")).OnClick(func() {
 					if err := h.app.InstallUpdate(); err != nil {
@@ -917,13 +916,14 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 				})
 				if snap.Release != nil && snap.Release.HTMLURL != "" {
 					urlStr := snap.Release.HTMLURL
-					ui.Button(c, i18n.S("查看详情", "View Details")).
-						Tooltip(i18n.S("打开 GitHub Release 完整更新说明", "Open full release notes on GitHub")).
-						OnClick(func() {
-							if !h.app.headless {
-								_ = mygo.Shell.OpenExternal(urlStr)
-							}
-						}).Border(0, ui.Transparent)
+					pureui.IconButton(c, pureui.IconExternalLink,
+						i18n.S("查看详情", "View Details"),
+						i18n.S("打开 GitHub Release 完整更新说明", "Open full release notes on GitHub"),
+						false, false, pal).OnClick(func() {
+						if !h.app.headless {
+							_ = mygo.Shell.OpenExternal(urlStr)
+						}
+					})
 				}
 			case UpdateAvailable:
 				ui.PrimaryButton(c, i18n.S("下载更新", "Download Update")).OnClick(func() {
@@ -931,7 +931,10 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 				})
 				if snap.Release != nil && snap.Release.TagName != "" {
 					tag := snap.Release.TagName
-					ui.Button(c, i18n.S("忽略此版本", "Skip Version")).OnClick(func() {
+					pureui.IconButton(c, pureui.IconEyeOff,
+						i18n.S("忽略此版本", "Skip Version"),
+						i18n.S("忽略此版本更新提示", "Skip prompt for this version"),
+						false, false, pal).OnClick(func() {
 						h.statusIsRecorded = false
 						if err := h.app.SkipUpdateVersion(tag); err != nil {
 							h.status = i18n.S("记录忽略版本失败: ", "Failed to skip version: ") + err.Error()
@@ -941,21 +944,24 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 							h.hostDraft.Update.SkippedVersion = tag
 						}
 						h.invalidate()
-					}).Border(0, ui.Transparent)
+					})
 				}
 				if snap.Release != nil && snap.Release.HTMLURL != "" {
 					urlStr := snap.Release.HTMLURL
-					ui.Button(c, i18n.S("查看详情", "View Details")).
-						Tooltip(i18n.S("打开 GitHub Release 完整更新说明", "Open full release notes on GitHub")).
-						OnClick(func() {
-							if !h.app.headless {
-								_ = mygo.Shell.OpenExternal(urlStr)
-							}
-						}).Border(0, ui.Transparent)
+					pureui.IconButton(c, pureui.IconExternalLink,
+						i18n.S("查看详情", "View Details"),
+						i18n.S("打开 GitHub Release 完整更新说明", "Open full release notes on GitHub"),
+						false, false, pal).OnClick(func() {
+						if !h.app.headless {
+							_ = mygo.Shell.OpenExternal(urlStr)
+						}
+					})
 				}
-				ui.Button(c, i18n.S("重新检查", "Recheck")).OnClick(func() {
+				pureui.IconButton(c, pureui.IconRefreshCw,
+					i18n.S("重新检查", "Recheck"), i18n.S("重新检查更新", "Recheck for updates"),
+					false, false, pal).OnClick(func() {
 					h.app.CheckForUpdatesWithConfig(h.draftUpdateConfig(), true)
-				}).Border(0, ui.Transparent)
+				})
 			default:
 				busy := snap.Status == UpdateChecking || snap.Status == UpdateInstalling
 				ui.PrimaryButton(c, i18n.S("检查更新", "Check for Updates")).Disabled(busy).OnClick(func() {

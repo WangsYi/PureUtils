@@ -1560,8 +1560,8 @@ func (v *zipView) view(c *ui.Context) {
 }
 
 func (v *zipView) toolButton(c *ui.Context, pal pureui.Palette, icon *ui.SVG, label, tip string, disabled bool, onClick func()) ui.Element {
-	b := ui.ButtonBase(c).Padding(5, 8).Radius(8).Label(label).Disabled(disabled).Tooltip(tip).Transition(pureui.HoverTransition)
-	fg := pal.TextSecondary
+	b := ui.ButtonBase(c).Height(34).Padding(0, 10).Radius(8).Gap(5).Center().Label(label).Disabled(disabled).Tooltip(tip).Transition(pureui.HoverTransition)
+	fg := pal.Text
 	iconFg := pal.Accent
 	switch {
 	case disabled:
@@ -1571,14 +1571,21 @@ func (v *zipView) toolButton(c *ui.Context, pal pureui.Palette, icon *ui.SVG, la
 		b.Background(pal.CardActive)
 	case b.Hovered():
 		b.Background(pal.CardHover)
-		fg = pal.Text
+	default:
+		b.Background(pal.ControlBg).Border(1, pal.Border)
 	}
 	b.Children(func() {
-		ui.Column(c).Gap(3).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icon).Size(20, 20).TextColor(iconFg)
-			ui.Text(c, label).FontSize(11).FontWeight(500).SingleLine().TextColor(fg)
-		})
+		ui.Icon(c, icon).Size(16, 16).TextColor(iconFg)
+		ui.Text(c, label).FontSize(12).FontWeight(500).SingleLine().TextColor(fg)
 	})
+	if onClick != nil {
+		b.OnClick(onClick)
+	}
+	return b
+}
+
+func (v *zipView) toolIconButton(c *ui.Context, pal pureui.Palette, icon *ui.SVG, label, tip string, disabled bool, onClick func()) ui.Element {
+	b := pureui.IconButton(c, icon, label, tip, false, false, pal).Size(34, 34).Radius(8).Disabled(disabled)
 	if onClick != nil {
 		b.OnClick(onClick)
 	}
@@ -1587,12 +1594,12 @@ func (v *zipView) toolButton(c *ui.Context, pal pureui.Palette, icon *ui.SVG, la
 
 func (v *zipView) toolbar(c *ui.Context, pal pureui.Palette) {
 	hasArc := v.arc != nil && !v.busy
-	ui.Row(c).Padding(6, 10).Gap(2).AlignItems(ui.Center).Background(pal.SidebarBg).Children(func() {
-		v.toolButton(c, pal, iconFolderOpen, i18n.S("打开", "Open"), i18n.S("打开压缩文件 (Ctrl+O)", "Open Archive (Ctrl+O)"), false, v.openDialog)
-		v.toolButton(c, pal, iconCompress, i18n.S("新建", "New"), i18n.S("新建压缩文件 (Ctrl+N)", "New Archive (Ctrl+N)"), false, func() { v.plugin.ShowCompressDialog(nil, "") })
-		ui.Box(c).Width(1).Height(34).Margin(0, 6).Background(pal.Border)
+	ui.Row(c).Padding(6, 10).Gap(4).AlignItems(ui.Center).Background(pal.SidebarBg).Children(func() {
+		v.toolIconButton(c, pal, iconFolderOpen, i18n.S("打开", "Open"), i18n.S("打开压缩文件 (Ctrl+O)", "Open Archive (Ctrl+O)"), false, v.openDialog)
+		v.toolIconButton(c, pal, iconCompress, i18n.S("新建", "New"), i18n.S("新建压缩文件 (Ctrl+N)", "New Archive (Ctrl+N)"), false, func() { v.plugin.ShowCompressDialog(nil, "") })
+		ui.Box(c).Width(1).Height(22).Margin(0, 4).Background(pal.Border)
 		v.toolButton(c, pal, iconExtract, i18n.S("解压", "Extract"), i18n.S("解压到… (Ctrl+E)", "Extract To… (Ctrl+E)"), !hasArc, func() { v.extractDialog(-1) })
-		qb := ui.ButtonBase(c).Size(18, 44).Radius(6).Label(i18n.S("解压选项", "Extract Options")).Disabled(!hasArc).Tooltip(i18n.S("快速解压", "Quick Extract")).Center().Transition(pureui.HoverTransition)
+		qb := ui.ButtonBase(c).Size(18, 34).Radius(6).Label(i18n.S("解压选项", "Extract Options")).Disabled(!hasArc).Tooltip(i18n.S("快速解压", "Quick Extract")).Center().Transition(pureui.HoverTransition)
 		if qb.Hovered() && hasArc {
 			qb.Background(pal.CardHover)
 		}
@@ -1612,7 +1619,7 @@ func (v *zipView) toolbar(c *ui.Context, pal pureui.Palette) {
 				v.extractDialog(-1)
 			}
 		})
-		add := v.toolButton(c, pal, iconFilePlus, i18n.S("添加", "Add"), i18n.S("添加文件或文件夹到压缩包", "Add files or folders to archive"), !v.editable(), nil)
+		add := v.toolIconButton(c, pal, iconFilePlus, i18n.S("添加", "Add"), i18n.S("添加文件或文件夹到压缩包", "Add files or folders to archive"), !v.editable(), nil)
 		add.Menu(func(m *ui.Menu) {
 			if m.Item(i18n.S("添加文件…", "Add Files…")).Chosen() {
 				v.plugin.pickFiles(v.win, i18n.S("添加文件到压缩包", "Add Files to Archive"), false, true, nil, v.addSources)
@@ -1622,9 +1629,9 @@ func (v *zipView) toolbar(c *ui.Context, pal pureui.Palette) {
 			}
 		})
 		selCount, _ := v.selectedStats()
-		v.toolButton(c, pal, pureui.IconTrash, i18n.S("删除", "Delete"), i18n.S("删除选中项 (Del)", "Delete selected items (Del)"), !v.editable() || selCount == 0, func() { v.confirmDel = true })
-		v.toolButton(c, pal, iconShieldCheck, i18n.S("测试", "Test"), i18n.S("测试压缩文件完整性", "Test archive integrity"), !hasArc, func() { v.plugin.startTestArchive(v.path, v.password) })
-		v.toolButton(c, pal, iconInfo, i18n.S("信息", "Info"), i18n.S("压缩文件信息", "Archive properties"), !hasArc, func() { v.infoOpen = true })
+		v.toolIconButton(c, pal, pureui.IconTrash, i18n.S("删除", "Delete"), i18n.S("删除选中项 (Del)", "Delete selected items (Del)"), !v.editable() || selCount == 0, func() { v.confirmDel = true })
+		v.toolIconButton(c, pal, iconShieldCheck, i18n.S("测试", "Test"), i18n.S("测试压缩文件完整性", "Test archive integrity"), !hasArc, func() { v.plugin.startTestArchive(v.path, v.password) })
+		v.toolIconButton(c, pal, iconInfo, i18n.S("信息", "Info"), i18n.S("压缩文件信息", "Archive properties"), !hasArc, func() { v.infoOpen = true })
 		ui.Box(c).Grow(1)
 		if v.arc != nil {
 			ui.SearchField(c, &v.query).Bind(&v.searchHandle).Width(190).Placeholder(i18n.S("在压缩包中搜索", "Search archive")).Label(i18n.S("搜索压缩包", "Search archive")).
@@ -1692,9 +1699,12 @@ func (v *zipView) pathBar(c *ui.Context, pal pureui.Palette) {
 			})
 		}
 		if v.info.Encrypted || v.password != "" {
-			pureui.PillBadge(c, i18n.S("已加密", "Encrypted"), pal.Warning, pal.WarningSoft)
+			ui.Box(c).Size(24, 24).Radius(6).Background(pal.WarningSoft).Center().Shrink(0).
+				Tooltip(i18n.S("已加密", "Encrypted")).
+				Children(func() {
+					ui.Icon(c, pureui.IconLock).Size(13, 13).TextColor(pal.Warning)
+				})
 		}
-		pureui.PillBadge(c, v.info.Format.Label(), pal.Accent, pal.AccentSoft)
 	})
 }
 
@@ -2045,8 +2055,9 @@ func (v *zipView) tablePane(c *ui.Context, pal pureui.Palette, over bool) {
 					}
 					v.list.Focus(c)
 				})
-				ui.Text(c, i18n.F("已选 %d 项（%s）· 拖拽任意选中项即可解压", "%d selected (%s) · Drag any selected item to extract", selCount, zipSize(selBytes))).
-					FontSize(11.5).SingleLine().Grow(1).MinWidth(0).TextColor(pal.Text)
+				ui.Text(c, i18n.F("已选 %d 项 · %s", "%d selected · %s", selCount, zipSize(selBytes))).
+					FontSize(11.5).SingleLine().Grow(1).MinWidth(0).TextColor(pal.Text).
+					Tooltip(i18n.S("拖拽任意选中项即可解压", "Drag any selected item to extract"))
 				ui.Button(c, i18n.S("解压选中", "Extract Selected")).Shrink(0).OnClick(func() {
 					v.extractDialog(-1)
 				})
@@ -2130,9 +2141,6 @@ func (v *zipView) statusBar(c *ui.Context, pal pureui.Palette) {
 		case v.arc != nil:
 			n := len(v.rows)
 			left = i18n.F("%d 个项目", "%d items", n)
-			if cnt, total := v.selectedStats(); cnt > 0 {
-				left += i18n.F(" · 已选择 %d 个（%s）", " · %d selected (%s)", cnt, zipSize(total))
-			}
 		case v.path == "":
 			left = i18n.S("拖放压缩文件以打开，拖放其他文件以压缩", "Drop an archive to open, or other files to compress")
 		}
@@ -2160,8 +2168,8 @@ func (v *zipView) startPage(c *ui.Context, pal pureui.Palette, over bool) {
 				Shadow(0, 6, 18, 0, ui.RGBA(234, 88, 12, 0.30)).Children(func() {
 				ui.Icon(c, iconArchive).Size(28, 28).TextColor(ui.Hex("#FFFFFF"))
 			})
-			ui.Text(c, i18n.S("拖放压缩文件到这里打开，或拖放文件 / 文件夹进行压缩", "Drop archives here to open, or files/folders to compress")).FontSize(14).FontWeight(600).TextColor(pal.Text)
-			ui.Text(c, i18n.S("支持 ZIP · 7Z · RAR · TAR · GZ · BZ2 · XZ · ZST 等格式，ZIP / 7Z 支持 AES-256 加密", "Supports ZIP, 7Z, RAR, TAR, GZ, BZ2, XZ, ZST and more · AES-256 encryption for ZIP / 7Z")).FontSize(11.5).TextColor(pal.TextMuted)
+			ui.Text(c, i18n.S("拖放压缩文件打开，或拖放文件压缩", "Drop archives to open, or files to compress")).FontSize(14).FontWeight(600).TextColor(pal.Text)
+			ui.Text(c, "ZIP · 7Z · RAR · TAR · GZ · BZ2 · XZ · ZST").FontSize(11.5).TextColor(pal.TextMuted)
 			ui.Row(c).Gap(10).Margin(6, 0, 0, 0).Children(func() {
 				ui.PrimaryButton(c, i18n.S("打开压缩文件", "Open Archive")).OnClick(v.openDialog)
 				ui.Button(c, i18n.S("新建压缩文件", "New Archive")).OnClick(func() { v.plugin.ShowCompressDialog(nil, "") })
@@ -2322,7 +2330,7 @@ func (v *zipView) modals(c *ui.Context, pal pureui.Palette) {
 			})
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if !v.plugin.headless() && v.path != "" {
-					ui.Button(c, i18n.S("在资源管理器中显示", "Reveal in Explorer")).OnClick(func() { mygo.Shell.ShowItemInFolder(v.path) })
+					pureui.IconButton(c, pureui.IconFolder, i18n.S("在资源管理器中显示", "Reveal in Explorer"), i18n.S("在资源管理器中显示", "Reveal in Explorer"), false, false, pal).Size(30, 30).OnClick(func() { mygo.Shell.ShowItemInFolder(v.path) })
 				}
 				ui.PrimaryButton(c, i18n.S("关闭", "Close")).OnClick(func() { v.infoOpen = false })
 			})
