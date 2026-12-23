@@ -45,17 +45,17 @@
 
 > Browse the full interactive gallery on the [**official website**](https://wangsyi.github.io/PureUtils/?lang=en).
 
-| Global Launcher (`Alt+Space`) | Capture, QR & Color Picker (PureShot) |
+| Live Modules & Settings | Global Launcher (`Alt+Space`) |
 | :---: | :---: |
-| ![Global Launcher](docs/screenshots/launcher.png) | ![PureShot Overlay](docs/screenshots/overlay.png) |
+| ![Settings](docs/screenshots/settings.png) | ![Global Launcher](docs/screenshots/launcher.png) |
 
-| Clipboard History (PureClip) | Image Viewer (PureImage) |
+| Capture, QR & Color Picker (PureShot) | Clipboard History (PureClip) |
 | :---: | :---: |
-| ![PureClip History](docs/screenshots/history.png) | ![PureImage Viewer](docs/screenshots/viewer.png) |
+| ![PureShot Overlay](docs/screenshots/overlay.png) | ![PureClip History](docs/screenshots/history.png) |
 
-| Instant Search (PureFind) | Live Modules & Settings |
+| Image Viewer (PureImage) | Instant Search (PureFind) |
 | :---: | :---: |
-| ![PureFind Search](docs/screenshots/find.png) | ![Settings](docs/screenshots/settings.png) |
+| ![PureImage Viewer](docs/screenshots/viewer.png) | ![PureFind Search](docs/screenshots/find.png) |
 
 ## Installation
 

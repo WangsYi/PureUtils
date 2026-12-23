@@ -45,17 +45,17 @@
 
 > 完整交互图集与高清大图请访问 [**项目官网**](https://wangsyi.github.io/PureUtils/)。
 
-| 全局启动器（`Alt+Space`） | 截图、扫码与取色（PureShot） |
+| 模块热开关与设置 | 全局启动器（`Alt+Space`） |
 | :---: | :---: |
-| ![全局启动器](docs/screenshots/launcher.png) | ![截图与标注](docs/screenshots/overlay.png) |
+| ![系统设置](docs/screenshots/settings.png) | ![全局启动器](docs/screenshots/launcher.png) |
 
-| 剪贴板历史（PureClip） | 看图与缩放（PureImage） |
+| 截图、扫码与取色（PureShot） | 剪贴板历史（PureClip） |
 | :---: | :---: |
-| ![剪贴板历史](docs/screenshots/history.png) | ![PureImage 看图器](docs/screenshots/viewer.png) |
+| ![截图与标注](docs/screenshots/overlay.png) | ![剪贴板历史](docs/screenshots/history.png) |
 
-| 全盘秒搜（PureFind） | 模块热开关与设置 |
+| 看图与缩放（PureImage） | 全盘秒搜（PureFind） |
 | :---: | :---: |
-| ![PureFind 全盘搜索](docs/screenshots/find.png) | ![系统设置](docs/screenshots/settings.png) |
+| ![PureImage 看图器](docs/screenshots/viewer.png) | ![PureFind 全盘搜索](docs/screenshots/find.png) |
 
 ## 下载与安装
 
