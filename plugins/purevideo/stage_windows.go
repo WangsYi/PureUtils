@@ -27,18 +27,27 @@ const (
 
 	swpNoActivate = 0x0010
 
-	wmDestroy     = 0x0002
-	wmSize        = 0x0005
-	wmPaint       = 0x000F
-	wmEraseBkgnd  = 0x0014
-	wmContextMenu = 0x007B
-	wmKeyDown     = 0x0100
-	wmLButtonDown = 0x0201
-	wmLButtonUp   = 0x0202
-	wmLButtonDbl  = 0x0203
-	wmRButtonDown = 0x0204
-	wmRButtonUp   = 0x0205
-	wmMouseWheel  = 0x020A
+	wmDestroy        = 0x0002
+	wmSize           = 0x0005
+	wmPaint          = 0x000F
+	wmEraseBkgnd     = 0x0014
+	wmCancelMode     = 0x001F
+	wmContextMenu    = 0x007B
+	wmNCLButtonDown  = 0x00A1
+	wmKeyDown        = 0x0100
+	wmMouseMove      = 0x0200
+	wmLButtonDown    = 0x0201
+	wmLButtonUp      = 0x0202
+	wmLButtonDbl     = 0x0203
+	wmRButtonDown    = 0x0204
+	wmRButtonUp      = 0x0205
+	wmMouseWheel     = 0x020A
+	wmCaptureChanged = 0x0215
+
+	htCaption = 2
+	mkLButton = 0x0001
+	smCXDrag  = 68
+	smCYDrag  = 69
 
 	idcArrow      = 32512
 	dwmDarkMode   = 20
@@ -71,6 +80,11 @@ type wndClassExW struct {
 	HIconSm       uintptr
 }
 
+type winPoint struct {
+	X int32
+	Y int32
+}
+
 type winPaintStruct struct {
 	HDC       uintptr
 	FErase    int32
@@ -100,6 +114,11 @@ var (
 	procEndPaint           = user32.NewProc("EndPaint")
 	procFillRect           = user32.NewProc("FillRect")
 	procSetFocus           = user32.NewProc("SetFocus")
+	procSetCapture         = user32.NewProc("SetCapture")
+	procReleaseCapture     = user32.NewProc("ReleaseCapture")
+	procGetCursorPos       = user32.NewProc("GetCursorPos")
+	procGetSystemMetrics   = user32.NewProc("GetSystemMetrics")
+	procSendMessageW       = user32.NewProc("SendMessageW")
 	procGetKeyState        = user32.NewProc("GetKeyState")
 	procGetDoubleClickTime = user32.NewProc("GetDoubleClickTime")
 	procCreateSolidBrush   = gdi32.NewProc("CreateSolidBrush")
@@ -115,6 +134,7 @@ var (
 
 type stageCallbacks struct {
 	ParentHWND    uintptr
+	CanDrag       func() bool
 	OnRepaint     func()
 	OnResize      func(w, h int)
 	OnPlayPause   func()
@@ -124,11 +144,68 @@ type stageCallbacks struct {
 	OnKey         func(key ui.Key, mods ui.Modifiers)
 }
 
+type stagePointerState struct {
+	pressed bool
+	dragged bool
+	downX   int32
+	downY   int32
+}
+
+func (ps *stagePointerState) onLeftDown(x, y int32) {
+	ps.pressed = true
+	ps.dragged = false
+	ps.downX = x
+	ps.downY = y
+}
+
+func (ps *stagePointerState) onMouseMove(x, y int32, leftHeld bool, threshX, threshY int32) (startDrag bool) {
+	if !ps.pressed || ps.dragged {
+		return false
+	}
+	if !leftHeld {
+		ps.pressed = false
+		return false
+	}
+	if threshX < 5 {
+		threshX = 5
+	}
+	if threshY < 5 {
+		threshY = 5
+	}
+	dx := x - ps.downX
+	if dx < 0 {
+		dx = -dx
+	}
+	dy := y - ps.downY
+	if dy < 0 {
+		dy = -dy
+	}
+	if dx >= threshX || dy >= threshY {
+		ps.dragged = true
+		ps.pressed = false
+		return true
+	}
+	return false
+}
+
+func (ps *stagePointerState) onLeftUp() (shouldClick bool) {
+	ok := ps.pressed && !ps.dragged
+	ps.pressed = false
+	ps.dragged = false
+	return ok
+}
+
+func (ps *stagePointerState) reset() {
+	ps.pressed = false
+	ps.dragged = false
+}
+
 type winStage struct {
 	mu       sync.Mutex
 	hwnd     uintptr
 	parent   uintptr
 	cb       stageCallbacks
+	ptr      stagePointerState
 	clickTmr *time.Timer
 	visible  bool
 	lastX    int
@@ -312,13 +389,49 @@ func stageWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		if st.parent != 0 {
 			_, _, _ = procSetFocus.Call(st.parent)
 		}
+		x, y := unpackLParamPoint(lParam)
+		st.mu.Lock()
+		st.ptr.onLeftDown(x, y)
+		st.mu.Unlock()
+		_, _, _ = procSetCapture.Call(hwnd)
+		return 0
+	case wmMouseMove:
+		x, y := unpackLParamPoint(lParam)
+		tx := dragMetric(smCXDrag)
+		ty := dragMetric(smCYDrag)
+		st.mu.Lock()
+		startDrag := st.ptr.onMouseMove(x, y, (wParam&mkLButton) != 0, tx, ty)
+		if startDrag && st.clickTmr != nil {
+			st.clickTmr.Stop()
+			st.clickTmr = nil
+		}
+		st.mu.Unlock()
+		if startDrag {
+			_, _, _ = procReleaseCapture.Call()
+			canDrag := st.cb.CanDrag == nil || st.cb.CanDrag()
+			if canDrag && st.parent != 0 {
+				var pt winPoint
+				_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+				lp := packPointLParam(pt.X, pt.Y)
+				_, _, _ = procSendMessageW.Call(st.parent, wmNCLButtonDown, htCaption, lp)
+			}
+		}
 		return 0
 	case wmLButtonUp:
+		st.mu.Lock()
+		wasPressed := st.ptr.pressed
+		shouldClick := st.ptr.onLeftUp()
+		if !shouldClick {
+			st.mu.Unlock()
+			if wasPressed {
+				_, _, _ = procReleaseCapture.Call()
+			}
+			return 0
+		}
 		dblMs := 220 * time.Millisecond
 		if ms, _, _ := procGetDoubleClickTime.Call(); ms > 0 && ms < 350 {
 			dblMs = time.Duration(ms) * time.Millisecond
 		}
-		st.mu.Lock()
 		if st.clickTmr != nil {
 			st.clickTmr.Stop()
 		}
@@ -328,9 +441,14 @@ func stageWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			}
 		})
 		st.mu.Unlock()
+		if wasPressed {
+			_, _, _ = procReleaseCapture.Call()
+		}
 		return 0
 	case wmLButtonDbl:
+		_, _, _ = procReleaseCapture.Call()
 		st.mu.Lock()
+		st.ptr.reset()
 		if st.clickTmr != nil {
 			st.clickTmr.Stop()
 			st.clickTmr = nil
@@ -340,13 +458,22 @@ func stageWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			mygo.RunOnMain(st.cb.OnFullScreen)
 		}
 		return 0
+	case wmCaptureChanged, wmCancelMode:
+		st.mu.Lock()
+		st.ptr.reset()
+		st.mu.Unlock()
+		return 0
 	case wmRButtonDown:
 		if st.parent != 0 {
 			_, _, _ = procSetFocus.Call(st.parent)
 		}
+		st.mu.Lock()
+		st.ptr.reset()
+		st.mu.Unlock()
 		return 0
 	case wmRButtonUp:
 		st.mu.Lock()
+		st.ptr.reset()
 		if st.clickTmr != nil {
 			st.clickTmr.Stop()
 			st.clickTmr = nil
@@ -382,6 +509,7 @@ func stageWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		}
 	case wmDestroy:
 		st.mu.Lock()
+		st.ptr.reset()
 		if st.clickTmr != nil {
 			st.clickTmr.Stop()
 			st.clickTmr = nil
@@ -391,6 +519,21 @@ func stageWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 
 	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
 	return r
+}
+
+func unpackLParamPoint(lParam uintptr) (x, y int32) {
+	return int32(int16(uint16(lParam & 0xFFFF))), int32(int16(uint16((lParam >> 16) & 0xFFFF)))
+}
+
+func packPointLParam(x, y int32) uintptr {
+	return uintptr(uint16(int16(x))) | (uintptr(uint16(int16(y))) << 16)
+}
+
+func dragMetric(idx uintptr) int32 {
+	if v, _, _ := procGetSystemMetrics.Call(idx); v > 0 && v < 64 {
+		return int32(v)
+	}
+	return 5
 }
 
 func isKeyDown(vk uintptr) bool {

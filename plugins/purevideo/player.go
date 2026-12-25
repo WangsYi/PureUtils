@@ -307,6 +307,9 @@ func (p *Player) ensureWindow() {
 
 	st, err := newWinStage(stageCallbacks{
 		ParentHWND: hwnd,
+		CanDrag: func() bool {
+			return !p.fullscreen
+		},
 		OnRepaint: func() {
 			if p.backend != nil {
 				p.backend.Repaint()
@@ -1117,7 +1120,7 @@ func (p *Player) View(c *ui.Context) {
 		case p.path == "":
 			p.renderEmptyState(c, pal)
 		default:
-			ui.Column(c).Grow(1).MinHeight(0).Center().Padding(24).Gap(8).Children(func() {
+			ui.Column(c).Grow(1).MinHeight(0).Center().Padding(24).Gap(8).DragWindow().Children(func() {
 				if p.state == StateLoading {
 					ui.Text(c, i18n.F("正在加载 %s…", "Loading %s…", p.displayName)).FontSize(13).TextColor(pal.TextMuted)
 				} else {
@@ -1149,7 +1152,7 @@ func (p *Player) renderEmptyState(c *ui.Context, pal pureui.Palette) {
 		engineHint = i18n.S("内置 libmpv 硬件解码", "Built-in libmpv hardware decoding")
 	}
 
-	ui.Column(c).Fill().Center().Padding(28).Gap(14).Children(func() {
+	ui.Column(c).Fill().Center().Padding(28).Gap(14).DragWindow().Children(func() {
 		ui.Box(c).Size(68, 68).Radius(34).Background(pal.AccentSoft).Center().Children(func() {
 			ui.Box(c).Size(48, 48).Radius(24).Gradient(pal.Accent, pal.AccentEnd, 135).
 				Shadow(0, 6, 18, 0, pal.Accent.Alpha(0.30)).Center().Children(func() {
@@ -1183,7 +1186,7 @@ func (p *Player) renderEmptyState(c *ui.Context, pal pureui.Palette) {
 
 func (p *Player) renderErrorState(c *ui.Context, pal pureui.Palette) {
 	_, mpvInstalled := FindLibMPV(p.cb.PluginDir)
-	ui.Column(c).Grow(1).MinHeight(0).Center().Padding(28).Gap(14).Children(func() {
+	ui.Column(c).Grow(1).MinHeight(0).Center().Padding(28).Gap(14).DragWindow().Children(func() {
 		ui.Box(c).Size(56, 56).Radius(28).Background(pal.DangerSoft).Center().Children(func() {
 			ui.Icon(c, pureui.IconAlertCircle).Size(24, 24).TextColor(pal.Danger)
 		})
@@ -1345,8 +1348,6 @@ func (p *Player) renderControlsRow(c *ui.Context, pal pureui.Palette) {
 			OnClick(p.FrameStep)
 
 		timeText := FormatDuration(p.pos) + " / " + FormatDuration(p.dur)
-		ui.Text(c, timeText).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.TextSecondary).Margin(0, 4, 0, 6)
-
 		var metaParts []string
 		if p.natW > 0 && p.natH > 0 {
 			metaParts = append(metaParts, fmt.Sprintf("%d×%d", p.natW, p.natH))
@@ -1355,9 +1356,12 @@ func (p *Player) renderControlsRow(c *ui.Context, pal pureui.Palette) {
 			metaParts = append(metaParts, fmt.Sprintf("%d/%d", p.idx+1, len(p.items)))
 		}
 		metaParts = append(metaParts, p.engineLabel())
-		pureui.PillBadge(c, strings.Join(metaParts, " · "), pal.TextSecondary, pal.ControlBg)
 
-		ui.Spacer(c)
+		ui.Row(c).Grow(1).FillHeight().AlignItems(ui.Center).Gap(6).DragWindow().Children(func() {
+			ui.Text(c, timeText).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.TextSecondary).Margin(0, 4, 0, 6)
+			pureui.PillBadge(c, strings.Join(metaParts, " · "), pal.TextSecondary, pal.ControlBg)
+			ui.Spacer(c)
+		})
 
 		pureui.IconButton(c, pureui.IconRepeat, i18n.S("循环播放", "Loop"), i18n.S("单视频循环 (L)", "Loop current video (L)"), p.loop, false, pal).
 			OnClick(p.ToggleLoop)
