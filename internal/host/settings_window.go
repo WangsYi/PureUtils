@@ -19,9 +19,21 @@ import (
 )
 
 type (
-	settingsNavPill struct{}
-	settingsNavBg   struct{}
+	settingsNavPill    struct{}
+	settingsNavBg      struct{}
+	settingsSearchSelBg struct{}
 )
+
+type settingsSearchEntry struct {
+	ID           string
+	SectionID    string
+	SectionLabel string
+	Title        string
+	Subtitle     string
+	Icon         *ui.SVG
+	Keywords     []string
+	ExpandTarget string
+}
 
 type settingsSection struct {
 	id         string
@@ -101,6 +113,19 @@ type settingsView struct {
 	tab      int
 	sections []settingsSection
 
+	searchQuery     string
+	searchHandle    ui.Handle
+	searchSel       int
+	searchDismissed bool
+	searchEntries   []settingsSearchEntry
+
+	hotkeysExpanded        bool
+	hotkeysToggled         bool
+	updateSettingsExpanded bool
+	updateSettingsToggled  bool
+	modulesExpanded        bool
+	modulesToggled         bool
+
 	hostOrig    config.HostConfig
 	hostDraft   config.HostConfig
 	modOrig     core.ModuleConfig
@@ -155,7 +180,7 @@ func (a *App) ShowSettings(tabID string) {
 		StateKey:       "settings",
 		Vibrancy:       mygo.VibrancyMica,
 		TitleBarStyle:  mygo.TitleBarHidden,
-		TitleBarHeight: 40,
+		TitleBarHeight: 44,
 		Content:        ui.View(h.view),
 	})
 	_ = win.SetIcon(iconPNG)
@@ -179,8 +204,11 @@ func (a *App) ShowSettings(tabID string) {
 
 func newSettingsView(a *App, initialTabID string) *settingsView {
 	h := &settingsView{
-		app:     a,
-		section: "general",
+		app:                    a,
+		section:                "general",
+		hotkeysExpanded:        true,
+		updateSettingsExpanded: true,
+		modulesExpanded:        true,
 	}
 	h.buildSections()
 	h.loadFromHost()
@@ -285,6 +313,231 @@ func (h *settingsView) buildSections() {
 			draft:    cur,
 		})
 	}
+	h.buildSearchIndex()
+}
+
+type pluginSearchSpec struct {
+	Keywords []string
+}
+
+var settingsPluginSearchTable = map[string]pluginSearchSpec{
+	"pureshot":    {Keywords: []string{"pureshot", "screenshot", "capture", "pin", "ocr", "annotate", "scroll", "save", "folder", "截图", "贴图", "长截图", "标注", "保存目录"}},
+	"purerecord":  {Keywords: []string{"purerecord", "record", "screen", "fps", "mp4", "gif", "audio", "mic", "wechat", "录屏", "录制", "帧率", "麦克风", "微信"}},
+	"pureclip":    {Keywords: []string{"pureclip", "clipboard", "history", "paste", "image", "text", "favorite", "剪贴板", "历史", "粘贴", "图片", "文本", "收藏"}},
+	"pureimage":   {Keywords: []string{"pureimage", "image", "viewer", "photo", "space", "preview", "raw", "heic", "avif", "看图", "图片", "空格预览", "相册", "缩略图"}},
+	"purevideo":   {Keywords: []string{"purevideo", "video", "player", "mpv", "subtitle", "hardware", "decode", "视频", "播放器", "字幕", "硬解", "倍速"}},
+	"purezip":     {Keywords: []string{"purezip", "zip", "archive", "extract", "compress", "7z", "rar", "context", "shell", "压缩", "解压", "归档", "右键菜单", "文件关联"}},
+	"puremonitor": {Keywords: []string{"puremonitor", "monitor", "hardware", "cpu", "gpu", "ram", "fps", "hud", "taskbar", "temp", "硬件监控", "任务栏", "帧率", "温度", "内存"}},
+	"purefind":    {Keywords: []string{"purefind", "find", "search", "file", "ntfs", "usn", "pinyin", "index", "文件搜索", "搜索", "全盘", "索引", "拼音"}},
+	"puretune":    {Keywords: []string{"puretune", "tune", "optimizer", "edge", "policy", "cleanup", "snapshot", "rollback", "系统优化", "优化", "精简", "策略", "快照"}},
+}
+
+func settingsPluginSearchKeywords(id string) []string {
+	return settingsPluginSearchTable[id].Keywords
+}
+
+func (h *settingsView) buildSearchIndex() {
+	genLabel := i18n.S("常规", "General")
+	advLabel := i18n.S("高级", "Advanced")
+
+	entries := []settingsSearchEntry{
+		{
+			ID:           "general.theme",
+			SectionID:    "general",
+			SectionLabel: genLabel,
+			Title:        i18n.S("主题模式", "Theme"),
+			Subtitle:     i18n.S("浅色、深色与跟随系统", "Light, Dark, and System"),
+			Icon:         iconWinUIPalette,
+			Keywords:     []string{"theme", "dark", "light", "system", "appearance", "mica", "color", "主题", "深色", "浅色", "外观", "跟随系统"},
+		},
+		{
+			ID:           "general.language",
+			SectionID:    "general",
+			SectionLabel: genLabel,
+			Title:        i18n.S("界面语言", "Language"),
+			Subtitle:     i18n.S("自动、简体中文与 English", "Auto, Simplified Chinese, English"),
+			Icon:         iconWinUIGlobe,
+			Keywords:     []string{"language", "locale", "i18n", "chinese", "english", "语言", "界面语言", "中文", "英文"},
+		},
+		{
+			ID:           "general.launcher",
+			SectionID:    "general",
+			SectionLabel: genLabel,
+			Title:        i18n.S("快捷启动器", "Quick Launcher"),
+			Subtitle:     i18n.S("启用启动器与最大结果数", "Enable launcher & max results"),
+			Icon:         pureui.IconSearch,
+			Keywords:     []string{"launcher", "quick", "spotlight", "search", "max results", "启动器", "快捷启动器", "结果数"},
+		},
+		{
+			ID:           "general.hotkeys",
+			SectionID:    "general",
+			SectionLabel: genLabel,
+			Title:        i18n.S("全局热键", "Global Hotkeys"),
+			Subtitle:     i18n.S("自定义快捷键与 Win 组合键接管", "Customize shortcuts & Win key takeover"),
+			Icon:         iconWinUIKeyboard,
+			Keywords:     []string{"hotkey", "shortcut", "key", "binding", "win", "takeover", "热键", "快捷键", "全局热键", "组合键", "接管"},
+			ExpandTarget: "hotkeys",
+		},
+		{
+			ID:           "advanced.updates",
+			SectionID:    "advanced",
+			SectionLabel: advLabel,
+			Title:        i18n.S("软件更新", "Software Updates"),
+			Subtitle:     i18n.S("检查更新、渠道与下载镜像源", "Check updates, channel & mirrors"),
+			Icon:         pureui.IconRefreshCw,
+			Keywords:     []string{"update", "upgrade", "version", "beta", "stable", "channel", "mirror", "download", "interval", "更新", "升级", "版本", "软件更新", "测试版", "稳定版", "下载源", "镜像", "自动检查"},
+			ExpandTarget: "updates",
+		},
+		{
+			ID:           "advanced.startup",
+			SectionID:    "advanced",
+			SectionLabel: advLabel,
+			Title:        i18n.S("开机自动启动", "Launch on Startup"),
+			Subtitle:     i18n.S("登录时自启与管理员免 UAC 自启", "Start at logon & elevated logon"),
+			Icon:         iconWinUIPower,
+			Keywords:     []string{"startup", "boot", "autostart", "logon", "elevated", "uac", "开机", "自启", "启动", "管理员", "免uac"},
+		},
+		{
+			ID:           "advanced.privilege",
+			SectionID:    "advanced",
+			SectionLabel: advLabel,
+			Title:        i18n.S("当前运行权限", "Privilege Level"),
+			Subtitle:     i18n.S("管理员权限与跨 UIPI 热键支持", "Admin mode & cross-UIPI hotkeys"),
+			Icon:         pureui.IconShieldCheck,
+			Keywords:     []string{"privilege", "admin", "administrator", "elevate", "uipi", "权限", "管理员", "提权"},
+		},
+		{
+			ID:           "advanced.logs",
+			SectionID:    "advanced",
+			SectionLabel: advLabel,
+			Title:        i18n.S("记录详细日志", "Verbose Logging"),
+			Subtitle:     i18n.S("诊断上下文与每日日志文件", "Diagnostic context & daily logs"),
+			Icon:         pureui.IconFileText,
+			Keywords:     []string{"log", "logging", "verbose", "debug", "diagnostic", "日志", "详细日志", "调试"},
+		},
+		{
+			ID:           "advanced.onboarding",
+			SectionID:    "advanced",
+			SectionLabel: advLabel,
+			Title:        i18n.S("首次使用引导", "Setup Guide"),
+			Subtitle:     i18n.S("重新打开初始化向导与组件检查", "Reopen setup wizard & checks"),
+			Icon:         pureui.IconCompass,
+			Keywords:     []string{"onboarding", "guide", "wizard", "setup", "引导", "向导", "初始化"},
+		},
+		{
+			ID:           "advanced.data",
+			SectionID:    "advanced",
+			SectionLabel: advLabel,
+			Title:        i18n.S("数据目录", "Data Folder"),
+			Subtitle:     i18n.S("打开配置文件与数据存储位置", "Open config & data storage folder"),
+			Icon:         pureui.IconFolder,
+			Keywords:     []string{"data", "folder", "storage", "config", "path", "directory", "数据目录", "存储", "文件夹", "路径"},
+		},
+		{
+			ID:           "advanced.modules",
+			SectionID:    "advanced",
+			SectionLabel: advLabel,
+			Title:        i18n.S("已安装模块", "Installed Modules"),
+			Subtitle:     i18n.S("实时开启或关闭功能插件", "Enable or disable modules live"),
+			Icon:         pureui.IconPackage,
+			Keywords:     []string{"module", "plugin", "component", "enable", "disable", "模块", "插件", "组件", "已安装模块"},
+			ExpandTarget: "modules",
+		},
+	}
+
+	// Index every registered hotkey for direct search.
+	for _, hk := range h.hotkeys {
+		entries = append(entries, settingsSearchEntry{
+			ID:           "hotkey." + hk.spec.ID,
+			SectionID:    "general",
+			SectionLabel: genLabel,
+			Title:        hk.spec.Label,
+			Subtitle:     i18n.S("全局热键", "Global Hotkeys"),
+			Icon:         iconWinUIKeyboard,
+			Keywords:     []string{hk.spec.ID, hk.spec.Label, hk.orig, hk.spec.DefaultGesture, "hotkey", "shortcut", "热键", "快捷键"},
+			ExpandTarget: "hotkeys",
+		})
+	}
+
+	// Index every active plugin settings tab.
+	for _, sec := range h.sections {
+		if sec.tab == nil {
+			continue
+		}
+		kw := append([]string{sec.id, sec.label, sec.title, sec.brand, sec.sub}, settingsPluginSearchKeywords(sec.id)...)
+		icon := sec.icon
+		if icon == nil {
+			icon = pureui.IconSliders
+		}
+		sub := sec.brand
+		if sub == "" {
+			sub = sec.sub
+		}
+		entries = append(entries, settingsSearchEntry{
+			ID:           "tab." + sec.id,
+			SectionID:    sec.id,
+			SectionLabel: sec.label,
+			Title:        sec.title,
+			Subtitle:     sub,
+			Icon:         icon,
+			Keywords:     kw,
+		})
+	}
+
+	h.searchEntries = entries
+}
+
+func (h *settingsView) filteredSearchEntries() []settingsSearchEntry {
+	q := strings.TrimSpace(h.searchQuery)
+	if q == "" {
+		return nil
+	}
+	type scored struct {
+		entry settingsSearchEntry
+		score int
+		order int
+	}
+	var hits []scored
+	for i, ent := range h.searchEntries {
+		fields := make([]string, 0, len(ent.Keywords)+3)
+		fields = append(fields, ent.Title, ent.SectionLabel)
+		fields = append(fields, ent.Keywords...)
+		s := scoreFeatureQuery(q, fields, ent.Subtitle, ent.SectionID)
+		if s > 0 {
+			hits = append(hits, scored{entry: ent, score: s, order: i})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return hits[i].order < hits[j].order
+	})
+	const maxResults = 8
+	if len(hits) > maxResults {
+		hits = hits[:maxResults]
+	}
+	out := make([]settingsSearchEntry, len(hits))
+	for i := range hits {
+		out[i] = hits[i].entry
+	}
+	return out
+}
+
+func (h *settingsView) applySearchResult(entry settingsSearchEntry) {
+	h.selectSection(entry.SectionID)
+	switch entry.ExpandTarget {
+	case "hotkeys":
+		h.hotkeysExpanded = true
+	case "updates":
+		h.updateSettingsExpanded = true
+	case "modules":
+		h.modulesExpanded = true
+	}
+	h.searchQuery = ""
+	h.searchSel = 0
+	h.searchDismissed = false
+	h.invalidate()
 }
 
 func (h *settingsView) loadFromHost() {
@@ -352,86 +605,270 @@ func (h *settingsView) view(c *ui.Context) {
 		h.tab = idx
 	}
 	ui.Column(c).Fill().Background(pal.Bg).Children(func() {
-		pureui.WindowTitleBar(c, pal, pureui.IconSettings, pal.Accent, pal.AccentEnd,
-			i18n.S("PureUtils 设置", "PureUtils Settings"), core.ShortVersion(core.AppVersion), 40, nil)
+		h.renderTitleBar(c, pal)
 		ui.Row(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			h.sidebar(c, pal)
-			if !pal.Vibrant {
-				ui.Box(c).Width(1).FillHeight().Background(pal.Border)
-			}
 			h.contentPane(c, pal)
 		})
 	})
 }
 
-func (h *settingsView) sidebar(c *ui.Context, pal pureui.Palette) {
-	sideBg := pal.SidebarBg
-	if pal.Vibrant {
-		sideBg = ui.Transparent
+func (h *settingsView) renderTitleBar(c *ui.Context, pal pureui.Palette) {
+	bar := c.TitleBar()
+	tbH := bar.Height
+	if tbH < 44 {
+		tbH = 44
 	}
-	pillCol := pal.Accent
-	if pal.Dark {
-		pillCol = pal.AccentHover
+	padLeft := bar.Left + 14
+	if bar.Left <= 0 {
+		padLeft = 14
 	}
-	activeBg := pal.CardHover
-	activeBorder := pal.Border
-	if pal.Vibrant {
-		activeBg = pal.CardBg
-		if !pal.Dark {
-			activeBg = pal.ControlBg
-		}
-	}
-	hoverBg := pal.CardBg
-	if !pal.Dark && !pal.Vibrant {
-		hoverBg = pal.CardHover
+	padRight := bar.Right + 10
+	if bar.Right <= 0 {
+		padRight = 14
 	}
 
-	ui.Column(c).Width(204).FillHeight().Background(sideBg).Children(func() {
+	winW, _ := c.Size()
+	if winW <= 0 {
+		winW = 920
+	}
+
+	const desiredSearchW = float32(340)
+	const searchH = float32(30)
+	minLeft := padLeft + 148
+	maxRight := winW - padRight
+	searchW := desiredSearchW
+	if avail := maxRight - minLeft; avail > 0 && avail < searchW {
+		searchW = avail
+		if searchW < 180 {
+			searchW = 180
+		}
+	}
+	searchLeft := (winW - searchW) / 2
+	if searchLeft < minLeft {
+		searchLeft = minLeft
+	}
+	if searchLeft+searchW > maxRight {
+		searchLeft = maxRight - searchW
+		if searchLeft < padLeft+8 {
+			searchLeft = padLeft + 8
+		}
+	}
+	searchTop := (tbH - searchH) / 2
+
+	results := h.filteredSearchEntries()
+	showDropdown := strings.TrimSpace(h.searchQuery) != "" && !h.searchDismissed
+
+	if showDropdown {
+		if c.Shortcut(0, ui.KeyEscape) {
+			h.searchQuery = ""
+			h.searchSel = 0
+			h.searchDismissed = false
+			h.invalidate()
+		} else if len(results) > 0 {
+			if c.Shortcut(0, ui.KeyDown) {
+				h.searchSel = (h.searchSel + 1) % len(results)
+				h.invalidate()
+			} else if c.Shortcut(0, ui.KeyUp) {
+				h.searchSel = (h.searchSel - 1 + len(results)) % len(results)
+				h.invalidate()
+			}
+		}
+	}
+
+	var searchPillEl ui.Element
+	ui.Box(c.Key("settings-titlebar")).Height(tbH).FillWidth().Shrink(0).DragWindow().Children(func() {
+		// Left: subtle native Settings icon + title (matching Windows 11 Settings top-left).
+		ui.Row(c).Absolute().Left(padLeft).Top(0).Bottom(0).AlignItems(ui.Center).Gap(8).PassThrough().Children(func() {
+			ui.Icon(c, pureui.IconSettings).Size(14, 14).TextColor(pal.TextSecondary).Shrink(0)
+			ui.Text(c, i18n.S("PureUtils 设置", "PureUtils Settings")).FontSize(12).FontWeight(500).
+				SingleLine().TextColor(pal.Text).Shrink(0)
+		})
+
+		// Center: sleek WinUI 3 pill search bar ("查找设置" / "Find a setting").
+		searchPillEl = ui.Row(c.Key("settings-search-pill")).Absolute().Left(searchLeft).Top(searchTop).
+			Width(searchW).Height(searchH).Radius(16).Padding(0, 8, 0, 12).Gap(7).
+			AlignItems(ui.Center).Transition(hostHoverTransition)
+
+		focused := searchPillEl.Focused()
+		searchPillEl.Background(winUISearchBg(pal, focused)).Border(1, winUISearchBorder(pal, focused))
+		searchPillEl.Children(func() {
+			ui.Icon(c, pureui.IconSearch).Size(13, 13).TextColor(pal.TextMuted).Shrink(0)
+			field := ui.TextInputBase(c.Key("settings-search-input"), &h.searchQuery).
+				Placeholder(i18n.S("查找设置", "Find a setting")).
+				Label(i18n.S("查找设置", "Find a setting")).
+				Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).
+				Grow(1).MinWidth(0).Bind(&h.searchHandle)
+			if field.Changed() {
+				h.searchDismissed = false
+				h.searchSel = 0
+			}
+			if field.Submitted() {
+				cur := h.filteredSearchEntries()
+				if len(cur) > 0 {
+					idx := clampInt(h.searchSel, 0, len(cur)-1)
+					h.applySearchResult(cur[idx])
+					return
+				}
+			}
+			if h.searchQuery != "" {
+				pureui.IconButton(c.Key("settings-search-clear"), pureui.IconClose,
+					i18n.S("清空搜索", "Clear search"), i18n.S("清空搜索内容", "Clear search"),
+					false, false, pal).Size(20, 20).Radius(10).Shrink(0).
+					Transition(hostInlineFadeTransition).OnClick(func() {
+					h.searchQuery = ""
+					h.searchSel = 0
+					h.searchDismissed = false
+					h.invalidate()
+				})
+			}
+		})
+	})
+
+	// Floating dropdown results overlay when query is active.
+	if showDropdown {
+		curResults := h.filteredSearchEntries()
+		if len(curResults) > 0 {
+			h.searchSel = clampInt(h.searchSel, 0, len(curResults)-1)
+		} else {
+			h.searchSel = 0
+		}
+		shadowCol := ui.RGBA(0, 0, 0, 0.34)
+		if !pal.Dark {
+			shadowCol = ui.RGBA(15, 23, 42, 0.14)
+		}
+		pillCol := winUIAccentPillColor(pal)
+
+		ui.Overlay(c, func() {
+			// Dismiss backdrop starts below titlebar so typing & clearing in the search pill stay unblocked.
+			ui.ButtonBase(c.Key("settings-search-backdrop")).Absolute().Top(tbH).Left(0).Right(0).Bottom(0).
+				Background(ui.Transparent).FocusRing(false).Label(i18n.S("关闭搜索结果", "Close search results")).
+				OnClick(func() {
+					h.searchDismissed = true
+					h.invalidate()
+				})
+
+			ui.Column(c.Key("settings-search-dropdown")).Absolute().Left(searchLeft).Top(searchTop+searchH+4).
+				Width(searchW).Padding(5).Gap(2).Radius(8).
+				Background(pal.BgSolid).Border(1, winUIPopupBorder(pal)).
+				Shadow(0, 12, 30, 0, shadowCol).Transition(hostPopoverTransition).Children(func() {
+				if len(curResults) == 0 {
+					ui.Box(c).FillWidth().Padding(14, 12).Center().Children(func() {
+						ui.Text(c, i18n.S("未找到匹配设置项", "No matching settings")).
+							FontSize(12).TextColor(pal.TextMuted)
+					})
+					return
+				}
+				for i, res := range curResults {
+					i := i
+					res := res
+					selected := i == h.searchSel
+					row := ui.ButtonBase(c.Key("search-res-"+res.ID)).FillWidth().Height(36).Radius(5).
+						Label(res.Title).FocusRing(false).Transition(hostHoverTransition)
+					if row.Hovered() {
+						h.searchSel = i
+						selected = true
+					}
+					row.Background(ui.Transparent)
+					row.Children(func() {
+						if selected {
+							ui.Box(c.Key("settings-search-sel-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+								Radius(5).Background(winUISelectionFill(pal)).PassThrough().
+								Transition(ui.ElementTransition{Match: settingsSearchSelBg{}, Animation: &hostSelectionSpring})
+						}
+						ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+							Padding(0, 10, 0, 7).Gap(9).AlignItems(ui.Center).PassThrough().Children(func() {
+							ui.Box(c).Size(3, 16).Shrink(0).Center().Children(func() {
+								if selected {
+									ui.Box(c).Size(3, 16).Radius(1.5).Background(pillCol)
+								}
+							})
+							icon := res.Icon
+							if icon == nil {
+								icon = pureui.IconSliders
+							}
+							ui.Icon(c, icon).Size(14, 14).TextColor(pal.TextSecondary).Shrink(0)
+							ui.Text(c, res.Title).FontSize(12.5).FontWeight(500).SingleLine().
+								TextColor(pal.Text).Grow(1).MinWidth(0)
+							ui.Text(c, res.SectionLabel).FontSize(11).SingleLine().
+								TextColor(pal.TextMuted).Shrink(0)
+						})
+					})
+					row.OnClick(func() {
+						h.applySearchResult(res)
+					})
+				}
+			})
+		})
+	}
+}
+
+func (h *settingsView) sidebar(c *ui.Context, pal pureui.Palette) {
+	pillCol := winUIAccentPillColor(pal)
+	selFill := winUISelectionFill(pal)
+	hoverFill := winUISelectionHoverFill(pal)
+	pressedFill := winUISelectionPressedFill(pal)
+
+	ui.Column(c).Width(204).FillHeight().Background(ui.Transparent).Children(func() {
+		// Borderless brand header matching Windows 11 Settings top-left account header.
+		ui.Row(c.Key("sidebar-brand")).FillWidth().Padding(8, 12, 12, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(34, 34).Radius(17).Center().Shrink(0).Children(func() {
+				if bmp := onboardingAppIconBitmap(); bmp != nil {
+					ui.Image(c, bmp).Fit(ui.Contain).Size(32, 32)
+				} else {
+					ui.Icon(c, pureui.IconSettings).Size(20, 20).TextColor(pal.Accent)
+				}
+			})
+			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				ui.Text(c, "PureUtils").FontSize(13.5).FontWeight(600).SingleLine().TextColor(pal.Text)
+				ui.Text(c, "v"+core.ShortVersion(core.AppVersion)).FontSize(11).SingleLine().TextColor(pal.TextMuted)
+			})
+		})
+
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Padding(8, 10, 10, 10).Gap(3).Children(func() {
+			ui.Column(c).Padding(2, 10, 14, 10).Gap(2).Children(func() {
 				for i, sec := range h.sections {
 					i := i
 					sec := sec
 					active := h.section == sec.id
-					btn := ui.ButtonBase(c.Key(sec.id)).FillWidth().Height(36).Radius(8).
+					btn := ui.ButtonBase(c.Key(sec.id)).FillWidth().Height(36).Radius(5).
 						Label(sec.label).FocusRing(false).Transition(hostHoverTransition)
 
 					bg := ui.Transparent
 					fg := pal.TextSecondary
-					iconFg := pal.TextMuted
-					weight := 500
+					iconFg := pal.TextSecondary
+					weight := 400
 					switch {
 					case active:
 						fg = pal.Text
-						iconFg = pillCol
+						iconFg = pal.Text
 						weight = 600
 					case btn.Pressed():
-						bg = pal.CardActive
+						bg = pressedFill
 						fg = pal.Text
-						iconFg = pal.TextSecondary
+						iconFg = pal.Text
 					case btn.Hovered():
-						bg = hoverBg
+						bg = hoverFill
 						fg = pal.Text
-						iconFg = pal.TextSecondary
+						iconFg = pal.Text
 					}
 					btn.Background(bg)
 					btn.Children(func() {
 						if active {
-							selBg := activeBg
+							activeBg := selFill
 							if btn.Pressed() {
-								selBg = pal.CardActive
+								activeBg = pressedFill
 							}
+							// Official WinUI 3 NavigationViewItem: strictly 0px border, 0 InsetShadow.
 							ui.Box(c.Key("nav-active-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-								Radius(8).Background(selBg).Border(1, activeBorder).
-								InsetShadow(0, 1, 0, 0, pal.Specular).PassThrough().
+								Radius(5).Background(activeBg).PassThrough().
 								Transition(ui.ElementTransition{Match: settingsNavBg{}, Animation: &hostSelectionSpring})
 						}
 						ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-							Padding(0, 12, 0, 9).Gap(10).AlignItems(ui.Center).PassThrough().Children(func() {
+							Padding(0, 12, 0, 8).Gap(10).AlignItems(ui.Center).PassThrough().Children(func() {
 							ui.Box(c).Size(3, 16).Shrink(0).Center().Children(func() {
 								if active {
 									ui.Box(c.Key("nav-pill")).Size(3, 16).Radius(1.5).Background(pillCol).
-										Shadow(0, 0, 8, 0, pillCol.Alpha(0.35)).
 										Transition(ui.ElementTransition{Match: settingsNavPill{}, Animation: &hostSelectionSpring})
 								}
 							})
@@ -447,70 +884,22 @@ func (h *settingsView) sidebar(c *ui.Context, pal pureui.Palette) {
 				}
 			})
 		})
-
-		ui.Box(c).Padding(8, 12, 12, 12).Children(func() {
-			h.renderSidebarStatus(c, pal)
-		})
-	})
-}
-
-func (h *settingsView) renderSidebarStatus(c *ui.Context, pal pureui.Palette) {
-	dot := pal.Accent
-	summary := i18n.S("无启用插件", "No active plugins")
-
-	plugins := h.app.snapshotPlugins()
-	foundClip := false
-	for _, p := range plugins {
-		for _, item := range p.TrayItems() {
-			if item.ID == "pureclip.monitoring" {
-				foundClip = true
-				if item.Checked {
-					dot = pal.Success
-					summary = i18n.S("剪贴板监听中", "Clipboard Active")
-				} else {
-					dot = pal.Warning
-					summary = i18n.S("剪贴板已暂停", "Clipboard Paused")
-				}
-				break
-			}
-		}
-		if foundClip {
-			break
-		}
-	}
-	if !foundClip && len(plugins) > 0 {
-		summary = i18n.F("已启用 %d 个模块", "%d modules active", len(plugins))
-	}
-
-	ui.Row(c).FillWidth().Padding(7, 10).Gap(8).Radius(8).AlignItems(ui.Center).
-		Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
-		Transition(hostHoverTransition).Children(func() {
-		ui.Box(c).Size(10, 10).Radius(5).Background(dot.Alpha(0.22)).Center().Shrink(0).Children(func() {
-			ui.Box(c).Size(5, 5).Radius(2.5).Background(dot)
-		})
-		ui.Text(c, summary).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted).
-			Grow(1).MinWidth(0).ContentTransition(ui.ContentTransition{})
 	})
 }
 
 func (h *settingsView) contentPane(c *ui.Context, pal pureui.Palette) {
 	sec := h.sections[clampInt(h.tab, 0, len(h.sections)-1)]
 	ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(pal.Bg).Children(func() {
-		ui.Column(c).Padding(12, 28, 12, 28).Gap(4).Children(func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, sec.title).FontSize(23).FontWeight(600).TextColor(pal.Text).
-					ContentTransition(ui.ContentTransition{})
-				if sec.brand != "" {
-					pureui.PillBadge(c, sec.brand, pal.TextMuted, pal.ControlBg)
-				}
-			})
+		ui.Column(c).Padding(10, 28, 10, 28).Gap(4).Children(func() {
+			ui.Text(c, sec.title).FontSize(24).FontWeight(600).TextColor(pal.Text).
+				ContentTransition(ui.ContentTransition{})
 			if sec.sub != "" {
 				ui.Text(c, sec.sub).FontSize(12).TextColor(pal.TextMuted).ContentTransition(ui.ContentTransition{})
 			}
 		})
 
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c.Key(sec.id)).Padding(6, 28, 24, 28).Gap(18).Transition(hostPageEnterTransition).Children(func() {
+			ui.Column(c.Key(sec.id)).Padding(4, 28, 24, 28).Gap(12).Transition(hostPageEnterTransition).Children(func() {
 				switch sec.id {
 				case "general":
 					h.general(c, pal)
@@ -535,7 +924,7 @@ func (h *settingsView) bottomSaveBar(c *ui.Context, pal pureui.Palette) {
 	}
 	barBg := pal.BgSolid
 	if !pal.Vibrant {
-		barBg = pal.CardBg
+		barBg = winUICardBg(pal)
 	}
 	shadowCol := ui.RGBA(0, 0, 0, 0.28)
 	if !pal.Dark {
@@ -547,8 +936,8 @@ func (h *settingsView) bottomSaveBar(c *ui.Context, pal pureui.Palette) {
 		})
 	}
 	ui.Row(c.Key("settings-save-bar")).Margin(4, 28, 14, 28).Padding(8, 12, 8, 14).Gap(8).
-		Radius(11).AlignItems(ui.Center).Background(barBg).
-		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).
+		Radius(8).AlignItems(ui.Center).Background(barBg).
+		Border(1, winUIPopupBorder(pal)).
 		Shadow(0, 10, 28, 0, shadowCol).Transition(hostSaveBarTransition).Children(func() {
 		ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 			switch {
@@ -598,16 +987,16 @@ func (h *settingsView) bottomSaveBar(c *ui.Context, pal pureui.Palette) {
 }
 
 func (h *settingsView) general(c *ui.Context, pal pureui.Palette) {
-	pureui.SettingCard(c, i18n.S("外观与显示", "Appearance & Display"), "", pal, func() {
-		pureui.SettingRow(c, i18n.S("主题模式", "Theme"), "", pal, func() {
+	// Appearance standalone WinUI 3 SettingsCards (4px vertical gap).
+	ui.Column(c).FillWidth().Gap(4).Children(func() {
+		winUISettingsCard(c, "card-theme", pal, iconWinUIPalette, i18n.S("主题模式", "Theme"), "", "", func() {
 			seg := ui.Segmented(c, &h.themeIdx, i18n.S("跟随系统", "System"), i18n.S("浅色", "Light"), i18n.S("深色", "Dark")).Label(i18n.S("主题", "Theme"))
 			seg.Border(0, ui.Transparent)
 			if seg.Changed() {
 				h.hostDraft.Appearance.Theme = themeKeyFromIndex(h.themeIdx)
 			}
 		})
-		ui.Divider(c)
-		pureui.SettingRow(c, i18n.S("界面语言", "Language"), "", pal, func() {
+		winUISettingsCard(c, "card-lang", pal, iconWinUIGlobe, i18n.S("界面语言", "Language"), "", "", func() {
 			seg := ui.Segmented(c, &h.langIdx, i18n.S("跟随系统", "Auto"), "简体中文", "English").Label(i18n.S("界面语言", "Language"))
 			seg.Border(0, ui.Transparent)
 			if seg.Changed() {
@@ -616,29 +1005,56 @@ func (h *settingsView) general(c *ui.Context, pal pureui.Palette) {
 		})
 	})
 
-	pureui.SettingCardTip(c, i18n.S("全局热键", "Global Hotkeys"), i18n.S("冲突或无效热键会在对应行下方提示，保存后立即生效", "Conflicts or invalid shortcuts appear below each row and take effect on Save"), pal, func() {
-		if len(h.hotkeys) == 0 {
-			ui.Text(c, i18n.S("当前没有启用提供全局热键的功能插件", "No enabled modules provide global hotkeys")).FontSize(12).TextColor(pal.TextMuted)
-			return
-		}
-		for i := range h.hotkeys {
-			if i > 0 {
-				ui.Divider(c)
+	// Collapsible WinUI 3 SettingsExpander for Global Hotkeys (expanded by default).
+	hotkeySub := i18n.F("%d 项快捷键 · 点击按键芯片录制", "%d shortcuts · Click a key chip to record", len(h.hotkeys))
+	winUISettingsExpander(
+		c,
+		"exp-hotkeys",
+		pal,
+		iconWinUIKeyboard,
+		i18n.S("全局热键", "Global Hotkeys"),
+		hotkeySub,
+		i18n.S("冲突或无效热键会在对应行下方提示，保存后立即生效", "Conflicts or invalid shortcuts appear below each row and take effect on Save"),
+		&h.hotkeysExpanded,
+		h.hotkeysToggled,
+		func() {
+			h.hotkeysToggled = true
+			h.invalidate()
+		},
+		func() {
+			if len(h.hotkeys) == 0 {
+				winUIExpanderDivider(c, pal)
+				ui.Box(c).FillWidth().Padding(12, 16, 12, 46).Children(func() {
+					ui.Text(c, i18n.S("当前没有启用提供全局热键的功能插件", "No enabled modules provide global hotkeys")).FontSize(12).TextColor(pal.TextMuted)
+				})
+				return
 			}
-			h.hotkeyRow(c, i, pal)
-		}
-		ui.Divider(c)
-		pureui.SettingRowTip(c, i18n.S("接管系统 Win 组合键", "Take Over System Win Hotkeys"), i18n.S("当 Win+V、Win+Shift+S、Win+Space 等被系统占用时，自动通过底层键盘钩子接管并屏蔽开始菜单（不支持 Win+L）", "Intercept reserved Win shortcuts like Win+V or Win+Shift+S via low-level hook (Win+L excluded)"), pal, func() {
-			ui.Switch(c, &h.hostDraft.Hotkeys.TakeoverWinKeys).Label(i18n.S("开关：接管系统 Win 组合键", "Toggle: Take over system Win hotkeys"))
-		})
-	})
+			for i := range h.hotkeys {
+				winUIExpanderDivider(c, pal)
+				ui.Box(c).FillWidth().Padding(9, 16, 9, 46).Children(func() {
+					h.hotkeyRow(c, i, pal)
+				})
+			}
+			winUIExpanderRow(
+				c,
+				pal,
+				i18n.S("接管系统 Win 组合键", "Take Over System Win Hotkeys"),
+				"",
+				i18n.S("当 Win+V、Win+Shift+S、Win+Space 等被系统占用时，自动通过底层键盘钩子接管并屏蔽开始菜单（不支持 Win+L）", "Intercept reserved Win shortcuts like Win+V or Win+Shift+S via low-level hook (Win+L excluded)"),
+				func() {
+					ui.Switch(c, &h.hostDraft.Hotkeys.TakeoverWinKeys).Label(i18n.S("开关：接管系统 Win 组合键", "Toggle: Take over system Win hotkeys"))
+				},
+			)
+		},
+	)
 
-	pureui.SettingCardTip(c, i18n.S("快捷启动器", "Quick Launcher"), quickLauncherCardTip(h.app.HostConfig().Launcher.Shortcut), pal, func() {
-		pureui.SettingRow(c, i18n.S("启用快捷启动器", "Enable Quick Launcher"), "", pal, func() {
+	// Quick Launcher section with standalone WinUI 3 SettingsCards.
+	ui.Column(c).FillWidth().Gap(4).Children(func() {
+		winUISectionLabel(c, i18n.S("快捷启动器", "Quick Launcher"), quickLauncherCardTip(h.app.HostConfig().Launcher.Shortcut), pal)
+		winUISettingsCard(c, "card-launcher-enable", pal, pureui.IconSearch, i18n.S("启用快捷启动器", "Enable Quick Launcher"), "", "", func() {
 			ui.Switch(c, &h.hostDraft.Launcher.Enabled).Label(i18n.S("开关：启用快捷启动器", "Toggle: Enable Quick Launcher"))
 		})
-		ui.Divider(c)
-		pureui.SettingRow(c, i18n.S("最多显示结果数", "Max Results"), "", pal, func() {
+		winUISettingsCard(c, "card-launcher-max", pal, pureui.IconSliders, i18n.S("最多显示结果数", "Max Results"), "", "", func() {
 			if ui.NumberInput(c, &h.launcherMax, 4, 30, 1).Label(i18n.S("数值：启动器最大结果数", "Number: Launcher max results")).Changed() {
 				h.hostDraft.Launcher.MaxResults = int(h.launcherMax)
 			}
@@ -678,7 +1094,7 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 					resetTooltip = i18n.S("清空热键", "Clear shortcut")
 				}
 				pureui.IconButton(c.Key("hk-reset-"+spec.ID), pureui.IconRotateCcw, i18n.S("恢复默认", "Reset ")+spec.Label, resetTooltip, false, false, pal).
-					Size(26, 26).Radius(6).Shrink(0).Transition(hostInlineFadeTransition).
+					Size(26, 26).Radius(5).Shrink(0).Transition(hostInlineFadeTransition).
 					OnClick(func() {
 						entry.draft = spec.DefaultGesture
 						h.invalidate()
@@ -689,11 +1105,11 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 			if recording {
 				recLabel = i18n.S("停止", "Stop ") + spec.Label
 			}
-			chip := ui.ButtonBase(c.Key("hk-"+spec.ID)).MinWidth(98).Height(28).Padding(0, 12).Gap(6).Radius(7).Center().Shrink(0).
+			chip := ui.ButtonBase(c.Key("hk-"+spec.ID)).MinWidth(98).Height(28).Padding(0, 12).Gap(6).Radius(5).Center().Shrink(0).
 				Label(recLabel).Tooltip(recTip).Transition(hostHoverTransition)
 
 			chipBg := ui.Transparent
-			chipBorder := pal.Border
+			chipBorder := winUICardBorder(pal)
 			chipFg := pal.TextMuted
 			chipText := i18n.S("点击设置", "Click to set")
 			chipWeight := 400
@@ -704,29 +1120,22 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 				chipFg = pal.Accent
 				chipText = i18n.S("按下组合键…", "Press keys…")
 				chipWeight = 600
-				chip.Shadow(0, 0, 12, 0, pal.Accent.Alpha(0.28))
 			case val != "":
 				chipBg = pal.ControlBg
-				chipBorder = pal.Border
 				chipFg = pal.Text
 				chipText = val
 				chipWeight = 500
-				chip.InsetShadow(0, 1, 0, 0, pal.Specular)
 				if chip.Pressed() {
 					chipBg = pal.CardActive
-					chipBorder = pal.BorderStrong
 				} else if chip.Hovered() {
 					chipBg = pal.CardHover
-					chipBorder = pal.BorderStrong
 				}
 			default:
 				if chip.Pressed() {
 					chipBg = pal.CardActive
-					chipBorder = pal.BorderStrong
 					chipFg = pal.Text
 				} else if chip.Hovered() {
 					chipBg = pal.ControlBg
-					chipBorder = pal.BorderStrong
 					chipFg = pal.TextSecondary
 				}
 			}
@@ -780,18 +1189,25 @@ func (h *settingsView) hotkeyError(idx int) string {
 }
 
 func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
-	h.renderUpdateCard(c, pal)
+	// Top WinUI 3 Update Hero Header (borderless, matching Windows 11 Update hero) + collapsible Update Expander.
+	h.renderUpdateSection(c, pal)
 
-	pureui.SettingCard(c, i18n.S("系统与日志", "System & Logs"), "", pal, func() {
-		pureui.SettingRow(c, i18n.S("开机自动启动", "Launch on Startup"), "", pal, func() {
+	// "More options" standalone WinUI 3 SettingsCards (4px vertical gap).
+	ui.Column(c).FillWidth().Gap(4).Children(func() {
+		winUISectionLabel(c, i18n.S("更多选项", "More options"), "", pal)
+
+		winUISettingsCard(c, "card-startup", pal, iconWinUIPower, i18n.S("开机自动启动", "Launch on Startup"), "", "", func() {
 			ui.Switch(c, &h.hostDraft.Advanced.RunOnStartup).Label(i18n.S("开关：开机自动启动", "Toggle: Launch on Startup"))
 		})
-		ui.Divider(c)
-		pureui.SettingRowTip(
+
+		winUISettingsCard(
 			c,
-			i18n.S("开机以管理员身份自启（免 UAC）", "Launch Elevated at Logon (No UAC)"),
-			i18n.S("通过 Windows 计划任务在登录时以最高权限静默自启，避免每次弹窗且让全局热键在管理员窗口上也可生效", "Register a Windows logon scheduled task with highest privileges to avoid UAC prompts and keep global hotkeys active over elevated windows"),
+			"card-startup-elevated",
 			pal,
+			pureui.IconShield,
+			i18n.S("开机以管理员身份自启（免 UAC）", "Launch Elevated at Logon (No UAC)"),
+			"",
+			i18n.S("通过 Windows 计划任务在登录时以最高权限静默自启，避免每次弹窗且让全局热键在管理员窗口上也可生效", "Register a Windows logon scheduled task with highest privileges to avoid UAC prompts and keep global hotkeys active over elevated windows"),
 			func() {
 				sw := ui.Switch(c, &h.hostDraft.Advanced.RunElevatedOnStartup).Label(i18n.S("开关：开机以管理员身份自启", "Toggle: Launch Elevated on Startup"))
 				if sw.Changed() && h.hostDraft.Advanced.RunElevatedOnStartup {
@@ -799,32 +1215,32 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 				}
 			},
 		)
-		ui.Divider(c)
-		pureui.SettingRowTip(
+
+		winUISettingsCard(
 			c,
-			i18n.S("当前运行权限", "Privilege Level"),
-			i18n.S("普通权限下，当焦点位于以管理员运行的程序（如 Argus / 任务管理器）上时，Windows 会拦截全局热键（UIPI）", "When running as a standard user, Windows UIPI blocks global hotkeys while an elevated window has focus"),
+			"card-privilege",
 			pal,
+			pureui.IconShieldCheck,
+			i18n.S("当前运行权限", "Privilege Level"),
+			"",
+			i18n.S("普通权限下，当焦点位于以管理员运行的程序（如 Argus / 任务管理器）上时，Windows 会拦截全局热键（UIPI）", "When running as a standard user, Windows UIPI blocks global hotkeys while an elevated window has focus"),
 			func() {
 				if h.app.IsElevated() {
 					pureui.PillBadge(c, i18n.S("管理员权限", "Administrator"), pal.Success, pal.SuccessSoft)
 				} else {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						pureui.PillBadge(c, i18n.S("普通权限", "Standard User"), pal.TextMuted, pal.ControlBg)
-						elevBtn := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).
+						elevBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(5).Gap(5).AlignItems(ui.Center).
 							Label(i18n.S("以管理员身份重启", "Restart as Admin")).
 							Tooltip(i18n.S("以管理员身份重启 PureUtils", "Restart PureUtils with administrator privileges")).
-							InsetShadow(0, 1, 0, 0, pal.Specular).Transition(hostHoverTransition)
+							Transition(hostHoverTransition)
 						elevBg := pal.ControlBg
-						elevBorder := pal.Border
 						if elevBtn.Pressed() {
 							elevBg = pal.CardActive
-							elevBorder = pal.BorderStrong
 						} else if elevBtn.Hovered() {
 							elevBg = pal.CardHover
-							elevBorder = pal.BorderStrong
 						}
-						elevBtn.Background(elevBg).Border(1, elevBorder)
+						elevBtn.Background(elevBg).Border(1, winUICardBorder(pal))
 						elevBtn.Children(func() {
 							ui.Icon(c, pureui.IconShield).Size(12, 12).TextColor(pal.TextSecondary)
 							ui.Text(c, i18n.S("提权重启", "Elevate")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
@@ -840,16 +1256,28 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 				}
 			},
 		)
-		ui.Divider(c)
-		pureui.SettingRowTip(c, i18n.S("记录详细日志", "Verbose Logging"), i18n.S("写入更多调试上下文到每日日志文件以便排查问题", "Write detailed diagnostic context to daily log files"), pal, func() {
-			ui.Switch(c, &h.hostDraft.Advanced.VerboseLogging).Label(i18n.S("开关：记录详细日志", "Toggle: Verbose Logging"))
-		})
-		ui.Divider(c)
-		pureui.SettingRowTip(
+
+		winUISettingsCard(
 			c,
-			i18n.S("首次使用引导", "Setup Guide"),
-			i18n.S("重新打开首次使用向导，查看系统权限、可选组件下载状态以及右键/文件关联配置", "Reopen the guided setup wizard to review privileges, optional engines, and Explorer integration"),
+			"card-verbose-log",
 			pal,
+			pureui.IconFileText,
+			i18n.S("记录详细日志", "Verbose Logging"),
+			"",
+			i18n.S("写入更多调试上下文到每日日志文件以便排查问题", "Write detailed diagnostic context to daily log files"),
+			func() {
+				ui.Switch(c, &h.hostDraft.Advanced.VerboseLogging).Label(i18n.S("开关：记录详细日志", "Toggle: Verbose Logging"))
+			},
+		)
+
+		winUISettingsCard(
+			c,
+			"card-onboarding",
+			pal,
+			pureui.IconCompass,
+			i18n.S("首次使用引导", "Setup Guide"),
+			"",
+			i18n.S("重新打开首次使用向导，查看系统权限、可选组件下载状态以及右键/文件关联配置", "Reopen the guided setup wizard to review privileges, optional engines, and Explorer integration"),
 			func() {
 				pureui.IconButton(c, pureui.IconCompass,
 					i18n.S("打开使用引导", "Open Setup Guide"),
@@ -859,80 +1287,108 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 				})
 			},
 		)
-	})
 
-	pureui.SettingCard(c, i18n.S("存储与维护", "Storage & Data"), "", pal, func() {
-		pureui.SettingRow(c, i18n.S("数据目录", "Data Folder"), h.app.Paths().Home, pal, func() {
-			pureui.IconButton(c, pureui.IconFolder,
-				i18n.S("打开数据目录", "Open Data Folder"),
-				i18n.S("在资源管理器中打开数据目录", "Open data folder in Explorer"),
-				false, false, pal).OnClick(func() {
-				if err := mygo.Shell.OpenPath(h.app.Paths().Home); err != nil {
-					h.statusIsRecorded = false
-					h.status = i18n.S("打开目录失败: ", "Failed to open folder: ") + err.Error()
-				}
-				h.invalidate()
-			})
-		})
-	})
-
-	pureui.SettingCardTip(c, i18n.S("已安装模块", "Installed Modules"), i18n.S("可实时开启或关闭已安装的组件，保存后立即生效（无需重启）；精简构建未包含的组件无法开启", "Enable or disable modules live without restarting; excluded modules in Core builds cannot be enabled"), pal, func() {
-		type builtinRow struct {
-			id        string
-			shortName string
-			mod       core.ModuleID
-			title     string
-			desc      string
-			compiled  bool
-			draftPtr  *bool
-		}
-		builtins := []builtinRow{
-			{"pureshot", "PureShot", core.ModuleCapture, "PureShot", i18n.S("区域/整屏/滚动长截图、9 种标注与置顶悬浮贴图", "Region/full-screen/scrolling capture, 9 annotations & pins"), h.app.compiled.Capture, &h.modDraft.Capture},
-			{"purerecord", "PureRecord", core.ModuleRecord, i18n.S("PureRecord（测试）", "PureRecord (Beta)"), i18n.S("区域/窗口/全屏/游戏录屏、实时边框提示与微信预设直发", "Region/window/fullscreen/game recording, live border & WeChat export"), h.app.compiled.Record, &h.modDraft.Record},
-			{"pureclip", "PureClip", core.ModuleHistory, "PureClip", i18n.S("自动监听文本/富文本/图片/文件并持久化检索", "Auto-capture text/rich text/images/files with instant search"), h.app.compiled.History, &h.modDraft.History},
-			{"pureimage", "PureImage", core.ModuleViewer, "PureImage", i18n.S("支持 JPEG Turbo/HEIC/AVIF/JXL/RAW、动图与资源管理器空格预览", "JPEG Turbo/HEIC/AVIF/JXL/RAW, animations & Explorer space preview"), h.app.compiled.Viewer, &h.modDraft.Viewer},
-			{"purevideo", "PureVideo", core.ModuleVideo, "PureVideo", i18n.S("内置 libmpv 硬件解码，支持 21 种常见视频格式与外挂字幕", "Built-in libmpv hardware decoding for 21 formats & external subtitles"), h.app.compiled.Video, &h.modDraft.Video},
-			{"purezip", "PureZip", core.ModuleZip, "PureZip", i18n.S("浏览/智能解压/多线程压缩/加密/右键菜单与文件关联", "Browse, smart extract, multi-threaded compress, encrypt & shell integration"), h.app.compiled.Zip, &h.modDraft.Zip},
-			{"puremonitor", "PureMonitor", core.ModuleMonitor, "PureMonitor", i18n.S("任务栏/悬浮窗系统状态监控、硬件配置详情与游戏帧率 HUD", "Taskbar/floating system monitor, hardware specs & game FPS HUD"), h.app.compiled.Monitor, &h.modDraft.Monitor},
-			{"purefind", "PureFind", core.ModuleFind, "PureFind", i18n.S("全盘文件与应用极速搜索（自研 NTFS USN 引擎与拼音检索）", "Instant global file & app search with native NTFS USN engine & Pinyin"), h.app.compiled.Find, &h.modDraft.Find},
-			{"puretune", "PureTune", core.ModuleTune, "PureTune", i18n.S("系统与 Edge 优化精简（预配置清理、按需提权与快照还原）", "System & Edge optimizer (presets, on-demand elevation & snapshot rollback)"), h.app.compiled.Tune, &h.modDraft.Tune},
-		}
-		installed := h.app.InstalledModules()
-		seen := map[string]bool{}
-		for i, b := range builtins {
-			if i > 0 {
-				ui.Divider(c)
-			}
-			seen[b.id] = true
-			active := h.app.ModuleEnabled(b.mod)
-			pureui.SettingRowTip(c, b.title, b.desc, pal, func() {
-				switch {
-				case !b.compiled:
-					pureui.PillBadge(c, i18n.S("精简构建未包含", "Not in Core build"), pal.TextMuted, pal.ControlBg)
-				case h.app.custom:
-					if active {
-						pureui.PillBadge(c, i18n.S("已启用", "Enabled"), pal.Success, pal.SuccessSoft)
-					} else {
-						pureui.PillBadge(c, i18n.S("未启用", "Disabled"), pal.TextMuted, pal.ControlBg)
+		winUISettingsCard(
+			c,
+			"card-data-dir",
+			pal,
+			pureui.IconFolder,
+			i18n.S("数据目录", "Data Folder"),
+			h.app.Paths().Home,
+			"",
+			func() {
+				pureui.IconButton(c, pureui.IconFolder,
+					i18n.S("打开数据目录", "Open Data Folder"),
+					i18n.S("在资源管理器中打开数据目录", "Open data folder in Explorer"),
+					false, false, pal).OnClick(func() {
+					if err := mygo.Shell.OpenPath(h.app.Paths().Home); err != nil {
+						h.statusIsRecorded = false
+						h.status = i18n.S("打开目录失败: ", "Failed to open folder: ") + err.Error()
 					}
-				case !installed.Enabled(b.mod):
-					pureui.PillBadge(c, i18n.S("未安装", "Not Installed"), pal.TextMuted, pal.ControlBg)
-				default:
-					ui.Switch(c, b.draftPtr).Label(i18n.S("开关：启用 ", "Toggle: Enable ") + b.shortName)
-				}
-			})
-		}
-		for _, p := range h.app.snapshotPlugins() {
-			info := p.Info()
-			if seen[info.ID] {
-				continue
-			}
-			ui.Divider(c)
-			pureui.SettingRowTip(c, info.Name, info.Description, pal, func() {
-				pureui.PillBadge(c, i18n.S("已启用", "Enabled"), pal.Success, pal.SuccessSoft)
-			})
-		}
+					h.invalidate()
+				})
+			},
+		)
 	})
+
+	// Collapsible WinUI 3 SettingsExpander for Installed Modules (expanded by default).
+	type builtinRow struct {
+		id        string
+		shortName string
+		mod       core.ModuleID
+		title     string
+		desc      string
+		compiled  bool
+		draftPtr  *bool
+	}
+	builtins := []builtinRow{
+		{"pureshot", "PureShot", core.ModuleCapture, "PureShot", i18n.S("区域/整屏/滚动长截图、9 种标注与置顶悬浮贴图", "Region/full-screen/scrolling capture, 9 annotations & pins"), h.app.compiled.Capture, &h.modDraft.Capture},
+		{"purerecord", "PureRecord", core.ModuleRecord, i18n.S("PureRecord（测试）", "PureRecord (Beta)"), i18n.S("区域/窗口/全屏/游戏录屏、实时边框提示与微信预设直发", "Region/window/fullscreen/game recording, live border & WeChat export"), h.app.compiled.Record, &h.modDraft.Record},
+		{"pureclip", "PureClip", core.ModuleHistory, "PureClip", i18n.S("自动监听文本/富文本/图片/文件并持久化检索", "Auto-capture text/rich text/images/files with instant search"), h.app.compiled.History, &h.modDraft.History},
+		{"pureimage", "PureImage", core.ModuleViewer, "PureImage", i18n.S("支持 JPEG Turbo/HEIC/AVIF/JXL/RAW、动图与资源管理器空格预览", "JPEG Turbo/HEIC/AVIF/JXL/RAW, animations & Explorer space preview"), h.app.compiled.Viewer, &h.modDraft.Viewer},
+		{"purevideo", "PureVideo", core.ModuleVideo, "PureVideo", i18n.S("内置 libmpv 硬件解码，支持 21 种常见视频格式与外挂字幕", "Built-in libmpv hardware decoding for 21 formats & external subtitles"), h.app.compiled.Video, &h.modDraft.Video},
+		{"purezip", "PureZip", core.ModuleZip, "PureZip", i18n.S("浏览/智能解压/多线程压缩/加密/右键菜单与文件关联", "Browse, smart extract, multi-threaded compress, encrypt & shell integration"), h.app.compiled.Zip, &h.modDraft.Zip},
+		{"puremonitor", "PureMonitor", core.ModuleMonitor, "PureMonitor", i18n.S("任务栏/悬浮窗系统状态监控、硬件配置详情与游戏帧率 HUD", "Taskbar/floating system monitor, hardware specs & game FPS HUD"), h.app.compiled.Monitor, &h.modDraft.Monitor},
+		{"purefind", "PureFind", core.ModuleFind, "PureFind", i18n.S("全盘文件与应用极速搜索（自研 NTFS USN 引擎与拼音检索）", "Instant global file & app search with native NTFS USN engine & Pinyin"), h.app.compiled.Find, &h.modDraft.Find},
+		{"puretune", "PureTune", core.ModuleTune, "PureTune", i18n.S("系统与 Edge 优化精简（预配置清理、按需提权与快照还原）", "System & Edge optimizer (presets, on-demand elevation & snapshot rollback)"), h.app.compiled.Tune, &h.modDraft.Tune},
+	}
+	installed := h.app.InstalledModules()
+	enabledCount := 0
+	for _, b := range builtins {
+		if b.compiled && h.app.ModuleEnabled(b.mod) {
+			enabledCount++
+		}
+	}
+	modSub := i18n.F("已启用 %d / %d 个组件", "%d / %d modules active", enabledCount, len(builtins))
+
+	winUISettingsExpander(
+		c,
+		"exp-modules",
+		pal,
+		pureui.IconPackage,
+		i18n.S("已安装模块", "Installed Modules"),
+		modSub,
+		i18n.S("可实时开启或关闭已安装的组件，保存后立即生效（无需重启）；精简构建未包含的组件无法开启", "Enable or disable modules live without restarting; excluded modules in Core builds cannot be enabled"),
+		&h.modulesExpanded,
+		h.modulesToggled,
+		func() {
+			h.modulesToggled = true
+			h.invalidate()
+		},
+		func() {
+			seen := map[string]bool{}
+			for _, b := range builtins {
+				seen[b.id] = true
+				active := h.app.ModuleEnabled(b.mod)
+				b := b
+				winUIExpanderRow(c, pal, b.title, "", b.desc, func() {
+					switch {
+					case !b.compiled:
+						pureui.PillBadge(c, i18n.S("精简构建未包含", "Not in Core build"), pal.TextMuted, pal.ControlBg)
+					case h.app.custom:
+						if active {
+							pureui.PillBadge(c, i18n.S("已启用", "Enabled"), pal.Success, pal.SuccessSoft)
+						} else {
+							pureui.PillBadge(c, i18n.S("未启用", "Disabled"), pal.TextMuted, pal.ControlBg)
+						}
+					case !installed.Enabled(b.mod):
+						pureui.PillBadge(c, i18n.S("未安装", "Not Installed"), pal.TextMuted, pal.ControlBg)
+					default:
+						ui.Switch(c, b.draftPtr).Label(i18n.S("开关：启用 ", "Toggle: Enable ") + b.shortName)
+					}
+				})
+			}
+			for _, p := range h.app.snapshotPlugins() {
+				info := p.Info()
+				if seen[info.ID] {
+					continue
+				}
+				winUIExpanderRow(c, pal, info.Name, "", info.Description, func() {
+					pureui.PillBadge(c, i18n.S("已启用", "Enabled"), pal.Success, pal.SuccessSoft)
+				})
+			}
+		},
+	)
 }
 
 func (h *settingsView) draftUpdateConfig() config.UpdateConfig {
@@ -942,7 +1398,7 @@ func (h *settingsView) draftUpdateConfig() config.UpdateConfig {
 	return cfg
 }
 
-func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
+func (h *settingsView) renderUpdateSection(c *ui.Context, pal pureui.Palette) {
 	var snap UpdateSnapshot
 	if h.app.updater != nil {
 		snap = h.app.updater.Snapshot()
@@ -953,104 +1409,171 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 		}
 	}
 
-	sub := i18n.F("当前版本 v%s · %s", "Current v%s · %s", core.ShortVersion(snap.CurrentVersion), UpdateChannelLabel(updateChannelFromIndex(h.updateChannelIdx)))
+	heroTitle := i18n.S("已是最新版本", "You're up to date")
+	heroSub := i18n.F("当前版本 v%s · %s", "Current v%s · %s", core.ShortVersion(snap.CurrentVersion), UpdateChannelLabel(updateChannelFromIndex(h.updateChannelIdx)))
 	if !snap.LastCheck.IsZero() {
-		sub += i18n.S(" · 上次检查 ", " · Last checked ") + snap.LastCheck.Format("01-02 15:04")
+		heroSub += i18n.S(" · 上次检查: ", " · Last checked: ") + snap.LastCheck.Format("01-02 15:04")
 	}
 
-	pureui.SettingCard(c, i18n.S("软件更新", "Software Updates"), sub, pal, func() {
-		badgeLabel := i18n.S("未检查", "Not Checked")
-		badgeFg, badgeBg := pal.TextMuted, pal.ControlBg
-		statusTitle := i18n.S("版本状态", "Version Status")
-		statusDesc := ""
-		switch snap.Status {
-		case UpdateChecking:
-			badgeLabel = i18n.S("检查中…", "Checking…")
-			badgeFg, badgeBg = pal.Accent, pal.AccentSoft
-			statusDesc = snap.Stage
-		case UpdateUpToDate:
-			badgeLabel = i18n.S("已是最新", "Up to Date")
-			badgeFg, badgeBg = pal.Success, pal.SuccessSoft
-			statusDesc = i18n.S("当前已是最新版本 v", "You are on the latest version v") + core.ShortVersion(snap.CurrentVersion)
-		case UpdateAvailable:
-			badgeLabel = i18n.S("有新版本", "Update Available")
-			badgeFg, badgeBg = pal.Accent, pal.AccentSoft
-			if snap.Release != nil {
-				if snap.Release.Prerelease {
-					badgeLabel = i18n.S("有测试版", "Beta Available")
-					badgeFg, badgeBg = pal.Warning, pal.WarningSoft
-					statusTitle = i18n.S("发现测试版 ", "New Beta ") + snap.Release.TagName
-				} else {
-					statusTitle = i18n.S("发现新版本 ", "New Version ") + snap.Release.TagName
-				}
-				if snap.Release.AssetSize > 0 {
-					statusDesc = i18n.F("安装包：%s（%.1f MB）", "Package: %s (%.1f MB)", snap.Release.AssetName, float64(snap.Release.AssetSize)/(1024*1024))
-				} else {
-					statusDesc = i18n.S("安装包：", "Package: ") + snap.Release.AssetName
-				}
-			}
-		case UpdateDownloading:
-			badgeLabel = i18n.S("正在下载", "Downloading")
-			badgeFg, badgeBg = pal.Accent, pal.AccentSoft
-			if snap.Release != nil {
-				statusTitle = i18n.S("正在下载 ", "Downloading ") + snap.Release.TagName
-			}
-			statusDesc = snap.Stage
-		case UpdateReady:
-			badgeLabel = i18n.S("待安装", "Ready")
-			badgeFg, badgeBg = pal.Success, pal.SuccessSoft
-			if snap.Release != nil {
-				statusTitle = i18n.F("新版本 %s 已就绪", "Version %s Ready", snap.Release.TagName)
-			}
-		case UpdateInstalling:
-			badgeLabel = i18n.S("正在安装…", "Installing…")
-			badgeFg, badgeBg = pal.Accent, pal.AccentSoft
-			statusDesc = snap.Stage
-		case UpdateError:
-			badgeLabel = i18n.S("检查异常", "Error")
-			badgeFg, badgeBg = pal.Danger, pal.DangerSoft
-			if snap.Err != "" {
-				statusDesc = snap.Err
-			} else {
-				statusDesc = snap.Stage
-			}
+	heroIconColor := pal.Accent
+	badgeColor := ui.Transparent
+	var badgeIcon *ui.SVG
+	switch snap.Status {
+	case UpdateIdle:
+		heroTitle = i18n.S("检查软件更新", "Check for updates")
+	case UpdateChecking:
+		heroTitle = i18n.S("正在检查更新…", "Checking for updates…")
+		if snap.Stage != "" {
+			heroSub = snap.Stage
 		}
+	case UpdateUpToDate:
+		heroTitle = i18n.S("已是最新版本", "You're up to date")
+		badgeColor = pal.Success
+		badgeIcon = pureui.IconCheck
+	case UpdateAvailable:
+		badgeColor = pal.Warning
+		badgeIcon = pureui.IconAlertCircle
+		if snap.Release != nil {
+			if snap.Release.Prerelease {
+				heroTitle = i18n.S("发现测试版 ", "New Beta ") + snap.Release.TagName
+			} else {
+				heroTitle = i18n.S("发现新版本 ", "New Version ") + snap.Release.TagName
+			}
+			if snap.Release.AssetSize > 0 {
+				heroSub = i18n.F("安装包：%s（%.1f MB）", "Package: %s (%.1f MB)", snap.Release.AssetName, float64(snap.Release.AssetSize)/(1024*1024))
+			} else if snap.Release.AssetName != "" {
+				heroSub = i18n.S("安装包：", "Package: ") + snap.Release.AssetName
+			}
+		} else {
+			heroTitle = i18n.S("可供安装的更新", "Updates available")
+		}
+	case UpdateDownloading:
+		if snap.Release != nil {
+			heroTitle = i18n.S("正在下载 ", "Downloading ") + snap.Release.TagName
+		} else {
+			heroTitle = i18n.S("正在下载更新…", "Downloading update…")
+		}
+		if snap.Stage != "" {
+			heroSub = snap.Stage
+		}
+	case UpdateReady:
+		badgeColor = pal.Success
+		badgeIcon = pureui.IconCheck
+		if snap.Release != nil {
+			heroTitle = i18n.F("新版本 %s 已就绪", "Version %s Ready", snap.Release.TagName)
+		} else {
+			heroTitle = i18n.S("更新已就绪", "Update ready to install")
+		}
+	case UpdateInstalling:
+		heroTitle = i18n.S("正在安装更新…", "Installing update…")
+		if snap.Stage != "" {
+			heroSub = snap.Stage
+		}
+	case UpdateError:
+		heroIconColor = pal.Danger
+		badgeColor = pal.Danger
+		badgeIcon = pureui.IconXCircle
+		heroTitle = i18n.S("检查更新异常", "Update check failed")
+		if snap.Err != "" {
+			heroSub = snap.Err
+		} else if snap.Stage != "" {
+			heroSub = snap.Stage
+		}
+	}
 
-		ui.Row(c).AlignItems(ui.Center).Gap(12).Padding(1, 0).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, statusTitle).FontSize(13).FontWeight(500).TextColor(pal.Text).ContentTransition(ui.ContentTransition{})
-				if statusDesc != "" {
-					ui.Text(c, statusDesc).FontSize(11).TextColor(pal.TextMuted).ContentTransition(ui.ContentTransition{})
+	// Top WinUI 3 Update Hero Header: ZERO outer card border, large 44px status icon + title/sub + primary CTA on right.
+	ui.Column(c.Key("update-hero")).FillWidth().Gap(10).Padding(4, 2, 6, 2).Children(func() {
+		ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
+			// Large 44px WinUI 3 update icon with corner status badge (matches Windows 11 Update hero).
+			ui.Box(c).Size(44, 44).Shrink(0).Center().Children(func() {
+				ui.Icon(c, pureui.IconRefreshCw).Size(36, 36).TextColor(heroIconColor)
+				if badgeIcon != nil {
+					ui.Box(c).Absolute().Right(0).Bottom(0).Size(18, 18).Radius(9).
+						Background(badgeColor).Center().Children(func() {
+						ui.Icon(c, badgeIcon).Size(11, 11).TextColor(pal.AccentText)
+					})
 				}
 			})
-			ui.Row(c).Padding(2, 8).Radius(999).Background(badgeBg).AlignItems(ui.Center).Shrink(0).
-				Transition(hostHoverTransition).Children(func() {
-				ui.Text(c, badgeLabel).FontSize(10).FontWeight(600).SingleLine().TextColor(badgeFg).
+
+			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+				ui.Text(c, heroTitle).FontSize(17).FontWeight(600).TextColor(pal.Text).
+					ContentTransition(ui.ContentTransition{})
+				ui.Text(c, heroSub).FontSize(11.5).TextColor(pal.TextMuted).
 					ContentTransition(ui.ContentTransition{})
 			})
-		})
 
-		if snap.Release != nil && strings.TrimSpace(snap.Release.Body) != "" &&
-			(snap.Status == UpdateAvailable || snap.Status == UpdateDownloading || snap.Status == UpdateReady) {
-			highlights, totalHighlights := summarizeUpdateNotes(snap.Release.Body, i18n.Current() == i18n.LangEN, 3)
-			if len(highlights) > 0 {
-				ui.Column(c.Key("update-notes-card")).FillWidth().Padding(10, 12).Gap(5).Radius(9).
-					Background(pal.BgInset).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
-					Transition(hostCardTransition).Children(func() {
-					for _, item := range highlights {
-						ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Start).Children(func() {
-							ui.Box(c).Size(4, 4).Radius(2).Margin(6, 0, 0, 0).Background(pal.Accent).Shrink(0)
-							ui.Text(c, item).FontSize(11.5).LineHeight(1.45).TextColor(pal.TextSecondary).Grow(1).MinWidth(0)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+				switch snap.Status {
+				case UpdateDownloading:
+					pureui.IconButton(c, pureui.IconXCircle,
+						i18n.S("取消下载", "Cancel Download"), i18n.S("取消下载", "Cancel download"),
+						false, true, pal).OnClick(func() {
+						h.app.CancelUpdateDownload()
+					})
+				case UpdateReady:
+					if snap.Release != nil && snap.Release.HTMLURL != "" {
+						urlStr := snap.Release.HTMLURL
+						pureui.IconButton(c, pureui.IconExternalLink,
+							i18n.S("查看详情", "View Details"),
+							i18n.S("打开 GitHub Release 完整更新说明", "Open full release notes on GitHub"),
+							false, false, pal).OnClick(func() {
+							if !h.app.headless {
+								_ = mygo.Shell.OpenExternal(urlStr)
+							}
 						})
 					}
-					if extra := totalHighlights - len(highlights); extra > 0 {
-						ui.Text(c, i18n.F("另有 %d 项变更", "+%d more", extra)).
-							FontSize(10.5).TextColor(pal.TextMuted).Padding(2, 0, 0, 11).
-							Tooltip(i18n.S("点击查看详情打开完整更新说明", "Click View Details for full release notes"))
+					ui.PrimaryButton(c, i18n.S("立即安装并重启", "Install & Restart")).OnClick(func() {
+						if err := h.app.InstallUpdate(); err != nil {
+							h.statusIsRecorded = false
+							h.status = i18n.S("安装更新失败: ", "Failed to install update: ") + err.Error()
+							h.invalidate()
+						}
+					})
+				case UpdateAvailable:
+					if snap.Release != nil && snap.Release.TagName != "" {
+						tag := snap.Release.TagName
+						pureui.IconButton(c, pureui.IconEyeOff,
+							i18n.S("忽略此版本", "Skip Version"),
+							i18n.S("忽略此版本更新提示", "Skip prompt for this version"),
+							false, false, pal).OnClick(func() {
+							h.statusIsRecorded = false
+							if err := h.app.SkipUpdateVersion(tag); err != nil {
+								h.status = i18n.S("记录忽略版本失败: ", "Failed to skip version: ") + err.Error()
+							} else {
+								h.status = i18n.S("已忽略后台提示：", "Skipped background prompt for ") + tag
+								h.hostOrig.Update.SkippedVersion = tag
+								h.hostDraft.Update.SkippedVersion = tag
+							}
+							h.invalidate()
+						})
 					}
-				})
-			}
-		}
+					if snap.Release != nil && snap.Release.HTMLURL != "" {
+						urlStr := snap.Release.HTMLURL
+						pureui.IconButton(c, pureui.IconExternalLink,
+							i18n.S("查看详情", "View Details"),
+							i18n.S("打开 GitHub Release 完整更新说明", "Open full release notes on GitHub"),
+							false, false, pal).OnClick(func() {
+							if !h.app.headless {
+								_ = mygo.Shell.OpenExternal(urlStr)
+							}
+						})
+					}
+					pureui.IconButton(c, pureui.IconRefreshCw,
+						i18n.S("重新检查", "Recheck"), i18n.S("重新检查更新", "Recheck for updates"),
+						false, false, pal).OnClick(func() {
+						h.app.CheckForUpdatesWithConfig(h.draftUpdateConfig(), true)
+					})
+					ui.PrimaryButton(c, i18n.S("下载更新", "Download Update")).OnClick(func() {
+						h.app.DownloadUpdate()
+					})
+				default:
+					busy := snap.Status == UpdateChecking || snap.Status == UpdateInstalling
+					ui.PrimaryButton(c, i18n.S("检查更新", "Check for Updates")).Disabled(busy).OnClick(func() {
+						h.app.CheckForUpdatesWithConfig(h.draftUpdateConfig(), true)
+					})
+				}
+			})
+		})
 
 		if snap.Status == UpdateDownloading {
 			pct := 0.0
@@ -1074,117 +1597,122 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 							FontSize(11).TextColor(pal.TextSecondary).Shrink(0)
 					}
 				})
-				ui.Progress(c, pct).FillWidth().Height(6).Radius(3)
+				ui.Progress(c, pct).FillWidth().Height(5).Radius(2.5)
 			})
 		}
+	})
 
-		ui.Row(c).Gap(8).Wrap().Children(func() {
-			switch snap.Status {
-			case UpdateDownloading:
-				pureui.IconButton(c, pureui.IconXCircle,
-					i18n.S("取消下载", "Cancel Download"), i18n.S("取消下载", "Cancel download"),
-					false, true, pal).OnClick(func() {
-					h.app.CancelUpdateDownload()
-				})
-			case UpdateReady:
-				ui.PrimaryButton(c, i18n.S("立即安装并重启", "Install & Restart")).OnClick(func() {
-					if err := h.app.InstallUpdate(); err != nil {
-						h.statusIsRecorded = false
-						h.status = i18n.S("安装更新失败: ", "Failed to install update: ") + err.Error()
-						h.invalidate()
+	// Collapsible Update Highlights & Settings SettingsExpander (matches Figure 2's expander).
+	var highlights []string
+	var totalHighlights int
+	if snap.Release != nil && strings.TrimSpace(snap.Release.Body) != "" &&
+		(snap.Status == UpdateAvailable || snap.Status == UpdateDownloading || snap.Status == UpdateReady) {
+		highlights, totalHighlights = summarizeUpdateNotes(snap.Release.Body, i18n.Current() == i18n.LangEN, 3)
+	}
+	expSub := i18n.S("更新渠道、自动检查与下载源设置", "Channel, auto-check, and download mirror settings")
+	if len(highlights) > 0 && snap.Release != nil {
+		expSub = i18n.F("%s 更新摘要与更新选项", "%s release highlights & update options", snap.Release.TagName)
+	}
+
+	winUISettingsExpander(
+		c,
+		"exp-updates",
+		pal,
+		pureui.IconDownload,
+		i18n.S("软件更新", "Software Updates"),
+		expSub,
+		"",
+		&h.updateSettingsExpanded,
+		h.updateSettingsToggled,
+		func() {
+			h.updateSettingsToggled = true
+			h.invalidate()
+		},
+		func() {
+			if len(highlights) > 0 {
+				winUIExpanderDivider(c, pal)
+				ui.Column(c.Key("update-notes-card")).FillWidth().Padding(10, 16, 10, 46).Gap(5).
+					Transition(hostCardTransition).Children(func() {
+					for _, item := range highlights {
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
+							ui.Box(c).Size(4, 4).Radius(2).Margin(6, 0, 0, 0).Background(pal.Accent).Shrink(0)
+							ui.Text(c, item).FontSize(12).LineHeight(1.45).TextColor(pal.TextSecondary).Grow(1).MinWidth(0)
+						})
+					}
+					if extra := totalHighlights - len(highlights); extra > 0 {
+						ui.Text(c, i18n.F("另有 %d 项变更", "+%d more", extra)).
+							FontSize(11).TextColor(pal.TextMuted).Padding(2, 0, 0, 12).
+							Tooltip(i18n.S("点击查看详情打开完整更新说明", "Click View Details for full release notes"))
 					}
 				})
-				if snap.Release != nil && snap.Release.HTMLURL != "" {
-					urlStr := snap.Release.HTMLURL
-					pureui.IconButton(c, pureui.IconExternalLink,
-						i18n.S("查看详情", "View Details"),
-						i18n.S("打开 GitHub Release 完整更新说明", "Open full release notes on GitHub"),
-						false, false, pal).OnClick(func() {
-						if !h.app.headless {
-							_ = mygo.Shell.OpenExternal(urlStr)
-						}
-					})
-				}
-			case UpdateAvailable:
-				ui.PrimaryButton(c, i18n.S("下载更新", "Download Update")).OnClick(func() {
-					h.app.DownloadUpdate()
-				})
-				if snap.Release != nil && snap.Release.TagName != "" {
-					tag := snap.Release.TagName
-					pureui.IconButton(c, pureui.IconEyeOff,
-						i18n.S("忽略此版本", "Skip Version"),
-						i18n.S("忽略此版本更新提示", "Skip prompt for this version"),
-						false, false, pal).OnClick(func() {
-						h.statusIsRecorded = false
-						if err := h.app.SkipUpdateVersion(tag); err != nil {
-							h.status = i18n.S("记录忽略版本失败: ", "Failed to skip version: ") + err.Error()
-						} else {
-							h.status = i18n.S("已忽略后台提示：", "Skipped background prompt for ") + tag
-							h.hostOrig.Update.SkippedVersion = tag
-							h.hostDraft.Update.SkippedVersion = tag
-						}
-						h.invalidate()
-					})
-				}
-				if snap.Release != nil && snap.Release.HTMLURL != "" {
-					urlStr := snap.Release.HTMLURL
-					pureui.IconButton(c, pureui.IconExternalLink,
-						i18n.S("查看详情", "View Details"),
-						i18n.S("打开 GitHub Release 完整更新说明", "Open full release notes on GitHub"),
-						false, false, pal).OnClick(func() {
-						if !h.app.headless {
-							_ = mygo.Shell.OpenExternal(urlStr)
-						}
-					})
-				}
-				pureui.IconButton(c, pureui.IconRefreshCw,
-					i18n.S("重新检查", "Recheck"), i18n.S("重新检查更新", "Recheck for updates"),
-					false, false, pal).OnClick(func() {
-					h.app.CheckForUpdatesWithConfig(h.draftUpdateConfig(), true)
-				})
-			default:
-				busy := snap.Status == UpdateChecking || snap.Status == UpdateInstalling
-				ui.PrimaryButton(c, i18n.S("检查更新", "Check for Updates")).Disabled(busy).OnClick(func() {
-					h.app.CheckForUpdatesWithConfig(h.draftUpdateConfig(), true)
-				})
 			}
-		})
 
-		ui.Divider(c)
-		pureui.SettingRowTip(c, i18n.S("自动检查更新", "Auto-Check Updates"), i18n.S("定期在后台静默检查 GitHub Releases 新版本（仅在有新版本时提醒）", "Silently check GitHub Releases on schedule and notify only when a new version appears"), pal, func() {
-			ui.Switch(c, &h.hostDraft.Update.AutoCheck).Label(i18n.S("开关：自动检查更新", "Toggle: Auto-Check Updates"))
-		})
-		ui.Divider(c)
-		pureui.SettingRowTip(c, i18n.S("发现新版本后自动下载", "Auto-Download Updates"), i18n.S("在后台通过所选镜像提前下载并校验安装包，待您点击安装时一键升级", "Pre-download and verify installers in the background for one-click install"), pal, func() {
-			ui.Switch(c, &h.hostDraft.Update.AutoDownload).Label(i18n.S("开关：自动下载更新", "Toggle: Auto-Download Updates"))
-		})
-		ui.Divider(c)
-		pureui.SettingRowTip(c, i18n.S("更新渠道", "Update Channel"), i18n.S("稳定版仅推送正式版本；测试版（Beta）可抢先体验新功能与性能优化", "Stable receives official releases only; Beta includes pre-releases for early testing"), pal, func() {
-			seg := ui.Segmented(c, &h.updateChannelIdx, i18n.S("稳定版", "Stable"), i18n.S("测试版 (Beta)", "Beta")).Label(i18n.S("更新渠道", "Update Channel"))
-			seg.Border(0, ui.Transparent)
-			if seg.Changed() {
-				h.hostDraft.Update.Channel = updateChannelFromIndex(h.updateChannelIdx)
-			}
-		})
-		ui.Divider(c)
-		opts := UpdateDownloadSourceLabels()
-		curSourceLabel := UpdateSourceLabel(h.hostDraft.Update.DownloadSource)
-		pureui.SettingRowTip(c, i18n.S("更新下载源", "Download Source"), i18n.S("推荐保持「自动优选」，依次尝试加速镜像与 GitHub 官方源", "Auto tries mirrors before official GitHub"), pal, func() {
-			sel := ui.Select(c, &curSourceLabel, opts).Width(220).Label(i18n.S("更新下载源", "Download Source"))
-			sel.Border(0, ui.Transparent)
-			if sel.Changed() {
-				h.hostDraft.Update.DownloadSource = UpdateSourceIDFromLabel(curSourceLabel)
-			}
-		})
-		ui.Divider(c)
-		pureui.SettingRow(c, i18n.S("检查频率", "Check Interval"), "", pal, func() {
-			seg := ui.Segmented(c, &h.updateIntervalIdx, i18n.S("6 小时", "6h"), i18n.S("每天", "Daily"), i18n.S("3 天", "3d"), i18n.S("每周", "Weekly")).Label(i18n.S("更新检查频率", "Update Check Interval"))
-			seg.Border(0, ui.Transparent)
-			if seg.Changed() {
-				h.hostDraft.Update.CheckIntervalHours = updateIntervalFromIndex(h.updateIntervalIdx)
-			}
-		})
-	})
+			winUIExpanderRow(
+				c,
+				pal,
+				i18n.S("自动检查更新", "Auto-Check Updates"),
+				"",
+				i18n.S("定期在后台静默检查 GitHub Releases 新版本（仅在有新版本时提醒）", "Silently check GitHub Releases on schedule and notify only when a new version appears"),
+				func() {
+					ui.Switch(c, &h.hostDraft.Update.AutoCheck).Label(i18n.S("开关：自动检查更新", "Toggle: Auto-Check Updates"))
+				},
+			)
+			winUIExpanderRow(
+				c,
+				pal,
+				i18n.S("发现新版本后自动下载", "Auto-Download Updates"),
+				"",
+				i18n.S("在后台通过所选镜像提前下载并校验安装包，待您点击安装时一键升级", "Pre-download and verify installers in the background for one-click install"),
+				func() {
+					ui.Switch(c, &h.hostDraft.Update.AutoDownload).Label(i18n.S("开关：自动下载更新", "Toggle: Auto-Download Updates"))
+				},
+			)
+			winUIExpanderRow(
+				c,
+				pal,
+				i18n.S("更新渠道", "Update Channel"),
+				"",
+				i18n.S("稳定版仅推送正式版本；测试版（Beta）可抢先体验新功能与性能优化", "Stable receives official releases only; Beta includes pre-releases for early testing"),
+				func() {
+					seg := ui.Segmented(c, &h.updateChannelIdx, i18n.S("稳定版", "Stable"), i18n.S("测试版 (Beta)", "Beta")).Label(i18n.S("更新渠道", "Update Channel"))
+					seg.Border(0, ui.Transparent)
+					if seg.Changed() {
+						h.hostDraft.Update.Channel = updateChannelFromIndex(h.updateChannelIdx)
+					}
+				},
+			)
+			opts := UpdateDownloadSourceLabels()
+			curSourceLabel := UpdateSourceLabel(h.hostDraft.Update.DownloadSource)
+			winUIExpanderRow(
+				c,
+				pal,
+				i18n.S("更新下载源", "Download Source"),
+				"",
+				i18n.S("推荐保持「自动优选」，依次尝试加速镜像与 GitHub 官方源", "Auto tries mirrors before official GitHub"),
+				func() {
+					sel := ui.Select(c, &curSourceLabel, opts).Width(220).Label(i18n.S("更新下载源", "Download Source"))
+					sel.Border(0, ui.Transparent)
+					if sel.Changed() {
+						h.hostDraft.Update.DownloadSource = UpdateSourceIDFromLabel(curSourceLabel)
+					}
+				},
+			)
+			winUIExpanderRow(
+				c,
+				pal,
+				i18n.S("检查频率", "Check Interval"),
+				"",
+				"",
+				func() {
+					seg := ui.Segmented(c, &h.updateIntervalIdx, i18n.S("6 小时", "6h"), i18n.S("每天", "Daily"), i18n.S("3 天", "3d"), i18n.S("每周", "Weekly")).Label(i18n.S("更新检查频率", "Update Check Interval"))
+					seg.Border(0, ui.Transparent)
+					if seg.Changed() {
+						h.hostDraft.Update.CheckIntervalHours = updateIntervalFromIndex(h.updateIntervalIdx)
+					}
+				},
+			)
+		},
+	)
 }
 
 func (h *settingsView) startRecording(id string) {

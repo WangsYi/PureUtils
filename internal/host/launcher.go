@@ -1084,7 +1084,7 @@ func (l *launcherView) view(c *ui.Context) {
 	}
 
 	shell := ui.Column(c.Key("launcher-shell")).Fill().Radius(shellRadius).Background(shellBg).
-		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip()
+		Border(1, winUIPopupBorder(pal)).Clip()
 	if p := hostEnterProgress(shell, l.playEnter, hostPanelSpring, &l.enterStarted); p < 0.999 {
 		scale := 0.982 + 0.018*p
 		shell.Opacity(p).Translate(0, -10*(1-p)).Scale(scale, scale)
@@ -1152,13 +1152,7 @@ func (l *launcherView) view(c *ui.Context) {
 			l.list.Label = func(i int) string { return l.items[i].Title }
 			l.list.Selected = &l.selected
 
-			selectedBg := pal.CardHover
-			if pal.Dark || pal.Vibrant {
-				selectedBg = pal.CardActive
-			}
-			if pal.Vibrant && !pal.Dark {
-				selectedBg = pal.ControlBg
-			}
+			selectedBg := winUISelectionFill(pal)
 			listTheme := *c.Theme()
 			listTheme.Accent = ui.Transparent
 			listTheme.AccentText = pal.Text
@@ -1249,8 +1243,8 @@ func (l *launcherView) renderActionMenu(c *ui.Context, pal pureui.Palette) {
 			})
 
 		ui.Column(c.Key("launcher-action-menu")).Absolute().Right(12).Bottom(40).Width(256).
-			Padding(5).Gap(2).Radius(11).Background(pal.BgSolid).
-			Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).
+			Padding(5).Gap(2).Radius(8).Background(pal.BgSolid).
+			Border(1, winUIPopupBorder(pal)).
 			Shadow(0, 14, 34, 0, shadowCol).Transition(hostPopoverTransition).Children(func() {
 			ui.Row(c).Padding(4, 9, 5, 9).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, truncateLauncherMiddle(item.Title, 28)).
@@ -1289,8 +1283,7 @@ func (l *launcherView) renderActionMenu(c *ui.Context, pal pureui.Palette) {
 				row.Children(func() {
 					if active {
 						ui.Box(c.Key("launcher-menu-sel-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-							Radius(7).Background(pal.CardActive).Border(1, pal.Border).
-							InsetShadow(0, 1, 0, 0, pal.Specular).PassThrough().
+							Radius(5).Background(winUISelectionFill(pal)).PassThrough().
 							Transition(ui.ElementTransition{Match: launcherMenuSelBg{}, Animation: &hostSelectionSpring})
 					}
 					ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
@@ -1325,7 +1318,7 @@ func truncateLauncherMiddle(s string, maxRunes int) string {
 
 func (l *launcherView) contextRibbon(c *ui.Context, pal pureui.Palette) {
 	ctxChip := func(dot ui.Color, label string) {
-		ui.Row(c).Padding(2, 8).Gap(6).Radius(6).Background(pal.ControlBg).Border(1, pal.Border).
+		ui.Row(c).Padding(2, 8).Gap(6).Radius(5).Background(winUISelectionFill(pal)).
 			AlignItems(ui.Center).MinWidth(0).Shrink(1).Children(func() {
 			ui.Box(c).Size(5, 5).Radius(2.5).Background(dot).Shrink(0)
 			ui.Text(c, label).FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextSecondary).Shrink(1).MinWidth(0)
@@ -1379,12 +1372,12 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 	c := row.Context
 	selected := row.Selected()
 
-	r := ui.Box(c).Height(40).FillWidth().Radius(8).Transition(hostHoverTransition)
+	r := ui.Box(c).Height(40).FillWidth().Radius(5).Transition(hostHoverTransition)
 	if item.Subtitle != "" {
 		r.Tooltip(item.Subtitle)
 	}
 	if !selected && r.Hovered() {
-		r.Background(pal.CardHover)
+		r.Background(winUISelectionHoverFill(pal))
 	} else {
 		r.Background(ui.Transparent)
 	}
@@ -1416,8 +1409,7 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 	r.Children(func() {
 		if selected {
 			ui.Box(c.Key("launcher-sel-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-				Radius(8).Background(selectedBg).Border(1, pal.Border).
-				InsetShadow(0, 1, 0, 0, pal.Specular).PassThrough().
+				Radius(5).Background(selectedBg).PassThrough().
 				Transition(ui.ElementTransition{Match: launcherSelBg{}, Animation: &hostSelectionSpring})
 		}
 		ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
@@ -1425,7 +1417,6 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 			ui.Box(c).Size(3, 16).Shrink(0).Center().Children(func() {
 				if selected {
 					ui.Box(c.Key("launcher-sel-pill")).Size(3, 16).Radius(1.5).Background(pillCol).
-						Shadow(0, 0, 8, 0, pillCol.Alpha(0.35)).
 						Transition(ui.ElementTransition{Match: launcherSelPill{}, Animation: &hostSelectionSpring})
 				}
 			})

@@ -713,7 +713,7 @@ func (v *onboardingView) topStepperBar(c *ui.Context, pal pureui.Palette, steps 
 			done := i < stepIdx
 
 			if i > 0 {
-				lineCol := pal.BorderStrong
+				lineCol := winUIDividerColor(pal)
 				if i <= stepIdx {
 					lineCol = pal.Accent.Alpha(0.65)
 				}
@@ -742,14 +742,13 @@ func (v *onboardingView) topStepperBar(c *ui.Context, pal pureui.Palette, steps 
 					labelFg = pal.Text
 				}
 			case active:
-				bg = pal.AccentSoft
-				btn.InsetShadow(0, 1, 0, 0, pal.Specular)
+				bg = winUISelectionFill(pal)
 				badgeBg = pal.Accent
 				badgeFg = pal.AccentText
 				labelFg = pal.Text
 				labelWeight = 600
 				if btn.Pressed() {
-					bg = pal.Accent.Alpha(0.24)
+					bg = winUISelectionPressedFill(pal)
 				}
 			default:
 				if btn.Pressed() {
@@ -772,12 +771,9 @@ func (v *onboardingView) topStepperBar(c *ui.Context, pal pureui.Palette, steps 
 				})
 				ui.Text(c, st.label).FontSize(12).FontWeight(labelWeight).SingleLine().TextColor(labelFg)
 				if active {
-					pillCol := pal.Accent
-					if pal.Dark {
-						pillCol = pal.AccentHover
-					}
+					pillCol := winUIAccentPillColor(pal)
 					ui.Box(c.Key("step-active-bar")).Absolute().Left(14).Right(14).Bottom(0).Height(2).
-						Radius(1).Background(pillCol).Shadow(0, 0, 6, 0, pillCol.Alpha(0.35)).PassThrough().
+						Radius(1).Background(pillCol).PassThrough().
 						Transition(ui.ElementTransition{Match: onboardingStepBg{}, Animation: &hostSelectionSpring})
 				}
 			})
@@ -816,9 +812,8 @@ func (v *onboardingView) renderWelcomeHero(c *ui.Context, pal pureui.Palette, cu
 			p.Fill(inner, innerGlow, inner.W/2)
 		}).Children(func() {
 			ui.Box(c).Size(72, 72).Radius(20).
-				Background(pal.CardBg).Border(1, pal.BorderStrong).
+				Background(winUICardBg(pal)).Border(1, winUICardBorder(pal)).
 				Shadow(0, 10, 26, 0, pal.Accent.Alpha(0.24)).
-				InsetShadow(0, 1, 0, 0, pal.Specular).
 				Center().Children(func() {
 				if bmp := onboardingAppIconBitmap(); bmp != nil {
 					ui.Image(c, bmp).Fit(ui.Contain).Size(52, 52)
@@ -863,12 +858,9 @@ func (v *onboardingView) renderWelcomeHero(c *ui.Context, pal pureui.Palette, cu
 		ui.Row(c).FillWidth().Gap(12).Children(func() {
 			for idx, pl := range pillars {
 				card := ui.Column(c.Key(fmt.Sprintf("pillar-%d", idx))).Grow(1).MinWidth(0).
-					Padding(14, 14).Gap(8).Radius(12).
-					Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+					Padding(14, 14).Gap(8).Radius(8).
+					Background(winUICardBg(pal)).Border(1, winUICardBorder(pal)).
 					Transition(hostStaggerCardTransition(idx))
-				if !pal.Dark && !pal.Vibrant {
-					card.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
-				}
 				card.Children(func() {
 					ui.Box(c).Size(32, 32).Radius(9).Background(pl.accent.Alpha(0.16)).Center().Children(func() {
 						ui.Icon(c, pl.icon).Size(16, 16).TextColor(pl.accent)
@@ -880,7 +872,7 @@ func (v *onboardingView) renderWelcomeHero(c *ui.Context, pal pureui.Palette, cu
 		})
 
 		ui.Row(c.Key("welcome-prefs")).FillWidth().Padding(10, 16).Gap(16).Wrap().AlignItems(ui.Center).Justify(ui.Center).
-			Radius(12).Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+			Radius(8).Background(winUICardBg(pal)).Border(1, winUICardBorder(pal)).
 			Transition(hostStaggerCardTransition(3)).
 			Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -1059,10 +1051,10 @@ func (v *onboardingView) renderFeaturesShowcase(c *ui.Context, pal pureui.Palett
 	}
 
 	ui.Row(c.Key("launcher-banner")).FillWidth().Padding(11, 16).Gap(10).AlignItems(ui.Center).
-		Radius(12).Background(pal.AccentSoft).Border(1, pal.AccentBorder).
-		InsetShadow(0, 1, 0, 0, pal.Specular).Transition(hostStaggerCardTransition((len(cards) + 1) / 2)).Children(func() {
-		ui.Box(c).Size(28, 28).Radius(8).Gradient(pal.Accent, pal.AccentEnd, 135).
-			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).Center().Shrink(0).Children(func() {
+		Radius(8).Background(pal.AccentSoft).Border(1, winUICardBorder(pal)).
+		Transition(hostStaggerCardTransition((len(cards) + 1) / 2)).Children(func() {
+		ui.Box(c).Size(28, 28).Radius(7).Gradient(pal.Accent, pal.AccentEnd, 135).
+			Center().Shrink(0).Children(func() {
 			ui.Icon(c, pureui.IconCompass).Size(14, 14).TextColor(pal.AccentText)
 		})
 		ui.Text(c, i18n.S("随时呼出全局命令面板，快速检索所有功能、打开设置或处理选中文件",
@@ -1074,11 +1066,8 @@ func (v *onboardingView) renderFeaturesShowcase(c *ui.Context, pal pureui.Palett
 
 func (v *onboardingView) renderFeatureCard(c *ui.Context, pal pureui.Palette, fc featureCardSpec, rowIdx int) {
 	card := ui.Row(c.Key("feat-"+fc.id)).Grow(1).MinWidth(0).Padding(12, 14).Gap(11).AlignItems(ui.Start).
-		Radius(12).Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+		Radius(8).Background(winUICardBg(pal)).Border(1, winUICardBorder(pal)).
 		Transition(hostStaggerCardTransition(rowIdx))
-	if !pal.Dark && !pal.Vibrant {
-		card.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
-	}
 	card.Children(func() {
 		ui.Box(c).Size(36, 36).Radius(10).Background(fc.accent.Alpha(0.16)).Center().Shrink(0).Children(func() {
 			ui.Icon(c, fc.icon).Size(17, 17).TextColor(fc.accent)
@@ -1123,8 +1112,8 @@ func (v *onboardingView) renderPathsStep(
 		return
 	}
 
-	ui.Column(c).FillWidth().Padding(14, 18).Gap(8).Radius(14).
-		Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+	ui.Column(c).FillWidth().Padding(14, 18).Gap(8).Radius(8).
+		Background(winUICardBg(pal)).Border(1, winUICardBorder(pal)).
 		Children(func() {
 			for idx, item := range filtered {
 				item := item
@@ -1347,12 +1336,9 @@ func (v *onboardingView) renderPathItemRow(c *ui.Context, pal pureui.Palette, it
 }
 
 func (v *onboardingView) renderGuideItem(c *ui.Context, pal pureui.Palette, item purekit.SetupGuideItem, actionErr string, idx int) {
-	card := ui.Column(c.Key(item.ID)).Padding(13, 16).Gap(7).Radius(12).
-		Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+	card := ui.Column(c.Key(item.ID)).Padding(13, 16).Gap(7).Radius(8).
+		Background(winUICardBg(pal)).Border(1, winUICardBorder(pal)).
 		Transition(hostStaggerCardTransition(idx))
-	if !pal.Dark && !pal.Vibrant {
-		card.Shadow(0, 1, 3, 0, ui.RGBA(15, 23, 42, 0.04))
-	}
 	card.Children(func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).FillWidth().Children(func() {
 			icon := item.Icon

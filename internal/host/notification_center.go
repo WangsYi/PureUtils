@@ -597,7 +597,7 @@ func (t *toastItem) view(c *ui.Context) {
 			return
 		}
 		card := ui.Row(c.Key(fmt.Sprintf("toast-card-%d", t.id))).Fill().Radius(8).Background(bg).
-			Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().
+			Border(1, winUIPopupBorder(pal)).Clip().
 			Transition(hostToastExitTransition)
 		if p := hostEnterProgress(card, t.playEnter, hostToastSpring, &t.enterStarted); p < 0.999 {
 			scale := 0.97 + 0.03*p
@@ -612,7 +612,7 @@ func (t *toastItem) view(c *ui.Context) {
 				// Header row: icon badge + title + dismiss button (separate from clickable body).
 				ui.Row(c).AlignItems(ui.Center).Gap(8).FillWidth().Children(func() {
 					ui.Box(c).Size(24, 24).Radius(7).Background(accentBg).
-						InsetShadow(0, 1, 0, 0, pal.Specular).Center().Shrink(0).Children(func() {
+						Center().Shrink(0).Children(func() {
 						ui.Icon(c, icon).Size(13, 13).TextColor(accentFg)
 					})
 					ui.Text(c, t.notif.Title).FontSize(13).FontWeight(600).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)

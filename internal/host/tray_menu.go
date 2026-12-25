@@ -439,7 +439,7 @@ func (v *trayMenuView) view(c *ui.Context) {
 	}
 
 	shell := ui.Column(c.Key("tray-menu-shell")).Fill().Radius(8).Background(shellBg).
-		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).
+		Border(1, winUIPopupBorder(pal)).
 		Padding(trayMenuPadding).Clip()
 	if p := hostEnterProgress(shell, v.playEnter, hostPopoverSpring, &v.enterStarted); p < 0.999 {
 		scale := 0.975 + 0.025*p
@@ -484,11 +484,9 @@ func (v *trayMenuView) renderEntry(c *ui.Context, pal pureui.Palette, idx int, e
 		return
 	}
 
-	selBg := pal.CardHover
+	selBg := winUISelectionFill(pal)
 	if entry.Accent {
 		selBg = pal.AccentSoft
-	} else if pal.Vibrant && !pal.Dark {
-		selBg = pal.ControlBg
 	}
 
 	labelCol := pal.Text
@@ -508,8 +506,7 @@ func (v *trayMenuView) renderEntry(c *ui.Context, pal pureui.Palette, idx int, e
 	row.Children(func() {
 		if active {
 			ui.Box(c.Key("tray-sel-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-				Radius(6).Background(selBg).Border(1, pal.Border).
-				InsetShadow(0, 1, 0, 0, pal.Specular).PassThrough().
+				Radius(5).Background(selBg).PassThrough().
 				Transition(ui.ElementTransition{Match: trayMenuSelBg{}, Animation: &hostSelectionSpring})
 		}
 		ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
