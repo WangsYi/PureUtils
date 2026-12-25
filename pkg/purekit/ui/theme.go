@@ -15,6 +15,7 @@ type Palette struct {
 	BgElevated         ui.Color
 	BgInset            ui.Color
 	CardBg             ui.Color
+	CardBorder         ui.Color
 	ControlBg          ui.Color
 	CardHover          ui.Color
 	CardActive         ui.Color
@@ -116,17 +117,18 @@ func PaletteForSurface(dark, vibrant bool) Palette {
 			SidebarBg:          ui.Hex("#121215"),
 			BgElevated:         ui.Hex("#1E1E22"),
 			BgInset:            ui.Hex("#101013"),
-			CardBg:             ui.Hex("#1F1F24"),
+			CardBg:             ui.Hex("#202023"),
+			CardBorder:         ui.RGBA(0, 0, 0, 0.36),
 			ControlBg:          ui.Hex("#28282E"),
-			CardHover:          ui.Hex("#2E2E35"),
-			CardActive:         ui.Hex("#373740"),
-			Border:             ui.RGBA(255, 255, 255, 0.062),
-			BorderStrong:       ui.RGBA(255, 255, 255, 0.125),
-			SurfaceStroke:      ui.RGBA(255, 255, 255, 0.072),
-			Specular:           ui.RGBA(255, 255, 255, 0.068),
-			SpecularStrong:     ui.RGBA(255, 255, 255, 0.125),
+			CardHover:          ui.Hex("#2B2B31"),
+			CardActive:         ui.Hex("#33333A"),
+			Border:             ui.RGBA(255, 255, 255, 0.055),
+			BorderStrong:       ui.RGBA(255, 255, 255, 0.085),
+			SurfaceStroke:      ui.RGBA(0, 0, 0, 0.36),
+			Specular:           ui.Transparent,
+			SpecularStrong:     ui.RGBA(255, 255, 255, 0.09),
 			SurfaceGlass:       ui.RGBA(26, 26, 31, 0.82),
-			SurfaceGlassBorder: ui.RGBA(255, 255, 255, 0.115),
+			SurfaceGlassBorder: ui.RGBA(255, 255, 255, 0.09),
 			AmbientScrim:       ui.RGBA(14, 14, 17, 0.62),
 			Text:               ui.Hex("#F5F5F7"),
 			TextSecondary:      ui.Hex("#B8B8C2"),
@@ -185,16 +187,17 @@ func PaletteForSurface(dark, vibrant bool) Palette {
 			BgElevated:         ui.Hex("#FFFFFF"),
 			BgInset:            ui.Hex("#E9EBF0"),
 			CardBg:             ui.Hex("#FFFFFF"),
+			CardBorder:         ui.RGBA(0, 0, 0, 0.06),
 			ControlBg:          ui.Hex("#F1F2F6"),
 			CardHover:          ui.Hex("#E7E9EF"),
 			CardActive:         ui.Hex("#DDE0E8"),
-			Border:             ui.RGBA(20, 22, 28, 0.068),
-			BorderStrong:       ui.RGBA(20, 22, 28, 0.13),
-			SurfaceStroke:      ui.RGBA(20, 22, 28, 0.075),
-			Specular:           ui.RGBA(255, 255, 255, 0.88),
-			SpecularStrong:     ui.RGBA(255, 255, 255, 0.96),
+			Border:             ui.RGBA(0, 0, 0, 0.06),
+			BorderStrong:       ui.RGBA(0, 0, 0, 0.11),
+			SurfaceStroke:      ui.RGBA(0, 0, 0, 0.06),
+			Specular:           ui.Transparent,
+			SpecularStrong:     ui.RGBA(255, 255, 255, 0.72),
 			SurfaceGlass:       ui.RGBA(250, 251, 254, 0.82),
-			SurfaceGlassBorder: ui.RGBA(20, 22, 28, 0.095),
+			SurfaceGlassBorder: ui.RGBA(0, 0, 0, 0.08),
 			AmbientScrim:       ui.RGBA(244, 245, 249, 0.68),
 			Text:               ui.Hex("#18181B"),
 			TextSecondary:      ui.Hex("#43434C"),
@@ -257,21 +260,22 @@ func PaletteForSurface(dark, vibrant bool) Palette {
 		pal.SidebarBg = ui.RGBA(0, 0, 0, 0.11)
 		pal.BgElevated = ui.RGBA(255, 255, 255, 0.028)
 		pal.BgInset = ui.RGBA(0, 0, 0, 0.22)
-		pal.CardBg = ui.RGBA(255, 255, 255, 0.048)
-		pal.ControlBg = ui.RGBA(255, 255, 255, 0.066)
-		pal.CardHover = ui.RGBA(255, 255, 255, 0.086)
-		pal.CardActive = ui.RGBA(255, 255, 255, 0.125)
-		pal.Border = ui.RGBA(255, 255, 255, 0.068)
-		pal.BorderStrong = ui.RGBA(255, 255, 255, 0.12)
-		pal.SurfaceStroke = ui.RGBA(255, 255, 255, 0.082)
-		pal.Specular = ui.RGBA(255, 255, 255, 0.075)
-		pal.SpecularStrong = ui.RGBA(255, 255, 255, 0.135)
+		pal.CardBg = ui.RGBA(255, 255, 255, 0.051)
+		pal.CardBorder = ui.RGBA(0, 0, 0, 0.20)
+		pal.ControlBg = ui.RGBA(255, 255, 255, 0.0605)
+		pal.CardHover = ui.RGBA(255, 255, 255, 0.042)
+		pal.CardActive = ui.RGBA(255, 255, 255, 0.062)
+		pal.Border = ui.RGBA(255, 255, 255, 0.055)
+		pal.BorderStrong = ui.RGBA(255, 255, 255, 0.085)
+		pal.SurfaceStroke = ui.RGBA(0, 0, 0, 0.20)
+		pal.Specular = ui.Transparent
+		pal.SpecularStrong = ui.RGBA(255, 255, 255, 0.09)
 		pal.SurfaceGlass = ui.RGBA(24, 24, 29, 0.72)
-		pal.SurfaceGlassBorder = ui.RGBA(255, 255, 255, 0.12)
+		pal.SurfaceGlassBorder = ui.RGBA(255, 255, 255, 0.09)
 		pal.AmbientScrim = ui.RGBA(14, 14, 17, 0.56)
 		pal.HudGlassTint = ui.RGBA(22, 22, 26, 0.72)
-		pal.HudGlassBorder = ui.RGBA(255, 255, 255, 0.135)
-		pal.HudGlassSpecular = ui.RGBA(255, 255, 255, 0.14)
+		pal.HudGlassBorder = ui.RGBA(255, 255, 255, 0.11)
+		pal.HudGlassSpecular = ui.RGBA(255, 255, 255, 0.10)
 		pal.Text = ui.Hex("#F6F6F8")
 		pal.TextSecondary = ui.RGBA(255, 255, 255, 0.76)
 		pal.TextMuted = ui.RGBA(255, 255, 255, 0.50)
@@ -280,17 +284,18 @@ func PaletteForSurface(dark, vibrant bool) Palette {
 		pal.SidebarBg = ui.RGBA(20, 22, 28, 0.030)
 		pal.BgElevated = ui.RGBA(255, 255, 255, 0.41)
 		pal.BgInset = ui.RGBA(20, 22, 28, 0.042)
-		pal.CardBg = ui.RGBA(255, 255, 255, 0.53)
-		pal.ControlBg = ui.RGBA(255, 255, 255, 0.66)
-		pal.CardHover = ui.RGBA(20, 22, 28, 0.048)
-		pal.CardActive = ui.RGBA(20, 22, 28, 0.082)
-		pal.Border = ui.RGBA(20, 22, 28, 0.068)
-		pal.BorderStrong = ui.RGBA(20, 22, 28, 0.125)
-		pal.SurfaceStroke = ui.RGBA(20, 22, 28, 0.075)
-		pal.Specular = ui.RGBA(255, 255, 255, 0.82)
-		pal.SpecularStrong = ui.RGBA(255, 255, 255, 0.94)
+		pal.CardBg = ui.RGBA(255, 255, 255, 0.52)
+		pal.CardBorder = ui.RGBA(0, 0, 0, 0.058)
+		pal.ControlBg = ui.RGBA(255, 255, 255, 0.64)
+		pal.CardHover = ui.RGBA(0, 0, 0, 0.037)
+		pal.CardActive = ui.RGBA(0, 0, 0, 0.055)
+		pal.Border = ui.RGBA(0, 0, 0, 0.058)
+		pal.BorderStrong = ui.RGBA(0, 0, 0, 0.11)
+		pal.SurfaceStroke = ui.RGBA(0, 0, 0, 0.058)
+		pal.Specular = ui.Transparent
+		pal.SpecularStrong = ui.RGBA(255, 255, 255, 0.72)
 		pal.SurfaceGlass = ui.RGBA(248, 249, 253, 0.72)
-		pal.SurfaceGlassBorder = ui.RGBA(20, 22, 28, 0.095)
+		pal.SurfaceGlassBorder = ui.RGBA(0, 0, 0, 0.08)
 		pal.AmbientScrim = ui.RGBA(244, 245, 249, 0.62)
 		pal.HudGlassTint = ui.RGBA(248, 249, 253, 0.76)
 		pal.HudGlassBorder = ui.RGBA(20, 22, 28, 0.105)

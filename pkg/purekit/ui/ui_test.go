@@ -232,11 +232,27 @@ func TestFluent2TokensAndHudGlassContrast(t *testing.T) {
 		dark := PaletteForSurface(true, vibrant)
 		light := PaletteForSurface(false, vibrant)
 
-		// Specular highlights and surface strokes must be visible and ordered.
+		// WinUI 3 surface & stroke invariants:
+		// - Cards must have zero white top Specular highlight (Specular == Transparent).
+		// - SpecularStrong stays subtle and non-zero for floating glass popovers.
+		// - Dark cards use a subtle dark hairline CardBorder (R=G=B=0), never bright white.
+		// - BorderStrong in Dark mode stays restrained (<= ~0.09 alpha).
 		for _, pal := range []Palette{dark, light} {
-			if pal.Specular.A == 0 || pal.SpecularStrong.A < pal.Specular.A {
-				t.Fatalf("dark=%v vibrant=%v invalid specular tokens: spec=%+v strong=%+v",
-					pal.Dark, pal.Vibrant, pal.Specular, pal.SpecularStrong)
+			if pal.Specular != mygoui.Transparent {
+				t.Fatalf("dark=%v vibrant=%v Specular must be Transparent (no white top line on cards), got %+v",
+					pal.Dark, pal.Vibrant, pal.Specular)
+			}
+			if pal.SpecularStrong.A == 0 {
+				t.Fatalf("dark=%v vibrant=%v SpecularStrong must be non-zero for floating glass popovers",
+					pal.Dark, pal.Vibrant)
+			}
+			if pal.CardBorder.A == 0 || pal.CardBorder.R != 0 || pal.CardBorder.G != 0 || pal.CardBorder.B != 0 {
+				t.Fatalf("dark=%v vibrant=%v CardBorder must be a subtle dark hairline, got %+v",
+					pal.Dark, pal.Vibrant, pal.CardBorder)
+			}
+			if pal.Dark && pal.BorderStrong.A > 25 {
+				t.Fatalf("dark=%v vibrant=%v dark BorderStrong too bright: %+v",
+					pal.Dark, pal.Vibrant, pal.BorderStrong)
 			}
 			if pal.SurfaceStroke.A == 0 || pal.SurfaceGlass.A == 0 || pal.SurfaceGlassBorder.A == 0 {
 				t.Fatalf("dark=%v vibrant=%v missing surface glass tokens: stroke=%+v glass=%+v border=%+v",
@@ -384,4 +400,108 @@ func TestFluent2EasingAndMotionPresets(t *testing.T) {
 	showBar = false
 	tt.Advance(500 * time.Millisecond)
 	tt.Frame()
+}
+
+func TestWinUI3SettingsItemCardAndExpander(t *testing.T) {
+	prevPref := i18n.Preference()
+	prevLang := i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+	i18n.SetPreference(i18n.PrefEN)
+	i18n.Set(i18n.LangEN)
+
+	expSimple := false
+	expRich := true
+	trailingClicks := 0
+
+	view := func(c *mygoui.Context) {
+		pal := ApplyTheme(c)
+		mygoui.Column(c).Fill().Padding(16).Gap(6).Background(pal.Bg).Children(func() {
+			SettingsItemCard(c, IconSliders, "Appearance", "Windows 11 Mica surface", "Uses DWM Mica when available", pal, func() {
+				PillBadge(c, "Mica", pal.Accent, pal.AccentSoft)
+			})
+			SettingsExpander(c, "exp-simple", IconSettings, "Simple Section", "Click to expand", "", &expSimple, pal, nil, func() {
+				mygoui.Text(c, "Simple Body Content").FontSize(12).TextColor(pal.Text)
+			})
+			SettingsExpander(c, "exp-rich", IconShield, "Advanced Options", "With tip and trailing action", "Detailed expander help", &expRich, pal,
+				func() {
+					if mygoui.Button(c, "Action").Clicked() {
+						trailingClicks++
+					}
+				},
+				func() {
+					mygoui.Text(c, "Rich Body Content").FontSize(12).TextColor(pal.Text)
+				},
+			)
+			// Verify nil expanded pointer is handled safely without panicking.
+			SettingsExpander(c, "exp-nil", nil, "Nil Safe", "", "", nil, pal, nil, func() {
+				mygoui.Text(c, "Hidden Nil Body").FontSize(12).TextColor(pal.Text)
+			})
+		})
+	}
+
+	tt := mygoui.NewTester(view, 680, 480)
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			tt.SetDark(dark)
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+			for _, want := range []string{"Appearance", "Simple Section", "Advanced Options", "Rich Body Content", "Nil Safe"} {
+				if !tt.HasText(want) {
+					t.Fatalf("vibrant=%v dark=%v missing %q; texts=%v", vibrant, dark, want, tt.Texts())
+				}
+			}
+			if tt.HasText("Simple Body Content") {
+				t.Fatalf("vibrant=%v dark=%v collapsed expander body should not be visible", vibrant, dark)
+			}
+		}
+	}
+
+	// Expand the simple expander via header click.
+	tt.SetVibrancy(true)
+	tt.SetDark(true)
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	tt.Click("Simple Section")
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if !expSimple || !tt.HasText("Simple Body Content") {
+		t.Fatalf("expected Simple Section to expand; expSimple=%v texts=%v", expSimple, tt.Texts())
+	}
+
+	// Clicking trailing button inside rich expander must not collapse the expander.
+	tt.Click("Action")
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if trailingClicks != 1 || !expRich || !tt.HasText("Rich Body Content") {
+		t.Fatalf("trailing click failed or toggled expander: clicks=%d expRich=%v", trailingClicks, expRich)
+	}
+
+	// Collapse the rich expander via its header click, then re-expand via chevron.
+	tt.Click("Advanced Options")
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if expRich || tt.HasText("Rich Body Content") {
+		t.Fatalf("expected Advanced Options to collapse; expRich=%v texts=%v", expRich, tt.Texts())
+	}
+	tt.Click("Toggle section")
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if !expRich || !tt.HasText("Rich Body Content") {
+		t.Fatalf("expected chevron click to re-expand Advanced Options; expRich=%v texts=%v", expRich, tt.Texts())
+	}
+
+	// Hover InfoTip on SettingsItemCard to verify tooltip overlay.
+	if r, ok := tt.Find("Info"); ok {
+		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		tt.Frame()
+		if !tt.HasText("Uses DWM Mica when available") {
+			t.Fatalf("expected SettingsItemCard InfoTip hover tooltip; texts=%v", tt.Texts())
+		}
+	} else {
+		t.Fatal("missing Info button on SettingsItemCard")
+	}
 }

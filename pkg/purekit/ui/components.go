@@ -73,7 +73,7 @@ func WindowTitleBar(c *ui.Context, pal Palette, icon *ui.SVG, gradStart, gradEnd
 		ui.Text(c, title).FontSize(12.5).FontWeight(600).SingleLine().TextColor(pal.Text).Shrink(1).MinWidth(0)
 		if badge != "" {
 			ui.Row(c).Padding(1.5, 6.5).Radius(999).Background(pal.ControlBg).Border(1, pal.Border).
-				InsetShadow(0, 1, 0, 0, pal.Specular).AlignItems(ui.Center).Shrink(0).Children(func() {
+				AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, badge).FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
 			})
 		}
@@ -101,9 +101,9 @@ func KindVisual(k core.ClipboardKind, pal Palette) (icon *ui.SVG, label string, 
 	}
 }
 
-// IconButton builds a square icon button with hover, pressed, active and danger states.
+// IconButton builds a borderless WinUI 3 subtle icon button with hover, pressed, active and danger states.
 func IconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, danger bool, pal Palette) ui.Element {
-	b := ui.ButtonBase(c).Size(28, 28).Radius(7).Center().Label(label).Transition(FastHoverTransition)
+	b := ui.ButtonBase(c).Size(28, 28).Radius(6).Center().Label(label).Transition(FastHoverTransition)
 	if tooltip != "" {
 		b.Tooltip(tooltip)
 	}
@@ -115,17 +115,14 @@ func IconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, dang
 	case active:
 		bg = pal.AccentSoft
 		fg = pal.Accent
-		b.Border(1, pal.AccentBorder)
 		if pressed {
-			bg = pal.Accent.Alpha(0.24)
+			bg = pal.Accent.Alpha(0.22)
 		} else if hovered {
-			bg = pal.Accent.Alpha(0.20)
-		} else {
-			b.InsetShadow(0, 1, 0, 0, pal.Specular)
+			bg = pal.Accent.Alpha(0.18)
 		}
 	case danger:
 		if pressed {
-			bg = pal.Danger.Alpha(0.24)
+			bg = pal.Danger.Alpha(0.22)
 			fg = pal.Danger
 		} else if hovered {
 			bg = pal.DangerSoft
@@ -148,9 +145,9 @@ func IconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, dang
 	return b
 }
 
-// FramedIconButton builds a tonal square action button suited for elevated toolbars.
+// FramedIconButton builds a subtle WinUI 3 framed square action button suited for elevated toolbars.
 func FramedIconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, danger bool, size float32, pal Palette) ui.Element {
-	b := ui.ButtonBase(c).Size(size, size).Radius(9).Center().Label(label).Transition(FastHoverTransition)
+	b := ui.ButtonBase(c).Size(size, size).Radius(6).Center().Label(label).Transition(FastHoverTransition)
 	if tooltip != "" {
 		b.Tooltip(tooltip)
 	}
@@ -164,33 +161,38 @@ func FramedIconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active
 		fg = pal.Accent
 		b.Border(1, pal.AccentBorder)
 		if pressed {
-			bg = pal.Accent.Alpha(0.24)
+			bg = pal.Accent.Alpha(0.22)
 		} else if hovered {
-			bg = pal.Accent.Alpha(0.20)
-		} else {
-			b.InsetShadow(0, 1, 0, 0, pal.Specular)
+			bg = pal.Accent.Alpha(0.18)
 		}
 	case danger:
 		if pressed {
 			bg = pal.Danger.Alpha(0.22)
 			fg = pal.Danger
+			b.Border(1, pal.Danger.Alpha(0.28))
 		} else if hovered {
 			bg = pal.DangerSoft
 			fg = pal.Danger
+			b.Border(1, pal.Danger.Alpha(0.24))
 		} else {
-			b.Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
+			b.Border(1, pal.Border)
 		}
 	default:
+		b.Border(1, pal.Border)
 		if pressed {
-			bg = pal.CardActive
+			if pal.Dark && pal.Vibrant {
+				bg = ui.RGBA(255, 255, 255, 0.035)
+			} else {
+				bg = pal.CardActive
+			}
 			fg = pal.Text
-			b.Border(1, pal.Border)
 		} else if hovered {
-			bg = pal.CardHover
+			if pal.Dark && pal.Vibrant {
+				bg = ui.RGBA(255, 255, 255, 0.084)
+			} else {
+				bg = pal.CardHover
+			}
 			fg = pal.Text
-			b.Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular)
-		} else {
-			b.Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
 		}
 	}
 	b.Background(bg)
@@ -311,7 +313,7 @@ func PillBadgeBordered(c *ui.Context, text string, fg, bg, border ui.Color) ui.E
 // Keycap renders a subtle tonal keyboard shortcut badge.
 func Keycap(c *ui.Context, text string, pal Palette) ui.Element {
 	return ui.Box(c).Padding(2, 6).Radius(5).Background(pal.ControlBg).Border(1, pal.Border).
-		InsetShadow(0, 1, 0, 0, pal.Specular).Shrink(0).Children(func() {
+		Shrink(0).Children(func() {
 		ui.Text(c, text).FontSize(10).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
 	})
 }
@@ -371,14 +373,133 @@ func InfoTip(c *ui.Context, tip string, pal Palette) ui.Element {
 }
 
 func settingCardBody(c *ui.Context, pal Palette, body func()) {
-	card := ui.Column(c).Padding(14, 16).Gap(9).Radius(11).Background(pal.CardBg).
-		Border(1, pal.SurfaceStroke).InsetShadow(0, 1, 0, 0, pal.Specular)
-	if !pal.Dark {
-		card.Shadow(0, 1, 4, 0, ui.RGBA(20, 22, 28, 0.045))
-	} else if !pal.Vibrant {
-		card.Shadow(0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.22))
+	ui.Column(c).Padding(14, 16).Gap(9).Radius(6).Background(pal.CardBg).
+		Border(1, pal.CardBorder).Children(body)
+}
+
+// SettingsItemCard renders a standalone Windows 11 Settings single-row card with
+// an optional 18px leading icon, title, optional muted subtitle/InfoTip, and right control.
+func SettingsItemCard(c *ui.Context, icon *ui.SVG, title, subtitle, tip string, pal Palette, control func()) ui.Element {
+	return ui.Row(c).FillWidth().Padding(14, 16).Gap(14).Radius(6).
+		Background(pal.CardBg).Border(1, pal.CardBorder).AlignItems(ui.Center).Children(func() {
+		if icon != nil {
+			ui.Icon(c, icon).Size(18, 18).TextColor(pal.TextSecondary).Shrink(0)
+		}
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			if tip != "" {
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(pal.Text).Shrink(1).MinWidth(0)
+					InfoTip(c, tip, pal)
+				})
+			} else {
+				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(pal.Text)
+			}
+			if subtitle != "" {
+				ui.Text(c, subtitle).FontSize(11).TextColor(pal.TextMuted)
+			}
+		})
+		if control != nil {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(control)
+		}
+	})
+}
+
+// SettingsExpander renders a Windows 11 Settings expandable card with a clickable
+// header row, chevron indicator, optional trailing controls, and a RibbonTransition
+// animated body separated by a hairline CardBorder divider.
+func SettingsExpander(c *ui.Context, key string, icon *ui.SVG, title, subtitle, tip string, expanded *bool, pal Palette, trailing func(), body func()) ui.Element {
+	sc := c
+	if key != "" {
+		sc = c.Key(key)
 	}
-	card.Children(body)
+	localExpanded := false
+	if expanded == nil {
+		expanded = &localExpanded
+	}
+	isExpanded := *expanded
+
+	return ui.Column(sc).FillWidth().Radius(6).Background(pal.CardBg).Border(1, pal.CardBorder).Clip().Children(func() {
+		chevIcon := IconChevronDown
+		if isExpanded {
+			chevIcon = IconChevronUp
+		}
+		toggle := func() {
+			*expanded = !*expanded
+		}
+
+		if trailing == nil && tip == "" {
+			hdr := ui.ButtonBase(sc.Key("hdr")).FillWidth().Padding(14, 16).Gap(14).
+				Justify(ui.Start).AlignItems(ui.Center).Label(title).FocusRing(false).Transition(FastHoverTransition)
+			bg := ui.Transparent
+			if hdr.Pressed() {
+				bg = pal.CardActive
+			} else if hdr.Hovered() {
+				bg = pal.CardHover
+			}
+			hdr.Background(bg).OnClick(toggle).Children(func() {
+				if icon != nil {
+					ui.Icon(sc, icon).Size(18, 18).TextColor(pal.TextSecondary).Shrink(0)
+				}
+				ui.Column(sc).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(sc, title).FontSize(13).FontWeight(500).TextColor(pal.Text)
+					if subtitle != "" {
+						ui.Text(sc, subtitle).FontSize(11).TextColor(pal.TextMuted)
+					}
+				})
+				ui.Icon(sc, chevIcon).Size(14, 14).TextColor(pal.TextSecondary).Shrink(0)
+			})
+		} else {
+			hdrRow := ui.Row(sc.Key("hdr-row")).FillWidth().AlignItems(ui.Center).Padding(0, 12, 0, 0).Transition(FastHoverTransition)
+			var lead, gapBtn, chevBtn ui.Element
+			hdrRow.Children(func() {
+				lead = ui.ButtonBase(sc.Key("hdr")).Padding(14, 8, 14, 16).Gap(14).
+					Justify(ui.Start).AlignItems(ui.Center).Label(title).FocusRing(false)
+				if tip == "" {
+					lead.Grow(1).MinWidth(0)
+				} else {
+					lead.Shrink(1).MinWidth(0)
+				}
+				lead.OnClick(toggle).Children(func() {
+					if icon != nil {
+						ui.Icon(sc, icon).Size(18, 18).TextColor(pal.TextSecondary).Shrink(0)
+					}
+					ui.Column(sc).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(sc, title).FontSize(13).FontWeight(500).TextColor(pal.Text)
+						if subtitle != "" {
+							ui.Text(sc, subtitle).FontSize(11).TextColor(pal.TextMuted)
+						}
+					})
+				})
+				if tip != "" {
+					InfoTip(sc, tip, pal)
+					gapBtn = ui.ButtonBase(sc.Key("hdr-gap")).Grow(1).MinWidth(8).Height(36).
+						FocusRing(false).OnClick(toggle)
+				}
+				if trailing != nil {
+					ui.Row(sc).AlignItems(ui.Center).Gap(8).Padding(0, 8, 0, 4).Shrink(0).Children(trailing)
+				}
+				chevBtn = ui.ButtonBase(sc.Key("chev")).Size(28, 28).Radius(6).Center().Shrink(0).
+					Label(i18n.S("展开或收起", "Toggle section")).FocusRing(false).OnClick(toggle)
+				chevBtn.Children(func() {
+					ui.Icon(sc, chevIcon).Size(14, 14).TextColor(pal.TextSecondary)
+				})
+			})
+			bg := ui.Transparent
+			if lead.Pressed() || gapBtn.Pressed() || chevBtn.Pressed() {
+				bg = pal.CardActive
+			} else if lead.Hovered() || gapBtn.Hovered() || chevBtn.Hovered() {
+				bg = pal.CardHover
+			}
+			hdrRow.Background(bg)
+		}
+
+		if isExpanded && body != nil {
+			ui.Column(sc.Key("body")).FillWidth().Transition(RibbonTransition).Children(func() {
+				ui.Box(sc).FillWidth().Height(1).Background(pal.CardBorder)
+				ui.Column(sc).FillWidth().Padding(14, 16).Gap(9).Children(body)
+			})
+		}
+	})
 }
 
 // SettingCard renders a titled card section with soft tonal elevation.
