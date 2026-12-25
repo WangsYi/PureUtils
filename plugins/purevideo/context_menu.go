@@ -1403,6 +1403,26 @@ func (p *Player) formatMediaSummary() string {
 		}
 		lines = append(lines, i18n.F("音频编码: %s", "Audio Codec: %s", aDesc))
 	}
+	if info.VideoOutput != "" || info.GPUAPI != "" || info.HWDecCurrent != "" {
+		var parts []string
+		voPart := info.VideoOutput
+		if info.GPUAPI != "" {
+			if voPart != "" {
+				voPart += " (" + info.GPUAPI + ")"
+			} else {
+				voPart = info.GPUAPI
+			}
+		}
+		if voPart != "" {
+			parts = append(parts, voPart)
+		}
+		if info.HWDecCurrent != "" && info.HWDecCurrent != "no" {
+			parts = append(parts, info.HWDecCurrent)
+		} else {
+			parts = append(parts, i18n.S("软件解码", "software"))
+		}
+		lines = append(lines, i18n.F("渲染 / 解码: %s", "Renderer / Decode: %s", strings.Join(parts, " · ")))
+	}
 	return strings.Join(lines, "\n")
 }
 

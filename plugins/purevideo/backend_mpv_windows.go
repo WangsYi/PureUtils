@@ -306,14 +306,25 @@ func hasHardwareGPU() bool {
 	return hwGPUCached
 }
 
+const defaultHWDecList = "d3d11va,dxva2,auto-safe"
+
 func mpvOptionsForGPU(hwnd uintptr, hwGPU bool) [][2]string {
-	hwdec := "auto-safe"
+	hwdec := defaultHWDecList
 	if !hwGPU {
 		hwdec = "no"
 	}
-	opts := [][2]string{
+	return [][2]string{
 		{"wid", strconv.FormatInt(int64(hwnd), 10)},
+		{"vo", "gpu,direct3d"},
 		{"hwdec", hwdec},
+		{"profile", "fast"},
+		{"scale", "bilinear"},
+		{"dscale", "bilinear"},
+		{"cscale", "bilinear"},
+		{"dither-depth", "no"},
+		{"deband", "no"},
+		{"correct-downscaling", "no"},
+		{"fbo-format", "rgba8"},
 		{"keep-open", "yes"},
 		{"osc", "no"},
 		{"osd-level", "0"},
@@ -327,18 +338,6 @@ func mpvOptionsForGPU(hwnd uintptr, hwGPU bool) [][2]string {
 		{"demuxer-max-back-bytes", "16MiB"},
 		{"demuxer-donate-buffer", "no"},
 	}
-	if !hwGPU {
-		opts = append(opts,
-			[2]string{"vo", "gpu,direct3d"},
-			[2]string{"profile", "fast"},
-			[2]string{"scale", "bilinear"},
-			[2]string{"dscale", "bilinear"},
-			[2]string{"cscale", "bilinear"},
-			[2]string{"dither-depth", "no"},
-			[2]string{"deband", "no"},
-		)
-	}
-	return opts
 }
 
 func newMPVBackend(dllPath string, hwnd uintptr, cb BackendCallbacks) (*mpvBackend, error) {
@@ -924,7 +923,7 @@ func (b *mpvBackend) SetABLoop(a, bLoop float64) error {
 func (b *mpvBackend) SetHWDec(enabled bool) error {
 	mode := "no"
 	if enabled {
-		mode = "auto-safe"
+		mode = defaultHWDecList
 	}
 	return b.setStringProp("hwdec", mode)
 }
@@ -1065,6 +1064,15 @@ func (b *mpvBackend) MediaInfo() MediaInfo {
 	}
 	if ch, ok := b.getInt64Prop("audio-params/channel-count"); ok && ch > 0 {
 		info.AudioChannels = int(ch)
+	}
+	if vo, ok := b.getStringProp("current-vo"); ok {
+		info.VideoOutput = vo
+	}
+	if api, ok := b.getStringProp("current-gpu-context"); ok {
+		info.GPUAPI = api
+	}
+	if hw, ok := b.getStringProp("hwdec-current"); ok {
+		info.HWDecCurrent = hw
 	}
 	return info
 }

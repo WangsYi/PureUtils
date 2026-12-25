@@ -75,12 +75,13 @@ func TestMPVOptionsForGPU(t *testing.T) {
 	for _, kv := range mpvOptionsForGPU(1234, true) {
 		hw[kv[0]] = kv[1]
 	}
-	if hw["hwdec"] != "auto-safe" || hw["wid"] != "1234" ||
+	if hw["hwdec"] != "d3d11va,dxva2,auto-safe" || hw["wid"] != "1234" ||
+		hw["vo"] != "gpu,direct3d" || hw["profile"] != "fast" ||
+		hw["scale"] != "bilinear" || hw["dscale"] != "bilinear" || hw["cscale"] != "bilinear" ||
+		hw["dither-depth"] != "no" || hw["deband"] != "no" ||
+		hw["correct-downscaling"] != "no" || hw["fbo-format"] != "rgba8" ||
 		hw["demuxer-max-bytes"] != "32MiB" || hw["demuxer-max-back-bytes"] != "16MiB" || hw["demuxer-donate-buffer"] != "no" {
 		t.Fatalf("hwGPU=true options unexpected: %+v", hw)
-	}
-	if _, ok := hw["profile"]; ok {
-		t.Fatalf("hwGPU=true should not force software profile: %+v", hw)
 	}
 
 	sw := map[string]string{}
@@ -89,6 +90,7 @@ func TestMPVOptionsForGPU(t *testing.T) {
 	}
 	if sw["hwdec"] != "no" || sw["vo"] != "gpu,direct3d" || sw["profile"] != "fast" ||
 		sw["scale"] != "bilinear" || sw["dither-depth"] != "no" || sw["deband"] != "no" ||
+		sw["correct-downscaling"] != "no" || sw["fbo-format"] != "rgba8" ||
 		sw["demuxer-max-bytes"] != "32MiB" || sw["demuxer-max-back-bytes"] != "16MiB" || sw["demuxer-donate-buffer"] != "no" {
 		t.Fatalf("hwGPU=false options unexpected: %+v", sw)
 	}

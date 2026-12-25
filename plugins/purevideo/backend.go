@@ -31,6 +31,9 @@ type MediaInfo struct {
 	VideoBitrate  int64
 	AudioRate     int
 	AudioChannels int
+	VideoOutput   string
+	GPUAPI        string
+	HWDecCurrent  string
 }
 
 // PlaybackState represents the player's current transport state.

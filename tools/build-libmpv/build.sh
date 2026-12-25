@@ -22,6 +22,11 @@ LIBUNIBREAK_VER="6.1"
 LIBASS_VER="0.17.3"
 DAV1D_VER="1.5.1"
 FFMPEG_VER="n7.1.1"
+SPIRV_CROSS_VER="vulkan-sdk-1.4.350.0"
+SHADERC_VER="v2025.2"
+GLSLANG_REV="697683e6b8871420d7d942b1a2fe233242ab5608"
+SPIRV_HEADERS_REV="aa6cef192b8e693916eb713e7a9ccadf06062ceb"
+SPIRV_TOOLS_REV="a62abcb402009b9ca5975e6167c09f237f3630e0e"
 LIBPLACEBO_VER="v7.351.0"
 MPV_VER="v0.40.0"
 
@@ -61,6 +66,34 @@ cpu_family = 'x86_64'
 cpu = 'x86_64'
 endian = 'little'
 EOF
+
+CMAKE_TOOLCHAIN="$WORK_DIR/mingw64-toolchain.cmake"
+cat > "$CMAKE_TOOLCHAIN" <<EOF
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_C_COMPILER ${HOST}-gcc)
+set(CMAKE_CXX_COMPILER ${HOST}-g++)
+set(CMAKE_RC_COMPILER ${HOST}-windres)
+set(CMAKE_AR ${HOST}-ar)
+set(CMAKE_RANLIB ${HOST}-ranlib)
+set(CMAKE_FIND_ROOT_PATH ${PREFIX})
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+EOF
+
+fetch_git_rev() {
+  local repo="$1"
+  local rev="$2"
+  local dest="$3"
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  echo "==> Fetching $repo @ $rev"
+  git -C "$dest" init -q
+  git -C "$dest" remote add origin "$repo"
+  git -C "$dest" fetch --depth=1 origin "$rev"
+  git -C "$dest" checkout -q FETCH_HEAD
+}
 
 fetch_tar() {
   local name="$1"
@@ -268,7 +301,103 @@ make -j"$NPROC"
 make install
 popd >/dev/null
 
-echo "=== [10/10] Building libplacebo $LIBPLACEBO_VER & libmpv $MPV_VER ==="
+echo "=== [10/12] Building SPIRV-Cross $SPIRV_CROSS_VER (static HLSL C-API) ==="
+fetch_tar "spirv-cross" "https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/${SPIRV_CROSS_VER}.tar.gz"
+python3 - "$SRC_DIR/spirv-cross/CMakeLists.txt" <<'PYEOF'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+txt, n1 = re.subn(
+    r"spirv_cross_add_library\(\s*spirv-cross-c-shared\s+spirv_cross_c_shared\s+SHARED\b",
+    "spirv_cross_add_library(spirv-cross-c-shared spirv_cross_c_shared STATIC",
+    txt,
+)
+assert n1 == 1, f"Expected 1 spirv-cross-c-shared SHARED declaration, got {n1}"
+txt, n2 = re.subn(
+    r"target_compile_definitions\(\s*spirv-cross-c-shared\s+PRIVATE\s+SPVC_EXPORT_SYMBOLS\s*\)",
+    "# static linking: omit SPVC_EXPORT_SYMBOLS",
+    txt,
+)
+assert n2 == 1, f"Expected 1 SPVC_EXPORT_SYMBOLS removal, got {n2}"
+txt, n3 = re.subn(
+    r"set_target_properties\(\s*spirv-cross-c-shared\s+PROPERTIES[^)]*\)",
+    "# static linking: omit VERSION/SOVERSION",
+    txt,
+    flags=re.S,
+)
+assert n3 >= 1, f"Expected VERSION/SOVERSION removal, got {n3}"
+p.write_text(txt, encoding="utf-8")
+PYEOF
+cmake -S "$SRC_DIR/spirv-cross" -B "$BUILD_DIR/spirv-cross" -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" \
+  -DCMAKE_BUILD_TYPE=MinSizeRel \
+  -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DSPIRV_CROSS_STATIC=OFF \
+  -DSPIRV_CROSS_SHARED=ON \
+  -DSPIRV_CROSS_CLI=OFF \
+  -DSPIRV_CROSS_ENABLE_TESTS=OFF \
+  -DSPIRV_CROSS_ENABLE_GLSL=ON \
+  -DSPIRV_CROSS_ENABLE_HLSL=ON \
+  -DSPIRV_CROSS_ENABLE_MSL=OFF \
+  -DSPIRV_CROSS_ENABLE_CPP=OFF \
+  -DSPIRV_CROSS_ENABLE_REFLECT=OFF \
+  -DSPIRV_CROSS_ENABLE_UTIL=OFF \
+  -DSPIRV_CROSS_ENABLE_C_API=ON \
+  -DCMAKE_CXX_FLAGS="-Os -ffunction-sections -fdata-sections -DNDEBUG -D__USE_MINGW_ANSI_STDIO=1"
+ninja -C "$BUILD_DIR/spirv-cross" -j"$NPROC"
+ninja -C "$BUILD_DIR/spirv-cross" install
+if [[ ! -f "$PREFIX/lib/libspirv-cross-c-shared.a" ]]; then
+  echo "ERROR: Missing static libspirv-cross-c-shared.a" >&2
+  exit 1
+fi
+if ! grep -q "stdc++" "$PREFIX/lib/pkgconfig/spirv-cross-c-shared.pc"; then
+  echo "Libs.private: -lstdc++" >> "$PREFIX/lib/pkgconfig/spirv-cross-c-shared.pc"
+fi
+
+echo "=== [11/12] Building shaderc $SHADERC_VER (static combined) ==="
+fetch_tar "shaderc" "https://github.com/google/shaderc/archive/refs/tags/${SHADERC_VER}.tar.gz"
+fetch_git_rev "https://github.com/KhronosGroup/glslang.git" "$GLSLANG_REV" "$SRC_DIR/shaderc/third_party/glslang"
+fetch_git_rev "https://github.com/KhronosGroup/SPIRV-Headers.git" "$SPIRV_HEADERS_REV" "$SRC_DIR/shaderc/third_party/spirv-headers"
+fetch_git_rev "https://github.com/KhronosGroup/SPIRV-Tools.git" "$SPIRV_TOOLS_REV" "$SRC_DIR/shaderc/third_party/spirv-tools"
+cmake -S "$SRC_DIR/shaderc" -B "$BUILD_DIR/shaderc" -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" \
+  -DCMAKE_BUILD_TYPE=MinSizeRel \
+  -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DSHADERC_SKIP_TESTS=ON \
+  -DSHADERC_SKIP_EXAMPLES=ON \
+  -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+  -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
+  -DSPIRV_SKIP_EXECUTABLES=ON \
+  -DSPIRV_SKIP_TESTS=ON \
+  -DSPIRV_WERROR=OFF \
+  -DSPIRV_TOOLS_BUILD_STATIC=ON \
+  -DSPIRV_TOOLS_LIBRARY_TYPE=STATIC \
+  -DENABLE_GLSLANG_BINARIES=OFF \
+  -DENABLE_CTEST=OFF \
+  -DMINGW_COMPILER_PREFIX="$HOST" \
+  -DCMAKE_C_FLAGS="-Os -ffunction-sections -fdata-sections -DNDEBUG" \
+  -DCMAKE_CXX_FLAGS="-Os -ffunction-sections -fdata-sections -DNDEBUG -std=c++17"
+ninja -C "$BUILD_DIR/shaderc" -j"$NPROC" shaderc_combined
+mkdir -p "$PREFIX/include/shaderc"
+cp -r "$SRC_DIR/shaderc/libshaderc/include/shaderc/." "$PREFIX/include/shaderc/"
+install -m 644 "$BUILD_DIR/shaderc/libshaderc/libshaderc_combined.a" "$PREFIX/lib/libshaderc_combined.a"
+cat > "$PREFIX/lib/pkgconfig/shaderc.pc" <<EOF
+prefix=${PREFIX}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: shaderc
+Description: Shaderc GLSL-to-SPIR-V compiler (static combined)
+Version: ${SHADERC_VER#v}
+Libs: -L\${libdir} -lshaderc_combined
+Libs.private: -lstdc++
+Cflags: -I\${includedir}
+EOF
+
+echo "=== [12/12] Building libplacebo $LIBPLACEBO_VER & libmpv $MPV_VER (D3D11 + OpenGL) ==="
 rm -rf "$SRC_DIR/libplacebo"
 git clone --depth=1 --branch "$LIBPLACEBO_VER" https://github.com/haasn/libplacebo.git "$SRC_DIR/libplacebo"
 git -C "$SRC_DIR/libplacebo" submodule update --init \
@@ -283,8 +412,8 @@ meson setup "$BUILD_DIR/libplacebo" "$SRC_DIR/libplacebo" \
   -Dgl-proc-addr=enabled \
   -Dvulkan=disabled \
   -Dvk-proc-addr=disabled \
-  -Dd3d11=disabled \
-  -Dshaderc=disabled \
+  -Dd3d11=enabled \
+  -Dshaderc=enabled \
   -Dglslang=disabled \
   -Dlcms=disabled \
   -Ddovi=disabled \
@@ -374,10 +503,10 @@ meson setup "$BUILD_DIR/mpv" "$SRC_DIR/mpv" \
   -Dlcms2=disabled \
   -Duchardet=disabled \
   -Djpeg=disabled \
-  -Dshaderc=disabled \
-  -Dspirv-cross=disabled \
+  -Dshaderc=enabled \
+  -Dspirv-cross=enabled \
   -Dvulkan=disabled \
-  -Dd3d11=disabled \
+  -Dd3d11=enabled \
   -Degl=disabled \
   -Degl-android=disabled \
   -Degl-angle=disabled \
@@ -448,7 +577,7 @@ echo "$IMPORTS"
 while IFS= read -r dll; do
   [[ -z "$dll" ]] && continue
   case "$dll" in
-    advapi32.dll|api-ms-win-*.dll|avrt.dll|bcrypt.dll|cfgmgr32.dll|comctl32.dll|comdlg32.dll|crypt32.dll|d3d11.dll|d3d9.dll|dwmapi.dll|dxgi.dll|dxva2.dll|dwrite.dll|gdi32.dll|imm32.dll|kernel32.dll|ksuser.dll|mfplat.dll|msvcrt.dll|ntdll.dll|ole32.dll|oleaut32.dll|opengl32.dll|pathcch.dll|powrprof.dll|propsys.dll|rpcrt4.dll|secur32.dll|setupapi.dll|shcore.dll|shell32.dll|shlwapi.dll|ucrtbase.dll|user32.dll|uxtheme.dll|version.dll|winmm.dll|winspool.drv|ws2_32.dll)
+    advapi32.dll|api-ms-win-*.dll|avrt.dll|bcrypt.dll|cfgmgr32.dll|comctl32.dll|comdlg32.dll|crypt32.dll|d3d11.dll|d3d9.dll|d3dcompiler_47.dll|dwmapi.dll|dxgi.dll|dxva2.dll|dwrite.dll|gdi32.dll|imm32.dll|kernel32.dll|ksuser.dll|mfplat.dll|msvcrt.dll|ntdll.dll|ole32.dll|oleaut32.dll|opengl32.dll|pathcch.dll|powrprof.dll|propsys.dll|rpcrt4.dll|secur32.dll|setupapi.dll|shcore.dll|shell32.dll|shlwapi.dll|ucrtbase.dll|user32.dll|uxtheme.dll|version.dll|winmm.dll|winspool.drv|ws2_32.dll)
       ;;
     *)
       echo "ERROR: Non-system DLL dependency detected: $dll" >&2

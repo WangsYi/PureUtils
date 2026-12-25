@@ -581,6 +581,9 @@ func (p *Player) startTicker() {
 					return
 				}
 				mygo.RunOnMain(func() {
+					if p.win != nil && p.win.IsMinimized() {
+						return
+					}
 					if p.backend != nil && p.state == StatePlaying && !p.scrubbing {
 						p.pos = p.backend.Position()
 						if p.dur <= 0 {
