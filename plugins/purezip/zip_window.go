@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -24,6 +25,15 @@ import (
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/purezip/archive"
 )
+
+type zipTreePill struct{}
+
+var zipRibbonTransition = ui.ElementTransition{
+	Enter:    &ui.Motion{Y: 6},
+	Exit:     &ui.Motion{Y: 6},
+	Duration: 160 * time.Millisecond,
+	Ease:     ui.EaseOut,
+}
 
 // zipView is a Bandizip-style archive manager window: toolbar, folder tree,
 // sortable file table, breadcrumb path bar and status bar, plus a start page
@@ -1740,9 +1750,16 @@ func (v *zipView) treePane(c *ui.Context, pal pureui.Palette) {
 		out := ui.Outline(c, &v.treeOutline, []string{""}, func(dir string) []string {
 			return v.subdirPaths[dir]
 		}, func(dir string) {
-			rowEl := ui.Row(c).FillWidth().AlignItems(ui.Center).MinWidth(0)
+			activeDir := !searching && dir == v.cwd
+			rowEl := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).MinWidth(0)
 			rowEl.Children(func() {
-				ui.Text(c, v.treeDirLabel(dir)).SingleLine().Shrink(1).MinWidth(0)
+				if activeDir {
+					ui.Box(c.Key("zip-tree-pill")).Size(3, 14).Radius(1.5).Background(ui.RGBA(255, 255, 255, 0.92)).Shrink(0).
+						Transition(ui.ElementTransition{Match: zipTreePill{}, Animation: &pureui.NavPillSpring})
+					ui.Text(c, v.treeDirLabel(dir)).FontWeight(600).SingleLine().Shrink(1).MinWidth(0)
+				} else {
+					ui.Text(c, v.treeDirLabel(dir)).SingleLine().Shrink(1).MinWidth(0)
+				}
 			})
 			rowEl.DragDataFrom(func() transfer.Data { return v.dragDirData(dir) }, zipDragNoPreviewOpts)
 			rowEl.ContextMenu(func(m *ui.Menu) { v.treeMenu(m, dir) })
@@ -2019,51 +2036,54 @@ func (v *zipView) tablePane(c *ui.Context, pal pureui.Palette, over bool) {
 		}
 		if selCount, selBytes := v.selectedStats(); selCount > 0 {
 			allSel := len(v.rows) > 0 && selCount == len(v.rows)
-			ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-			ui.Row(c).FillWidth().Padding(5, 10).Gap(8).AlignItems(ui.Center).Background(pal.AccentSoft).Children(func() {
-				togLabel := i18n.S("全选", "Select All")
-				if allSel {
-					togLabel = i18n.S("取消全选", "Deselect All")
-				}
-				tog := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label(togLabel).Shrink(0).Transition(pureui.HoverTransition)
-				if tog.Hovered() {
-					tog.Background(pal.CardHover)
-				}
-				tog.Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						cbBox := ui.Box(c).Size(15, 15).Radius(4).Shrink(0).Background(pal.Accent)
-						cbBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
-							var path ui.Path
-							if allSel {
-								path.MoveTo(r.X+r.W*0.22, r.Y+r.H*0.52).
-									LineTo(r.X+r.W*0.42, r.Y+r.H*0.72).
-									LineTo(r.X+r.W*0.78, r.Y+r.H*0.30)
-							} else {
-								path.MoveTo(r.X+r.W*0.24, r.Y+r.H*0.50).
-									LineTo(r.X+r.W*0.76, r.Y+r.H*0.50)
-							}
-							p.StrokePath(&path, 1.8, ui.Hex("#FFFFFF"))
-						})
-						ui.Text(c, togLabel).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
-					})
-				})
-				tog.OnClick(func() {
+			ui.Column(c.Key("zip-sel-ribbon")).FillWidth().Transition(zipRibbonTransition).Children(func() {
+				ui.Box(c).Height(1).FillWidth().Background(pal.Border)
+				ui.Row(c).FillWidth().Padding(5, 10).Gap(8).AlignItems(ui.Center).Background(pal.AccentSoft).Children(func() {
+					togLabel := i18n.S("全选", "Select All")
 					if allSel {
-						v.clearSelection()
-					} else {
-						v.selectAllVisible()
+						togLabel = i18n.S("取消全选", "Deselect All")
 					}
-					v.list.Focus(c)
-				})
-				ui.Text(c, i18n.F("已选 %d 项 · %s", "%d selected · %s", selCount, zipSize(selBytes))).
-					FontSize(11.5).SingleLine().Grow(1).MinWidth(0).TextColor(pal.Text).
-					Tooltip(i18n.S("拖拽任意选中项即可解压", "Drag any selected item to extract"))
-				ui.Button(c, i18n.S("解压选中", "Extract Selected")).Shrink(0).OnClick(func() {
-					v.extractDialog(-1)
-				})
-				ui.Button(c, i18n.S("取消选择", "Clear")).Shrink(0).OnClick(func() {
-					v.clearSelection()
-					v.list.Focus(c)
+					tog := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label(togLabel).Shrink(0).Transition(pureui.HoverTransition)
+					if tog.Hovered() {
+						tog.Background(pal.CardHover)
+					}
+					tog.Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							cbBox := ui.Box(c).Size(15, 15).Radius(4).Shrink(0).Background(pal.Accent)
+							cbBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
+								var path ui.Path
+								if allSel {
+									path.MoveTo(r.X+r.W*0.22, r.Y+r.H*0.52).
+										LineTo(r.X+r.W*0.42, r.Y+r.H*0.72).
+										LineTo(r.X+r.W*0.78, r.Y+r.H*0.30)
+								} else {
+									path.MoveTo(r.X+r.W*0.24, r.Y+r.H*0.50).
+										LineTo(r.X+r.W*0.76, r.Y+r.H*0.50)
+								}
+								p.StrokePath(&path, 1.8, ui.Hex("#FFFFFF"))
+							})
+							ui.Text(c, togLabel).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+						})
+					})
+					tog.OnClick(func() {
+						if allSel {
+							v.clearSelection()
+						} else {
+							v.selectAllVisible()
+						}
+						v.list.Focus(c)
+					})
+					ui.Text(c, i18n.F("已选 %d 项 · %s", "%d selected · %s", selCount, zipSize(selBytes))).
+						FontSize(11.5).SingleLine().Grow(1).MinWidth(0).TextColor(pal.Text).
+						Tooltip(i18n.S("拖拽任意选中项即可解压", "Drag any selected item to extract")).
+						ContentTransition(ui.ContentTransition{Numeric: true})
+					ui.Button(c, i18n.S("解压选中", "Extract Selected")).Shrink(0).OnClick(func() {
+						v.extractDialog(-1)
+					})
+					ui.Button(c, i18n.S("取消选择", "Clear")).Shrink(0).OnClick(func() {
+						v.clearSelection()
+						v.list.Focus(c)
+					})
 				})
 			})
 		}

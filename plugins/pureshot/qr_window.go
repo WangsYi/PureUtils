@@ -301,8 +301,14 @@ func (w *qrWindow) view(c *ui.Context) {
 
 		ui.Row(c).Grow(1).MinHeight(0).FillWidth().Padding(10, 14, 8, 14).Gap(10).Children(func() {
 			if w.showPreview && w.previewBitmap != nil && winW >= 580 {
-				ui.Column(c).Width(216).FillHeight().Shrink(0).Padding(8).Gap(6).Radius(10).
+				ui.Column(c.Key("qr-preview")).Width(216).FillHeight().Shrink(0).Padding(8).Gap(6).Radius(10).
 					Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+					Transition(ui.ElementTransition{
+						Enter:    &ui.Motion{X: -10, Collapse: true},
+						Exit:     &ui.Motion{X: -10, Collapse: true},
+						Duration: 180 * time.Millisecond,
+						Ease:     ui.EaseOut,
+					}).
 					Children(func() {
 						ui.Box(c).Grow(1).MinHeight(0).FillWidth().Radius(6).Clip().Draw(w.drawPreview)
 						if w.img != nil {
@@ -319,8 +325,9 @@ func (w *qrWindow) view(c *ui.Context) {
 			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Gap(6).Children(func() {
 				switch {
 				case w.loading:
-					ui.Column(c).Grow(1).MinHeight(0).FillWidth().Center().Gap(10).Radius(10).
+					ui.Column(c.Key("qr-loading")).Grow(1).MinHeight(0).FillWidth().Center().Gap(10).Radius(10).
 						Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+						Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).
 						Children(func() {
 							ui.Spinner(c).Label(i18n.S("正在扫描", "Scanning"))
 							ui.Text(c, i18n.S("正在识别图像中的二维码…", "Scanning image for QR codes…")).
@@ -328,14 +335,18 @@ func (w *qrWindow) view(c *ui.Context) {
 						})
 
 				case w.errMsg != "":
-					ui.Column(c).Grow(1).MinHeight(0).FillWidth().Center().Padding(20).Gap(12).Radius(10).
+					ui.Column(c.Key("qr-error")).Grow(1).MinHeight(0).FillWidth().Center().Padding(20).Gap(12).Radius(10).
 						Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+						Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).
 						Children(func() {
 							ui.Icon(c, pureui.IconAlertCircle).Size(24, 24).TextColor(pal.Warning)
 							ui.Text(c, w.errMsg).FontSize(12.5).LineHeight(1.45).TextAlign(ui.Center).
 								MaxWidth(360).TextColor(pal.Text)
 							retryBtn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(7).Gap(5).AlignItems(ui.Center).
 								Label(i18n.S("重试", "Retry")).Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+							if retryBtn.Hovered() {
+								retryBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
+							}
 							retryBtn.Children(func() {
 								ui.Icon(c, pureui.IconRefreshCw).Size(13, 13).TextColor(pal.TextSecondary)
 								ui.Text(c, i18n.S("重试", "Retry")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
@@ -344,8 +355,9 @@ func (w *qrWindow) view(c *ui.Context) {
 						})
 
 				case len(w.results) == 0:
-					ui.Column(c).Grow(1).MinHeight(0).FillWidth().Center().Padding(20).Gap(10).Radius(10).
+					ui.Column(c.Key("qr-empty")).Grow(1).MinHeight(0).FillWidth().Center().Padding(20).Gap(10).Radius(10).
 						Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+						Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).
 						Children(func() {
 							ui.Icon(c, pureui.IconQRCode).Size(28, 28).TextColor(pal.TextMuted)
 							ui.Text(c, i18n.S("未检测到二维码", "No QR code detected")).
@@ -355,13 +367,15 @@ func (w *qrWindow) view(c *ui.Context) {
 						})
 
 				default:
-					ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-						ui.Column(c).FillWidth().Gap(8).Children(func() {
-							for i, res := range w.results {
-								w.resultCard(c, pal, i, res)
-							}
+					ui.Scroll(c.Key("qr-results")).Grow(1).MinHeight(0).FillWidth().
+						Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).
+						Children(func() {
+							ui.Column(c).FillWidth().Gap(8).Children(func() {
+								for i, res := range w.results {
+									w.resultCard(c, pal, i, res)
+								}
+							})
 						})
-					})
 				}
 
 				if w.status != "" {
@@ -390,7 +404,8 @@ func (w *qrWindow) view(c *ui.Context) {
 				}
 				copyBtn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(7).Gap(5).Center().
 					Label(copyLabel).
-					Tooltip(i18n.S("复制并支持 Ctrl+Enter 复制关闭", "Copy (Ctrl+Enter copy & close)"))
+					Tooltip(i18n.S("复制并支持 Ctrl+Enter 复制关闭", "Copy (Ctrl+Enter copy & close)")).
+					Transition(pureui.HoverTransition)
 				if copyBtn.Pressed() {
 					copyBtn.Background(pal.AccentPressed)
 				} else if copyBtn.Hovered() {

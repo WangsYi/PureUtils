@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
@@ -140,30 +141,51 @@ func TestEnglishPureClipLayout(t *testing.T) {
 	hv := seedClipLayoutEntries(t, h, p)
 
 	et := ui.NewTester(hv.view, historyWidth, historyHeight)
-	et.SetDark(true)
-	et.Frame()
-	checkEnglishClipView(t, et, historyWidth, "pureclip_expanded")
-	et.SetDark(false)
-	et.Frame()
-	checkEnglishClipView(t, et, historyWidth, "")
+	for _, vibrant := range []bool{false, true} {
+		et.SetVibrancy(vibrant)
+		et.SetDark(true)
+		et.Frame()
+		et.Advance(500 * time.Millisecond)
+		shot := ""
+		if !vibrant {
+			shot = "pureclip_expanded"
+		}
+		checkEnglishClipView(t, et, historyWidth, shot)
+		et.SetDark(false)
+		et.Frame()
+		et.Advance(500 * time.Millisecond)
+		checkEnglishClipView(t, et, historyWidth, "")
+	}
 
 	hv.query = "nomatch_xyz"
 	hv.applyFilter(false)
+	et.SetVibrancy(false)
 	et.SetDark(true)
 	et.Frame()
+	et.Advance(500 * time.Millisecond)
 	checkEnglishClipView(t, et, historyWidth, "pureclip_empty")
 	et.SetDark(false)
 	et.Frame()
+	et.Advance(500 * time.Millisecond)
 	checkEnglishClipView(t, et, historyWidth, "")
 
 	cv := newCompactHistoryView(p)
 	ct := ui.NewTester(cv.view, compactHistoryWidth, compactHistoryHeight)
-	ct.SetDark(true)
-	ct.Frame()
-	checkEnglishClipView(t, ct, compactHistoryWidth, "pureclip_compact")
-	ct.SetDark(false)
-	ct.Frame()
-	checkEnglishClipView(t, ct, compactHistoryWidth, "")
+	for _, vibrant := range []bool{false, true} {
+		ct.SetVibrancy(vibrant)
+		ct.SetDark(true)
+		ct.Frame()
+		ct.Advance(500 * time.Millisecond)
+		shot := ""
+		if !vibrant {
+			shot = "pureclip_compact"
+		}
+		checkEnglishClipView(t, ct, compactHistoryWidth, shot)
+		ct.SetDark(false)
+		ct.Frame()
+		ct.Advance(500 * time.Millisecond)
+		checkEnglishClipView(t, ct, compactHistoryWidth, "")
+	}
 }
 
 func TestChinesePureClipLayout(t *testing.T) {
@@ -190,19 +212,37 @@ func TestChinesePureClipLayout(t *testing.T) {
 	hv := seedClipLayoutEntries(t, h, p)
 
 	et := ui.NewTester(hv.view, historyWidth, historyHeight)
-	et.SetDark(true)
-	et.Frame()
-	checkLayoutBounds(t, et, historyWidth, "pureclip_expanded_zh", false)
-	et.SetDark(false)
-	et.Frame()
-	checkLayoutBounds(t, et, historyWidth, "", false)
+	for _, vibrant := range []bool{false, true} {
+		et.SetVibrancy(vibrant)
+		et.SetDark(true)
+		et.Frame()
+		et.Advance(500 * time.Millisecond)
+		shot := ""
+		if !vibrant {
+			shot = "pureclip_expanded_zh"
+		}
+		checkLayoutBounds(t, et, historyWidth, shot, false)
+		et.SetDark(false)
+		et.Frame()
+		et.Advance(500 * time.Millisecond)
+		checkLayoutBounds(t, et, historyWidth, "", false)
+	}
 
 	cv := newCompactHistoryView(p)
 	ct := ui.NewTester(cv.view, compactHistoryWidth, compactHistoryHeight)
-	ct.SetDark(true)
-	ct.Frame()
-	checkLayoutBounds(t, ct, compactHistoryWidth, "pureclip_compact_zh", false)
-	ct.SetDark(false)
-	ct.Frame()
-	checkLayoutBounds(t, ct, compactHistoryWidth, "", false)
+	for _, vibrant := range []bool{false, true} {
+		ct.SetVibrancy(vibrant)
+		ct.SetDark(true)
+		ct.Frame()
+		ct.Advance(500 * time.Millisecond)
+		shot := ""
+		if !vibrant {
+			shot = "pureclip_compact_zh"
+		}
+		checkLayoutBounds(t, ct, compactHistoryWidth, shot, false)
+		ct.SetDark(false)
+		ct.Frame()
+		ct.Advance(500 * time.Millisecond)
+		checkLayoutBounds(t, ct, compactHistoryWidth, "", false)
+	}
 }

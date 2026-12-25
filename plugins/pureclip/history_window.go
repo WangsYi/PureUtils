@@ -585,6 +585,23 @@ func (h *historyView) putPreviewCache(id int64, cp cachedPreview) {
 }
 
 type clipSelPill struct{}
+type clipSelBg struct{}
+type clipFilterPill struct{}
+type clipFilterBar struct{}
+
+var (
+	clipPopoverTransition = ui.ElementTransition{
+		Enter:    &ui.Motion{X: -8, Scale: 0.97},
+		Exit:     &ui.Motion{X: -6, Scale: 0.98},
+		Duration: 170 * time.Millisecond,
+		Ease:     ui.EaseOut,
+	}
+	clipPreviewSwitchTransition = ui.ElementTransition{
+		Enter:     &ui.Motion{Y: 7, Scale: 0.99},
+		Exit:      &ui.Motion{Y: -4},
+		Animation: &ui.Animation{Duration: 170 * time.Millisecond, Ease: ui.EaseOut},
+	}
+)
 
 func (h *historyView) view(c *ui.Context) {
 	if h.closed {
@@ -873,35 +890,62 @@ func (h *historyView) filterRow(c *ui.Context, pal pureui.Palette) {
 		{i18n.S("文件", "Files"), pureui.IconFolder, pureui.IconFolder, false},
 		{i18n.S("收藏", "Starred"), pureui.IconStar, pureui.IconStarFilled, true},
 	}
-	ui.Row(c).Height(34).Padding(0, 12).Gap(4).AlignItems(ui.Center).Background(pal.Bg).Children(func() {
-		for i, f := range filters {
-			active := h.filter == i
-			btn := ui.ButtonBase(c.Key(i)).Size(28, 24).Radius(6).Center().Label(f.label).Tooltip(f.label).Transition(pureui.HoverTransition)
-			fg := pal.TextMuted
-			bg := ui.Transparent
-			ic := f.icon
-			if active {
-				bg = pal.CardActive
-				fg = pal.Text
-				ic = f.activeIcon
-				if f.star {
-					fg = pal.Favorite
+	pillCol := pal.Accent
+	if pal.Dark {
+		pillCol = pal.AccentHover
+	}
+	ui.Row(c).Height(36).Padding(0, 12).Gap(6).AlignItems(ui.Center).Background(pal.Bg).Children(func() {
+		ui.Row(c).Padding(2).Gap(2).Radius(8).Background(pal.SidebarBg).
+			Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+			AlignItems(ui.Center).Children(func() {
+			for i, f := range filters {
+				active := h.filter == i
+				btn := ui.ButtonBase(c.Key(i)).Size(30, 26).Radius(6).Center().Label(f.label).Tooltip(f.label).Transition(pureui.HoverTransition)
+				fg := pal.TextMuted
+				bg := ui.Transparent
+				ic := f.icon
+				if active {
+					fg = pal.Text
+					ic = f.activeIcon
+					if f.star {
+						fg = pal.Favorite
+					}
+				} else if btn.Pressed() {
+					bg = pal.CardActive
+					fg = pal.Text
+				} else if btn.Hovered() {
+					bg = pal.CardHover
+					fg = pal.TextSecondary
 				}
-			} else if btn.Hovered() {
-				bg = pal.CardHover
-				fg = pal.TextSecondary
+				btn.Background(bg)
+				btn.Children(func() {
+					if active {
+						ui.Box(c.Key("clip-filter-bg")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(6).
+							Background(pal.CardActive).Border(1, pal.Border).PassThrough().
+							Transition(ui.ElementTransition{Match: clipFilterPill{}, Animation: &pureui.NavPillSpring})
+					}
+					ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Gap(2).PassThrough().Children(func() {
+						ui.Icon(c, ic).Size(14, 14).TextColor(fg)
+						ui.Box(c).Size(10, 2).Center().Children(func() {
+							if active {
+								barCol := pillCol
+								if f.star {
+									barCol = pal.Favorite
+								}
+								ui.Box(c.Key("clip-filter-bar")).Size(10, 2).Radius(1).Background(barCol).
+									Transition(ui.ElementTransition{Match: clipFilterBar{}, Animation: &pureui.NavPillSpring})
+							}
+						})
+					})
+				})
+				if btn.Clicked() {
+					h.filter = i
+					h.focusSearch = true
+					h.applyFilter(false)
+					h.invalidate()
+				}
 			}
-			btn.Background(bg)
-			btn.Children(func() {
-				ui.Icon(c, ic).Size(14, 14).TextColor(fg)
-			})
-			if btn.Clicked() {
-				h.filter = i
-				h.focusSearch = true
-				h.applyFilter(false)
-				h.invalidate()
-			}
-		}
+		})
 		ui.Spacer(c)
 		countText := i18n.F("%d 条", "%d items", len(h.items))
 		if h.compact {
@@ -975,7 +1019,7 @@ func (h *historyView) listPane(c *ui.Context, pal pureui.Palette) {
 		selectedBg = pal.CardActive
 	}
 	listTheme := *c.Theme()
-	listTheme.Accent = selectedBg
+	listTheme.Accent = ui.Transparent
 	listTheme.AccentText = pal.Text
 	listTheme.SurfaceHover = pal.CardHover
 	listTheme.Radius = 8
@@ -1097,82 +1141,91 @@ func (h *historyView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg u
 	c := row.Context
 	selected := row.Selected()
 
-	r := ui.Row(c).Padding(6, 9, 6, 6).Gap(9).Radius(8).AlignItems(ui.Center).Transition(pureui.HoverTransition)
+	r := ui.Box(c).Height(44).FillWidth().Radius(8).Transition(pureui.HoverTransition)
 	bg := ui.Transparent
-	if selected {
-		bg = selectedBg
-	} else if r.Hovered() {
+	if !selected && r.Hovered() {
 		bg = pal.CardHover
 	}
 	r.Background(bg)
 	h.rowContextMenu(r, rec)
+	if r.RowDoubleClicked() {
+		h.pending, h.pendingID = "paste", rec.ID
+		h.invalidate()
+	}
 
 	pillCol := pal.Accent
 	if pal.Dark {
 		pillCol = pal.AccentHover
 	}
 	r.Children(func() {
-		ui.Box(c).Size(3, 18).Shrink(0).Center().Children(func() {
-			if selected {
-				ui.Box(c.Key("clip-sel-pill")).Size(3, 18).Radius(1.5).Background(pillCol).
-					Transition(ui.ElementTransition{Match: clipSelPill{}, Animation: &pureui.NavPillSpring})
-			}
-		})
-		switch rec.Kind {
-		case core.KindImage:
-			if thumb := h.loadThumbnail(&rec); thumb != nil {
-				ui.Box(c).Size(34, 26).Radius(5).Clip().Shrink(0).Children(func() {
-					ui.Image(c, thumb).Fit(ui.Cover).Size(34, 26)
-				})
-			} else {
-				ui.Box(c).Size(34, 26).Radius(5).Background(pal.ControlBg).Center().Shrink(0).Children(func() {
-					ui.Icon(c, pureui.IconImage).Size(14, 14).TextColor(pal.TextMuted)
-				})
-			}
-		case core.KindFiles:
-			ui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
-				ui.Icon(c, pureui.IconFiles).Size(14, 14).TextColor(pal.KindFiles)
-			})
-		default:
-			dotCol := pal.TextMuted.Alpha(0.42)
-			if rec.Kind == core.KindRichText {
-				dotCol = pal.KindRich.Alpha(0.75)
-			}
-			if selected {
-				dotCol = pal.Accent
-			}
-			ui.Box(c).Size(12, 12).Center().Shrink(0).Children(func() {
-				ui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
-			})
-		}
-
-		titleWeight := 500
 		if selected {
-			titleWeight = 600
+			ui.Box(c.Key("clip-sel-bg")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(8).
+				Background(selectedBg).Border(1, pal.Border).PassThrough().
+				Transition(ui.ElementTransition{Match: clipSelBg{}, Animation: &pureui.NavPillSpring})
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			preview := ui.Text(c, rowTitle(rec)).FontSize(12).FontWeight(titleWeight).SingleLine().TextColor(pal.Text)
-			if preview.RowDoubleClicked() || r.RowDoubleClicked() {
-				h.pending, h.pendingID = "paste", rec.ID
-				h.invalidate()
-			}
-			ui.Text(c, rowMeta(rec)).FontSize(10).SingleLine().TextColor(pal.TextMuted.Alpha(0.82))
-		})
-
-		if rec.Favorite {
-			ui.Icon(c, pureui.IconStarFilled).Size(11, 11).TextColor(pal.Favorite)
-		}
-		if row.Index < 9 {
-			idxCol := pal.TextMuted.Alpha(0.45)
-			idxW := 400
-			if selected {
-				idxCol = pal.Accent
-				idxW = 600
-			}
-			ui.Row(c).Width(14).Justify(ui.End).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Text(c, fmt.Sprintf("%d", row.Index+1)).FontSize(10.5).FontWeight(idxW).SingleLine().TextColor(idxCol)
+		ui.Row(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Padding(6, 9, 6, 6).Gap(9).AlignItems(ui.Center).PassThrough().Children(func() {
+			ui.Box(c).Size(3, 18).Shrink(0).Center().Children(func() {
+				if selected {
+					ui.Box(c.Key("clip-sel-pill")).Size(3, 18).Radius(1.5).Background(pillCol).
+						Transition(ui.ElementTransition{Match: clipSelPill{}, Animation: &pureui.NavPillSpring})
+				}
 			})
-		}
+			switch rec.Kind {
+			case core.KindImage:
+				if thumb := h.loadThumbnail(&rec); thumb != nil {
+					ui.Box(c).Size(34, 26).Radius(5).Clip().Shrink(0).Children(func() {
+						ui.Image(c, thumb).Fit(ui.Cover).Size(34, 26)
+					})
+				} else {
+					ui.Box(c).Size(34, 26).Radius(5).Background(pal.ControlBg).Center().Shrink(0).Children(func() {
+						ui.Icon(c, pureui.IconImage).Size(14, 14).TextColor(pal.TextMuted)
+					})
+				}
+			case core.KindFiles:
+				ui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
+					ui.Icon(c, pureui.IconFiles).Size(14, 14).TextColor(pal.KindFiles)
+				})
+			default:
+				dotCol := pal.TextMuted.Alpha(0.42)
+				if rec.Kind == core.KindRichText {
+					dotCol = pal.KindRich.Alpha(0.75)
+				}
+				if selected {
+					dotCol = pal.Accent
+				}
+				ui.Box(c).Size(12, 12).Center().Shrink(0).Children(func() {
+					ui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
+				})
+			}
+
+			titleWeight := 500
+			if selected {
+				titleWeight = 600
+			}
+			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				preview := ui.Text(c, rowTitle(rec)).FontSize(12).FontWeight(titleWeight).SingleLine().TextColor(pal.Text)
+				if preview.RowDoubleClicked() {
+					h.pending, h.pendingID = "paste", rec.ID
+					h.invalidate()
+				}
+				ui.Text(c, rowMeta(rec)).FontSize(10).SingleLine().TextColor(pal.TextMuted.Alpha(0.82))
+			})
+
+			if rec.Favorite {
+				ui.Icon(c, pureui.IconStarFilled).Size(11, 11).TextColor(pal.Favorite)
+			}
+			if row.Index < 9 {
+				idxCol := pal.TextMuted.Alpha(0.45)
+				idxW := 400
+				if selected {
+					idxCol = pal.Accent
+					idxW = 600
+				}
+				ui.Row(c).Width(14).Justify(ui.End).AlignItems(ui.Center).Shrink(0).Children(func() {
+					ui.Text(c, fmt.Sprintf("%d", row.Index+1)).FontSize(10.5).FontWeight(idxW).SingleLine().TextColor(idxCol)
+				})
+			}
+		})
 	})
 }
 
@@ -1232,7 +1285,7 @@ func (h *historyView) previewPane(c *ui.Context, pal pureui.Palette) {
 
 		// 1. Clean preview stage
 		ui.Column(c.Key(rec.ID)).Grow(1).MinHeight(0).
-			Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 150 * time.Millisecond, Ease: ui.EaseOut}).
+			Transition(clipPreviewSwitchTransition).
 			Children(func() {
 			switch rec.Kind {
 			case core.KindImage:
@@ -1308,7 +1361,8 @@ func (h *historyView) previewPane(c *ui.Context, pal pureui.Palette) {
 		// 3. Clean action bar
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 			pasteBtn := ui.ButtonBase(c).Height(32).Grow(1).Radius(8).Padding(0, 14).Gap(6).Center().
-				Label(i18n.S("粘贴", "Paste")).Tooltip(i18n.S("粘贴到原窗口 (Enter)", "Paste into previous window (Enter)"))
+				Label(i18n.S("粘贴", "Paste")).Tooltip(i18n.S("粘贴到原窗口 (Enter)", "Paste into previous window (Enter)")).
+				Transition(pureui.HoverTransition)
 			if pasteBtn.Pressed() {
 				pasteBtn.Background(pal.AccentPressed)
 			} else if pasteBtn.Hovered() {
@@ -1515,10 +1569,11 @@ func (h *historyView) previewPopoverView(c *ui.Context) {
 	if pal.Vibrant {
 		headerBg = ui.Transparent
 	}
-	ui.Column(c).Fill().Background(pal.Bg).Radius(shellRadius).Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().Children(func() {
+	ui.Column(c.Key("clip-preview-popover")).Fill().Background(pal.Bg).Radius(shellRadius).Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().
+		Transition(clipPopoverTransition).Children(func() {
 		// Header
 		ui.Row(c).Height(34).Padding(0, 12).Gap(6).AlignItems(ui.Center).Background(headerBg).Children(func() {
-			ui.Text(c, kindLabel).FontSize(10.5).FontWeight(600).SingleLine().TextColor(kindFg)
+			ui.Text(c, kindLabel).FontSize(10.5).FontWeight(600).SingleLine().TextColor(kindFg).ContentTransition(ui.ContentTransition{})
 			ui.Text(c, timeAgo(rec.LastUsedUTC)).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
 			ui.Spacer(c)
 			if rec.SourceProcess != "" {
@@ -1535,7 +1590,8 @@ func (h *historyView) previewPopoverView(c *ui.Context) {
 		ui.Box(c).Height(1).FillWidth().Background(pal.Border)
 
 		// Body
-		ui.Column(c).Grow(1).MinHeight(0).Padding(10).Background(pal.Bg).Children(func() {
+		ui.Column(c.Key(rec.ID)).Grow(1).MinHeight(0).Padding(10).Background(pal.Bg).
+			Transition(clipPreviewSwitchTransition).Children(func() {
 			switch rec.Kind {
 			case core.KindImage:
 				h.renderPreviewImage(c, rec, pal)

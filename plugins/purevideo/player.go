@@ -24,7 +24,18 @@ import (
 
 const transportBarDIP = 68
 
-var speedPresets = []float64{0.5, 0.75, 1.0, 1.25, 1.5, 2.0}
+var (
+	speedPresets       = []float64{0.5, 0.75, 1.0, 1.25, 1.5, 2.0}
+	videoToastMotion   = ui.ElementTransition{Enter: &ui.Motion{Y: 8, Scale: 0.95}, Exit: &ui.Motion{Y: 6, Scale: 0.96}, Duration: 170 * time.Millisecond, Ease: ui.EaseOut}
+	videoBarExpandAnim = ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}
+)
+
+func boolFloat32(b bool) float32 {
+	if b {
+		return 1
+	}
+	return 0
+}
 
 // PlayerCallbacks connects Player events to the PureVideo Plugin host wrapper.
 type PlayerCallbacks struct {
@@ -1138,7 +1149,12 @@ func (p *Player) View(c *ui.Context) {
 	if p.toast != "" && time.Now().Before(p.toastTill) {
 		ui.Overlay(c, func() {
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(transportBarDIP+14).Justify(ui.Center).PassThrough().Children(func() {
-				ui.Box(c).Padding(6, 12).Radius(999).Background(ui.RGBA(20, 24, 34, 0.92)).Children(func() {
+				ui.Box(c.Key(p.toast)).Padding(6, 14).Radius(999).
+					Background(ui.RGBA(20, 24, 34, 0.92)).
+					Border(1, pal.HudBorder).
+					InsetShadow(0, 1, 0, 0, pal.HudHighlight).
+					Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.36)).
+					Transition(videoToastMotion).Children(func() {
 					ui.Text(c, p.toast).FontSize(11.5).FontWeight(500).TextColor(pal.HudText)
 				})
 			})
@@ -1216,9 +1232,11 @@ func (p *Player) engineLabel() string {
 }
 
 func (p *Player) renderTransportBar(c *ui.Context, pal pureui.Palette) {
-	ui.Column(c).Height(transportBarDIP).FillWidth().Background(pal.SidebarBg).Children(func() {
-		ui.Box(c).Height(1).FillWidth().Background(ui.RGBA(255, 255, 255, 0.06))
-		ui.Column(c).Fill().Padding(4, 14, 6, 14).Gap(4).Children(func() {
+	ui.Column(c).Height(transportBarDIP).FillWidth().
+		Background(ui.RGBA(18, 20, 26, 0.96)).
+		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.07)).Children(func() {
+		ui.Box(c).Height(1).FillWidth().Background(ui.RGBA(255, 255, 255, 0.08))
+		ui.Column(c).Fill().Padding(4, 16, 6, 16).Gap(4).Children(func() {
 			p.renderProgressBar(c, pal)
 			p.renderControlsRow(c, pal)
 		})
@@ -1290,22 +1308,26 @@ func (p *Player) renderProgressBar(c *ui.Context, pal pureui.Palette) {
 	if !hovered && p.hoverScrub {
 		p.hoverScrub = false
 	}
+	expand := bar.AnimateTo("prog-expand", boolFloat32(hovered || p.scrubbing), videoBarExpandAnim)
 	bar.Draw(func(painter *ui.Painter, r ui.Rect) {
 		if r.W > 0 {
 			p.progressBarW = r.W
 		}
-		trackH := float32(4)
-		if hovered || p.scrubbing {
-			trackH = 6
-		}
+		trackH := 3.5 + 2.5*expand
 		ty := r.Y + (r.H-trackH)/2
-		painter.Fill(ui.Rect{X: r.X, Y: ty, W: r.W, H: trackH}, ui.RGBA(255, 255, 255, 0.14), trackH/2)
+		painter.Fill(ui.Rect{X: r.X, Y: ty, W: r.W, H: trackH}, ui.RGBA(255, 255, 255, 0.14+0.05*expand), trackH/2)
+		if p.hoverScrub && expand > 0.05 {
+			hoverW := r.W * float32(p.hoverFrac)
+			if hoverW > 0 {
+				painter.Fill(ui.Rect{X: r.X, Y: ty, W: hoverW, H: trackH}, ui.RGBA(255, 255, 255, 0.14*expand), trackH/2)
+			}
+		}
 		fillW := r.W * float32(frac)
 		if fillW > 0 {
 			painter.Fill(ui.Rect{X: r.X, Y: ty, W: fillW, H: trackH}, pal.Accent, trackH/2)
 		}
-		if hovered || p.scrubbing {
-			thumb := float32(12)
+		if expand > 0.02 {
+			thumb := 12 * expand
 			cx := r.X + fillW - thumb/2
 			if cx < r.X {
 				cx = r.X
@@ -1314,7 +1336,11 @@ func (p *Player) renderProgressBar(c *ui.Context, pal pureui.Palette) {
 				cx = r.X + r.W - thumb
 			}
 			cy := r.Y + (r.H-thumb)/2
-			painter.Fill(ui.Rect{X: cx, Y: cy, W: thumb, H: thumb}, ui.RGB(255, 255, 255), thumb/2)
+			halo := thumb + 5*expand
+			hx := cx - (halo-thumb)/2
+			hy := cy - (halo-thumb)/2
+			painter.Fill(ui.Rect{X: hx, Y: hy, W: halo, H: halo}, pal.Accent.Alpha(0.28*expand), halo/2)
+			painter.Fill(ui.Rect{X: cx, Y: cy, W: thumb, H: thumb}, ui.RGBA(255, 255, 255, expand), thumb/2)
 		}
 	})
 }
@@ -1330,14 +1356,17 @@ func (p *Player) renderControlsRow(c *ui.Context, pal pureui.Palette) {
 			playIcon = pureui.IconPause
 			playLabel = i18n.S("暂停", "Pause")
 		}
-		playBtn := ui.ButtonBase(c).Size(32, 32).Radius(9).Center().Label(playLabel).Tooltip(playLabel + " (Space)")
-		bg := pal.Accent
+		playBtn := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Label(playLabel).Tooltip(playLabel + " (Space)").
+			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.24)).
+			Transition(pureui.HoverTransition)
 		if playBtn.Pressed() {
-			bg = pal.AccentPressed
+			playBtn.Background(pal.AccentPressed)
 		} else if playBtn.Hovered() {
-			bg = pal.AccentHover
+			playBtn.Gradient(pal.AccentHover, pal.Accent, 135)
+		} else {
+			playBtn.Gradient(pal.Accent, pal.AccentEnd, 135)
 		}
-		playBtn.Background(bg).Children(func() {
+		playBtn.Children(func() {
 			ui.Icon(c, playIcon).Size(15, 15).TextColor(pal.AccentText)
 		})
 		playBtn.OnClick(p.TogglePlayPause)
@@ -1357,23 +1386,41 @@ func (p *Player) renderControlsRow(c *ui.Context, pal pureui.Palette) {
 		}
 		metaParts = append(metaParts, p.engineLabel())
 
-		ui.Row(c).Grow(1).FillHeight().AlignItems(ui.Center).Gap(6).DragWindow().Children(func() {
-			ui.Text(c, timeText).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.TextSecondary).Margin(0, 4, 0, 6)
-			pureui.PillBadge(c, strings.Join(metaParts, " · "), pal.TextSecondary, pal.ControlBg)
+		ui.Row(c).Grow(1).FillHeight().AlignItems(ui.Center).Gap(8).DragWindow().Children(func() {
+			ui.Text(c, timeText).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.Text).Margin(0, 0, 0, 6).
+				ContentTransition(ui.ContentTransition{Numeric: true})
+			ui.Box(c).Size(1, 12).Background(ui.RGBA(255, 255, 255, 0.14)).Shrink(0)
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+				ui.Icon(c, pureui.IconFilm).Size(12, 12).TextColor(pal.TextMuted).Shrink(0)
+				ui.Text(c, strings.Join(metaParts, " · ")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted).Shrink(1).MinWidth(0)
+			})
 			ui.Spacer(c)
 		})
 
 		pureui.IconButton(c, pureui.IconRepeat, i18n.S("循环播放", "Loop"), i18n.S("单视频循环 (L)", "Loop current video (L)"), p.loop, false, pal).
 			OnClick(p.ToggleLoop)
 
-		spdBtn := ui.ButtonBase(c).Height(26).Padding(0, 9).Radius(7).Center().
-			Label(i18n.S("播放倍速", "Playback Speed")).Tooltip(i18n.S("点击切换倍速，右键选择，Backspace 重置 1×", "Click to cycle speed, right-click to choose, Backspace for 1×"))
-		spdBg := pal.ControlBg
-		if spdBtn.Hovered() {
-			spdBg = pal.CardHover
+		spdBtn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(7).Center().
+			Label(i18n.S("播放倍速", "Playback Speed")).Tooltip(i18n.S("点击切换倍速，右键选择，Backspace 重置 1×", "Click to cycle speed, right-click to choose, Backspace for 1×")).
+			Transition(pureui.HoverTransition)
+		spdBg := ui.Transparent
+		spdBorder := ui.Transparent
+		spdFg := pal.TextSecondary
+		if math.Abs(p.speed-1.0) > 0.05 {
+			spdBg = pal.AccentSoft
+			spdBorder = pal.AccentBorder
+			spdFg = pal.AccentHover
 		}
-		spdBtn.Background(spdBg).Children(func() {
-			ui.Text(c, formatSpeed(p.speed)).FontSize(11).FontWeight(600).SingleLine().TextColor(pal.TextSecondary)
+		if spdBtn.Pressed() {
+			spdBg = pal.CardActive
+		} else if spdBtn.Hovered() {
+			spdBg = pal.CardHover
+			spdBorder = pal.Border
+			spdFg = pal.Text
+		}
+		spdBtn.Background(spdBg).Border(1, spdBorder).Children(func() {
+			ui.Text(c, formatSpeed(p.speed)).FontSize(11).FontWeight(600).SingleLine().TextColor(spdFg).
+				ContentTransition(ui.ContentTransition{Numeric: true})
 		})
 		spdBtn.OnClick(p.CycleSpeed)
 		spdBtn.ContextMenu(func(m *ui.Menu) {
@@ -1446,14 +1493,31 @@ func (p *Player) renderVolumeBar(c *ui.Context, pal pureui.Palette) {
 		}
 		return false
 	})
+	vExpand := vbar.AnimateTo("vol-expand", boolFloat32(vbar.Hovered() || p.volScrubbing), videoBarExpandAnim)
 	vbar.Draw(func(painter *ui.Painter, r ui.Rect) {
 		if r.W > 0 {
 			p.volumeBarW = r.W
 		}
-		ty := r.Y + (r.H-4)/2
-		painter.Fill(ui.Rect{X: r.X, Y: ty, W: r.W, H: 4}, ui.RGBA(255, 255, 255, 0.14), 2)
-		if eff > 0 {
-			painter.Fill(ui.Rect{X: r.X, Y: ty, W: r.W * eff, H: 4}, pal.Accent, 2)
+		trackH := 3.5 + 2.0*vExpand
+		ty := r.Y + (r.H-trackH)/2
+		painter.Fill(ui.Rect{X: r.X, Y: ty, W: r.W, H: trackH}, ui.RGBA(255, 255, 255, 0.14+0.05*vExpand), trackH/2)
+		fillW := r.W * eff
+		if fillW > 0 {
+			painter.Fill(ui.Rect{X: r.X, Y: ty, W: fillW, H: trackH}, pal.Accent, trackH/2)
+		}
+		if vExpand > 0.02 {
+			thumb := 10 * vExpand
+			cx := r.X + fillW - thumb/2
+			if cx < r.X {
+				cx = r.X
+			}
+			if cx > r.X+r.W-thumb {
+				cx = r.X + r.W - thumb
+			}
+			cy := r.Y + (r.H-thumb)/2
+			halo := thumb + 4*vExpand
+			painter.Fill(ui.Rect{X: cx - (halo-thumb)/2, Y: cy - (halo-thumb)/2, W: halo, H: halo}, pal.Accent.Alpha(0.28*vExpand), halo/2)
+			painter.Fill(ui.Rect{X: cx, Y: cy, W: thumb, H: thumb}, ui.RGBA(255, 255, 255, vExpand), thumb/2)
 		}
 	})
 }

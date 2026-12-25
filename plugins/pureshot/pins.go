@@ -39,17 +39,44 @@ const (
 	pinHUDHideGrace     = 260 * time.Millisecond
 )
 
+var (
+	pinZoomSpring = ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration:  210 * time.Millisecond,
+			Bounce:    0.0,
+			Precision: 0.0005,
+		},
+	}
+	pinHUDFadeTransition = ui.ElementTransition{
+		Colors:   true,
+		Enter:    &ui.Motion{Y: 4, Scale: 0.96},
+		Exit:     &ui.Motion{Y: 4, Scale: 0.96},
+		Duration: 160 * time.Millisecond,
+		Ease:     ui.EaseOut,
+	}
+)
+
 type pinWindow struct {
 	plugin *Plugin
 	win    *mygo.Window
 
-	img    image.Image
-	bitmap *ui.Bitmap
-	text   string
-	baseW  int
-	baseH  int
-	zoom   float64
-	dark   bool
+	img                 image.Image
+	bitmap              *ui.Bitmap
+	text                string
+	baseW               int
+	baseH               int
+	zoom                float64
+	targetZoom          float64
+	displayZoom         float64
+	displayPanX         float64
+	displayPanY         float64
+	zoomAnchorX         float64
+	zoomAnchorY         float64
+	zoomNormX           float64
+	zoomNormY           float64
+	zoomAnimActive      bool
+	zoomAnimInitialized bool
+	dark                bool
 
 	natW   int
 	natH   int
@@ -150,9 +177,12 @@ func (a *Plugin) ShowPinImageAt(img image.Image, cascade int) {
 	scale := 1.0
 	w, h := proportionalSize(natW, natH, scale, 1, 40)
 	if a.headless() {
+		initZ := float64(w) / math.Max(float64(natW)/scale, 1)
 		p := &pinWindow{
 			plugin: a, img: img,
-			zoom:        float64(w) / math.Max(float64(natW)/scale, 1),
+			zoom:        initZ,
+			targetZoom:  initZ,
+			displayZoom: initZ,
 			natW:        natW, natH: natH, width: w, height: h, scale: scale,
 			opacity: s.Pins.Opacity, alwaysOnTop: s.Pins.AlwaysOnTop,
 		}
@@ -172,9 +202,12 @@ func (a *Plugin) ShowPinImageAt(img image.Image, cascade int) {
 		f := math.Min(float64(maxW)/float64(w), float64(maxH)/float64(h))
 		w, h = int(math.Round(float64(w)*f)), int(math.Round(float64(h)*f))
 	}
+	initZ := float64(w) / math.Max(float64(natW)/scale, 1)
 	p := &pinWindow{
 		plugin: a, img: img, bitmap: ui.NewBitmap(img),
-		zoom:        float64(w) / math.Max(float64(natW)/scale, 1),
+		zoom:        initZ,
+		targetZoom:  initZ,
+		displayZoom: initZ,
 		natW:        natW, natH: natH, width: w, height: h, scale: scale,
 		opacity: s.Pins.Opacity, alwaysOnTop: s.Pins.AlwaysOnTop,
 	}
@@ -250,7 +283,7 @@ func (a *Plugin) ShowPinTextAt(text string, cascade int) {
 	w, h := int(math.Round(cw)), int(math.Round(ch))
 	if a.headless() {
 		p := &pinWindow{
-			plugin: a, text: norm, baseW: w, baseH: h, zoom: 1.0,
+			plugin: a, text: norm, baseW: w, baseH: h, zoom: 1.0, targetZoom: 1.0, displayZoom: 1.0,
 			width: w, height: h, scale: 1.0,
 			opacity: s.Pins.Opacity, alwaysOnTop: s.Pins.AlwaysOnTop,
 		}
@@ -277,7 +310,7 @@ func (a *Plugin) ShowPinTextAt(text string, cascade int) {
 		bgHex = "#FFFFFF"
 	}
 	p := &pinWindow{
-		plugin: a, text: norm, baseW: w, baseH: h, zoom: 1.0,
+		plugin: a, text: norm, baseW: w, baseH: h, zoom: 1.0, targetZoom: 1.0, displayZoom: 1.0,
 		width: w, height: h, scale: scale,
 		opacity: s.Pins.Opacity, alwaysOnTop: s.Pins.AlwaysOnTop,
 	}
@@ -477,7 +510,16 @@ func (p *pinWindow) view(c *ui.Context) {
 		p.pinHovered = showHUD
 		p.scheduleHUDSync()
 	}
-	hudAlpha := root.Animate("hud", boolFloat(p.pinHovered || p.hudHovered), 150*time.Millisecond)
+	hudAlpha := root.AnimateTo("hud", boolFloat(p.pinHovered || p.hudHovered), ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
+	viewW, viewH := c.Size()
+	if viewW <= 0 {
+		viewW = float32(max(p.width, 1))
+	}
+	if viewH <= 0 {
+		viewH = float32(max(p.height, 1))
+	}
+	p.stepDisplayZoom(root, float64(viewW), float64(viewH))
+	panBarAlpha := root.AnimateTo("pan-bar", boolFloat(p.canPan() && (p.pinHovered || p.panning || p.zoomAnimActive)), ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 
 	root.Draw(func(painter *ui.Painter, r ui.Rect) {
 		if isText {
@@ -495,11 +537,13 @@ func (p *pinWindow) view(c *ui.Context) {
 		} else {
 			painter.Fill(r, ui.RGB(0, 0, 0), 0)
 			if p.bitmap != nil {
-				src, dst := p.imageDrawRects(r)
+				src, dst := p.imageDrawRectsFor(r, p.displayZoom, p.displayPanX, p.displayPanY)
 				painter.ImageRegion(p.bitmap, src, dst, ui.ImageOptions{})
 			}
-			if p.canPan() {
-				sw, sh := p.scaledImageSize()
+			if p.canPan() && panBarAlpha > 0.02 {
+				baseW, baseH := p.imageBaseSize()
+				sw, sh := baseW*p.displayZoom, baseH*p.displayZoom
+				barCol := ui.RGBA(255, 255, 255, 0.42*panBarAlpha)
 				if sh > float64(r.H)+0.5 {
 					trackH := math.Max(1, float64(r.H)-12)
 					thumbH := math.Max(18, trackH*(float64(r.H)/sh))
@@ -507,9 +551,9 @@ func (p *pinWindow) view(c *ui.Context) {
 						thumbH = trackH
 					}
 					maxPanY := math.Max(1, sh-float64(r.H))
-					ratioY := math.Max(0, math.Min(1, p.panY/maxPanY))
+					ratioY := math.Max(0, math.Min(1, p.displayPanY/maxPanY))
 					ty := float64(r.Y) + 6 + ratioY*(trackH-thumbH)
-					painter.Fill(ui.Rect{X: r.X + r.W - 5, Y: float32(ty), W: 3, H: float32(thumbH)}, ui.RGBA(255, 255, 255, 0.42), 1.5)
+					painter.Fill(ui.Rect{X: r.X + r.W - 5, Y: float32(ty), W: 3, H: float32(thumbH)}, barCol, 1.5)
 				}
 				if sw > float64(r.W)+0.5 {
 					trackW := math.Max(1, float64(r.W)-12)
@@ -518,9 +562,9 @@ func (p *pinWindow) view(c *ui.Context) {
 						thumbW = trackW
 					}
 					maxPanX := math.Max(1, sw-float64(r.W))
-					ratioX := math.Max(0, math.Min(1, p.panX/maxPanX))
+					ratioX := math.Max(0, math.Min(1, p.displayPanX/maxPanX))
 					tx := float64(r.X) + 6 + ratioX*(trackW-thumbW)
-					painter.Fill(ui.Rect{X: float32(tx), Y: r.Y + r.H - 5, W: float32(thumbW), H: 3}, ui.RGBA(255, 255, 255, 0.42), 1.5)
+					painter.Fill(ui.Rect{X: float32(tx), Y: r.Y + r.H - 5, W: float32(thumbW), H: 3}, barCol, 1.5)
 				}
 			}
 			border := p.plugin.Config().Pins.BorderThickness
@@ -536,7 +580,10 @@ func (p *pinWindow) view(c *ui.Context) {
 
 	root.Children(func() {
 		if isText {
-			z := p.zoom
+			z := p.displayZoom
+			if z <= 0 {
+				z = p.zoom
+			}
 			if z <= 0 {
 				z = 1
 			}
@@ -814,47 +861,52 @@ func (p *pinWindow) hudView(c *ui.Context) {
 		dotCol = pal.AccentHover
 	}
 
-	row := ui.Row(c).Fill().Padding(4, 6).Gap(4).Radius(999).AlignItems(ui.Center).
+	row := ui.Row(c.Key("pin-hud-pill")).Fill().Padding(4, 6).Gap(4).Radius(999).AlignItems(ui.Center).
 		Background(ui.RGBA(16, 19, 27, 0.94)).
 		Border(1, pal.HudBorder).
-		InsetShadow(0, 1, 0, 0, pal.HudHighlight)
+		InsetShadow(0, 1, 0, 0, pal.HudHighlight).
+		Transition(pinHUDFadeTransition)
 	hovered := row.Hovered()
 	if hovered != p.hudHovered {
 		p.hudHovered = hovered
 		p.scheduleHUDSync()
 	}
+	if hovered {
+		row.Background(ui.RGBA(20, 24, 34, 0.96)).Border(1, ui.RGBA(255, 255, 255, 0.22))
+	}
 
 	row.Children(func() {
 		ui.Row(c).Padding(0, 4, 0, 5).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Box(c).Size(5, 5).Radius(2.5).Background(dotCol)
-			ui.Text(c, badge).FontSize(10.5).FontWeight(600).SingleLine().TextColor(pal.HudText)
+			ui.Box(c).Size(5, 5).Radius(2.5).Background(dotCol).Transition(pureui.HoverTransition)
+			ui.Text(c, badge).FontSize(10.5).FontWeight(600).SingleLine().TextColor(pal.HudText).
+				ContentTransition(ui.ContentTransition{Numeric: true})
 		})
 		ui.Box(c).Width(1).Height(14).Background(pal.HudDivider).Shrink(0)
 		ui.Spacer(c)
 		ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
 			pureui.HudIconButton(c, pureui.IconPin, i18n.S("置顶", "Always on Top"), i18n.S("置顶 / 取消置顶", "Toggle always on top"), p.alwaysOnTop, false, false, pal).
-				Size(26, 26).Radius(999).OnClick(func() {
+				Size(26, 26).Radius(999).Transition(pureui.HoverTransition).OnClick(func() {
 				p.setAlwaysOnTop(!p.alwaysOnTop)
 			})
 			pureui.HudIconButton(c, pureui.IconCopy, copyLabel, copyTip, false, false, false, pal).
-				Size(26, 26).Radius(999).OnClick(p.copy)
+				Size(26, 26).Radius(999).Transition(pureui.HoverTransition).OnClick(p.copy)
 			pureui.HudIconButton(c, pureui.IconSave, i18n.S("另存为", "Save As"), i18n.S("另存为… (Ctrl+S)", "Save As… (Ctrl+S)"), false, false, false, pal).
-				Size(26, 26).Radius(999).OnClick(p.saveAs)
+				Size(26, 26).Radius(999).Transition(pureui.HoverTransition).OnClick(p.saveAs)
 			if p.canOCR() {
 				pureui.HudIconButton(c, pureui.IconScanText, i18n.S("提取文字", "Extract Text"), i18n.S("提取文字 (O)", "Extract text (O)"), false, false, false, pal).
-					Size(26, 26).Radius(999).OnClick(p.ocrImage)
+					Size(26, 26).Radius(999).Transition(pureui.HoverTransition).OnClick(p.ocrImage)
 			}
 			if p.canQR() {
 				pureui.HudIconButton(c, pureui.IconQRCode, i18n.S("识别二维码", "Scan QR Code"), i18n.S("识别二维码 (Q)", "Scan QR code (Q)"), false, false, false, pal).
-					Size(26, 26).Radius(999).OnClick(p.qrImage)
+					Size(26, 26).Radius(999).Transition(pureui.HoverTransition).OnClick(p.qrImage)
 			}
 			if p.canPickColor() {
 				pureui.HudIconButton(c, pureui.IconPipette, i18n.S("取色笔", "Color Picker"), i18n.S("取色笔 (I) · C 复制 · Tab 切换格式", "Color picker (I) · C copy · Tab format"), p.pickingColor, false, false, pal).
-					Size(26, 26).Radius(999).OnClick(p.toggleColorPicker)
+					Size(26, 26).Radius(999).Transition(pureui.HoverTransition).OnClick(p.toggleColorPicker)
 			}
 			ui.Box(c).Width(1).Height(14).Background(pal.HudDivider)
 			pureui.HudIconButton(c, pureui.IconClose, i18n.S("关闭", "Close"), i18n.S("关闭贴图 (双击 / Esc)", "Close pin (Double-click / Esc)"), false, false, true, pal).
-				Size(26, 26).Radius(999).OnClick(p.closeWindow)
+				Size(26, 26).Radius(999).Transition(pureui.HoverTransition).OnClick(p.closeWindow)
 		})
 	})
 }
@@ -1039,15 +1091,94 @@ func (p *pinWindow) clampPan() {
 	p.panY = math.Max(0, math.Min(maxY, p.panY))
 }
 
+func (p *pinWindow) initZoomPhysicsState() {
+	if p.text != "" {
+		z := p.zoom
+		if z <= 0 {
+			z = 1
+		}
+		if p.displayZoom <= 0 {
+			p.displayZoom = z
+		}
+		if p.targetZoom <= 0 {
+			p.targetZoom = z
+		}
+		return
+	}
+	z := p.currentImageZoom()
+	if p.displayZoom <= 0 {
+		p.displayZoom = z
+		p.displayPanX = p.panX
+		p.displayPanY = p.panY
+	}
+	if p.targetZoom <= 0 {
+		p.targetZoom = z
+	}
+}
+
+func (p *pinWindow) stepDisplayZoom(root ui.Element, viewW, viewH float64) {
+	var targetZ float64
+	if p.text != "" {
+		targetZ = p.zoom
+		if targetZ <= 0 {
+			targetZ = 1
+		}
+	} else {
+		targetZ = p.currentImageZoom()
+	}
+	p.targetZoom = targetZ
+	if !p.zoomAnimInitialized {
+		initZ := p.displayZoom
+		if initZ <= 0 {
+			initZ = targetZ
+		}
+		p.displayZoom = initZ
+		p.displayPanX = p.panX
+		p.displayPanY = p.panY
+		root.Jump("pin-zoom", float32(initZ))
+		p.zoomAnimInitialized = true
+	}
+	curZ := float64(root.AnimateTo("pin-zoom", float32(targetZ), pinZoomSpring))
+	if math.Abs(curZ-targetZ) <= 0.001 {
+		p.displayZoom = targetZ
+		p.displayPanX = p.panX
+		p.displayPanY = p.panY
+		p.zoomAnimActive = false
+		return
+	}
+	p.displayZoom = curZ
+	p.zoomAnimActive = true
+	if p.text == "" && p.natW > 0 && p.natH > 0 {
+		baseW, baseH := p.imageBaseSize()
+		sw, sh := baseW*curZ, baseH*curZ
+		px := p.zoomNormX*sw - p.zoomAnchorX
+		py := p.zoomNormY*sh - p.zoomAnchorY
+		maxX := math.Max(0, sw-viewW)
+		maxY := math.Max(0, sh-viewH)
+		p.displayPanX = math.Max(0, math.Min(maxX, px))
+		p.displayPanY = math.Max(0, math.Min(maxY, py))
+	}
+}
+
 func (p *pinWindow) panBy(dx, dy float64) {
 	p.panX += dx
 	p.panY += dy
 	p.clampPan()
+	p.displayPanX = p.panX
+	p.displayPanY = p.panY
 	p.invalidate()
 }
 
 func (p *pinWindow) imageDrawRects(r ui.Rect) (ui.Rect, ui.Rect) {
-	sw, sh := p.scaledImageSize()
+	return p.imageDrawRectsFor(r, p.currentImageZoom(), p.panX, p.panY)
+}
+
+func (p *pinWindow) imageDrawRectsFor(r ui.Rect, zoom, panX, panY float64) (ui.Rect, ui.Rect) {
+	if zoom <= 0 || math.IsNaN(zoom) || math.IsInf(zoom, 0) {
+		zoom = p.currentImageZoom()
+	}
+	baseW, baseH := p.imageBaseSize()
+	sw, sh := baseW*zoom, baseH*zoom
 	natW := float64(max(p.natW, 1))
 	natH := float64(max(p.natH, 1))
 	viewW := math.Max(float64(r.W), 1)
@@ -1060,7 +1191,7 @@ func (p *pinWindow) imageDrawRects(r ui.Rect) (ui.Rect, ui.Rect) {
 		dstW = sw
 		dstX = float64(r.X) + (viewW-sw)/2
 	} else {
-		px := math.Max(0, math.Min(sw-viewW, p.panX))
+		px := math.Max(0, math.Min(sw-viewW, panX))
 		srcX = px / sw * natW
 		srcW = viewW / sw * natW
 		dstX = float64(r.X)
@@ -1074,7 +1205,7 @@ func (p *pinWindow) imageDrawRects(r ui.Rect) (ui.Rect, ui.Rect) {
 		dstH = sh
 		dstY = float64(r.Y) + (viewH-sh)/2
 	} else {
-		py := math.Max(0, math.Min(sh-viewH, p.panY))
+		py := math.Max(0, math.Min(sh-viewH, panY))
 		srcY = py / sh * natH
 		srcH = viewH / sh * natH
 		dstY = float64(r.Y)
@@ -1157,6 +1288,8 @@ func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
 			p.panX = p.panStartOffsetX - float64(ev.X-p.panStartX)
 			p.panY = p.panStartOffsetY - float64(ev.Y-p.panStartY)
 			p.clampPan()
+			p.displayPanX = p.panX
+			p.displayPanY = p.panY
 			p.invalidate()
 			return true
 		}
@@ -1286,6 +1419,7 @@ func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 	if factor <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
 		return
 	}
+	p.initZoomPhysicsState()
 	if p.text != "" {
 		oldZ := p.zoom
 		if oldZ <= 0 {
@@ -1301,6 +1435,8 @@ func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 		nextZ := math.Max(0.5, math.Min(3.0, oldZ*factor))
 		nextZ = snapPinZoom(oldZ, nextZ)
 		p.zoom = nextZ
+		p.targetZoom = nextZ
+		p.zoomAnimActive = math.Abs(p.displayZoom-p.targetZoom) > 1e-4
 		bw, bh := max(p.baseW, 180), max(p.baseH, 64)
 		w := max(120, int(math.Round(float64(bw)*nextZ)))
 		h := max(48, int(math.Round(float64(bh)*nextZ)))
@@ -1361,32 +1497,55 @@ func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 	newAnchorY := anchorY / oldH * float64(newH)
 
 	p.zoom = nextZ
+	p.targetZoom = nextZ
+	p.zoomAnchorX = newAnchorX
+	p.zoomAnchorY = newAnchorY
+	p.zoomNormX = normX
+	p.zoomNormY = normY
+	p.zoomAnimActive = math.Abs(p.displayZoom-p.targetZoom) > 1e-4
 	p.setBoundsSizeAnchored(newW, newH, int(oldW), int(oldH), anchorX, anchorY, oldZ, nextZ)
 	p.panX = normX*nextSW - newAnchorX
 	p.panY = normY*nextSH - newAnchorY
 	p.clampPan()
+	if !p.zoomAnimActive {
+		p.displayPanX = p.panX
+		p.displayPanY = p.panY
+	}
 	p.invalidate()
 }
 
 func (p *pinWindow) actualSize() {
+	p.initZoomPhysicsState()
 	oldW, oldH := max(p.width, 1), max(p.height, 1)
 	oldZ := p.zoom
 	if p.text != "" {
 		p.zoom = 1.0
+		p.targetZoom = 1.0
+		p.zoomAnimActive = math.Abs(p.displayZoom-p.targetZoom) > 1e-4
 		bw, bh := max(p.baseW, 180), max(p.baseH, 64)
 		p.setBoundsSizeAnchored(bw, bh, oldW, oldH, float64(oldW)/2, float64(oldH)/2, oldZ, 1.0)
 		return
 	}
 	oldZ = p.currentImageZoom()
 	p.zoom = 1.0
+	p.targetZoom = 1.0
 	p.panX = 0
 	p.panY = 0
 	baseW, baseH := p.imageBaseSize()
 	maxWinW, maxWinH := p.viewportMaxSize()
 	w := max(48, min(maxWinW, int(math.Round(baseW))))
 	h := max(48, min(maxWinH, int(math.Round(baseH))))
+	p.zoomNormX = 0.5
+	p.zoomNormY = 0.5
+	p.zoomAnchorX = float64(w) / 2
+	p.zoomAnchorY = float64(h) / 2
+	p.zoomAnimActive = math.Abs(p.displayZoom-p.targetZoom) > 1e-4
 	p.setBoundsSizeAnchored(w, h, oldW, oldH, float64(oldW)/2, float64(oldH)/2, oldZ, 1.0)
 	p.clampPan()
+	if !p.zoomAnimActive {
+		p.displayPanX = p.panX
+		p.displayPanY = p.panY
+	}
 }
 
 func (p *pinWindow) fitToScreen() {
@@ -1394,6 +1553,7 @@ func (p *pinWindow) fitToScreen() {
 		p.actualSize()
 		return
 	}
+	p.initZoomPhysicsState()
 	oldW, oldH := max(p.width, 1), max(p.height, 1)
 	oldZ := p.currentImageZoom()
 	baseW, baseH := p.imageBaseSize()
@@ -1413,12 +1573,22 @@ func (p *pinWindow) fitToScreen() {
 		f = math.Min(float64(fitW)/baseW, float64(fitH)/baseH)
 	}
 	p.zoom = f
+	p.targetZoom = f
 	p.panX = 0
 	p.panY = 0
 	w := max(48, int(math.Round(baseW*f)))
 	h := max(48, int(math.Round(baseH*f)))
+	p.zoomNormX = 0.5
+	p.zoomNormY = 0.5
+	p.zoomAnchorX = float64(w) / 2
+	p.zoomAnchorY = float64(h) / 2
+	p.zoomAnimActive = math.Abs(p.displayZoom-p.targetZoom) > 1e-4
 	p.setBoundsSizeAnchored(w, h, oldW, oldH, float64(oldW)/2, float64(oldH)/2, oldZ, f)
 	p.clampPan()
+	if !p.zoomAnimActive {
+		p.displayPanX = p.panX
+		p.displayPanY = p.panY
+	}
 }
 
 func (p *pinWindow) setBoundsSize(w, h int) {

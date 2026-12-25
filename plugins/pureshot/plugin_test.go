@@ -1401,3 +1401,93 @@ func TestPinZoomSmoothSymmetricSnapAndZeroDrift(t *testing.T) {
 		t.Fatalf("pin position drifted after zoom in/out: got ideal=(%.2f, %.2f) rect=%+v, want ~(1500, 760)", ix, iy, rect)
 	}
 }
+
+func TestPinSmoothZoomAnimationSettling(t *testing.T) {
+	h := newTestHost(t)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop() }()
+
+	img := image.NewRGBA(image.Rect(0, 0, 800, 600))
+	pin := &pinWindow{
+		plugin:       p,
+		img:          img,
+		bitmap:       ui.NewBitmap(img),
+		zoom:         1.0,
+		targetZoom:   1.0,
+		displayZoom:  1.0,
+		natW:         800,
+		natH:         600,
+		width:        400,
+		height:       300,
+		scale:        1,
+		opacity:      1.0,
+		alwaysOnTop:  true,
+		maxViewportW: 400,
+		maxViewportH: 300,
+	}
+
+	tt := ui.NewTester(pin.view, 400, 300)
+	tt.SetVibrancy(true)
+	tt.SetDark(true)
+	tt.Frame()
+
+	// Trigger cursor-anchored zoom to 2.0x and run the immediate invalidated frame.
+	pin.zoomByAt(2.0, 260, 180)
+	if math.Abs(pin.targetZoom-2.0) > 1e-6 {
+		t.Fatalf("targetZoom = %v, want 2.0", pin.targetZoom)
+	}
+	tt.Frame()
+
+	// Mid-flight after 60ms: displayZoom should be smoothly interpolating between 1.0 and 2.0.
+	tt.Advance(60 * time.Millisecond)
+	if pin.displayZoom <= 1.01 || pin.displayZoom >= 1.99 {
+		t.Fatalf("expected mid-animation displayZoom in (1.01, 1.99), got %.4f", pin.displayZoom)
+	}
+
+	// Settle cleanly within 500ms in headless test.
+	tt.Advance(500 * time.Millisecond)
+	if math.Abs(pin.displayZoom-2.0) > 1e-3 || pin.zoomAnimActive {
+		t.Fatalf("expected settled displayZoom=2.0 and zoomAnimActive=false, got displayZoom=%.4f active=%v", pin.displayZoom, pin.zoomAnimActive)
+	}
+	if math.Abs(pin.displayPanX-pin.panX) > 1e-2 || math.Abs(pin.displayPanY-pin.panY) > 1e-2 {
+		t.Fatalf("expected settled displayPan=(%.2f,%.2f) to match target pan=(%.2f,%.2f)", pin.displayPanX, pin.displayPanY, pin.panX, pin.panY)
+	}
+
+	// Verify text pin smooth zoom settles cleanly across Dark/Light Mica and non-vibrant fallback.
+	textPin := &pinWindow{
+		plugin:      p,
+		text:        "Smooth pin zoom test",
+		baseW:       240,
+		baseH:       96,
+		zoom:        1.0,
+		targetZoom:  1.0,
+		displayZoom: 1.0,
+		width:       240,
+		height:      96,
+		scale:       1,
+		opacity:     1.0,
+		alwaysOnTop: true,
+	}
+	ttt := ui.NewTester(textPin.view, 320, 140)
+	for _, vibrant := range []bool{true, false} {
+		for _, dark := range []bool{true, false} {
+			ttt.SetVibrancy(vibrant)
+			ttt.SetDark(dark)
+			ttt.Frame()
+			ttt.Advance(500 * time.Millisecond)
+		}
+	}
+	textPin.zoomByAt(1.5, 120, 48)
+	ttt.Frame()
+	ttt.Advance(60 * time.Millisecond)
+	if textPin.displayZoom <= 1.01 || textPin.displayZoom >= 1.49 {
+		t.Fatalf("expected text pin mid-animation displayZoom in (1.01, 1.49), got %.4f", textPin.displayZoom)
+	}
+	ttt.Advance(500 * time.Millisecond)
+	if math.Abs(textPin.displayZoom-1.5) > 1e-3 || textPin.zoomAnimActive {
+		t.Fatalf("expected text pin settled displayZoom=1.5, got %.4f active=%v", textPin.displayZoom, textPin.zoomAnimActive)
+	}
+}

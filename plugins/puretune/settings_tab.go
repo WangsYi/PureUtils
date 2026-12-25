@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -17,6 +18,9 @@ import (
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/puretune/engine"
 )
+
+type tuneCatPill struct{}
+type tunePresetPill struct{}
 
 type settingsTabView struct {
 	mu     sync.Mutex
@@ -373,7 +377,15 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 					if selected {
 						fg = pal.Accent
 					}
-					ui.Text(c, cat.Title()).FontSize(11.5).FontWeight(600).SingleLine().TextColor(fg)
+					ui.Column(c).Center().Gap(2).Children(func() {
+						ui.Text(c, cat.Title()).FontSize(11.5).FontWeight(600).SingleLine().TextColor(fg)
+						ui.Box(c).Size(16, 2).Center().Children(func() {
+							if selected {
+								ui.Box(c.Key("tune-cat-pill")).Size(16, 2).Radius(1).Background(pal.Accent).
+									Transition(ui.ElementTransition{Match: tuneCatPill{}, Animation: &pureui.NavPillSpring})
+							}
+						})
+					})
 				})
 				if b.Clicked() {
 					v.activeCat = catID
@@ -482,7 +494,8 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			}
 
 			if pending > 0 {
-				ui.Text(c, i18n.F("待应用 %d 项", "%d pending", pending)).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Accent)
+				ui.Text(c, i18n.F("待应用 %d 项", "%d pending", pending)).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Accent).
+					ContentTransition(ui.ContentTransition{Numeric: true})
 			}
 
 			restBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).Shrink(0).
@@ -545,14 +558,17 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			} else if v.statusLevel == 2 {
 				fg = pal.Danger
 			}
-			ui.Text(c, v.statusMsg).FontSize(11.5).SingleLine().TextColor(fg)
+			ui.Box(c.Key("tune-status")).FillWidth().Transition(pureui.RibbonTransition).Children(func() {
+				ui.Text(c, v.statusMsg).FontSize(11.5).SingleLine().TextColor(fg).ContentTransition(ui.ContentTransition{})
+			})
 		}
 	})
 
 	// Compact Edge restart prompt banner (shown only after changes needing restart).
 	if v.showRestartHint {
 		ui.Row(c.Key("restart-hint")).FillWidth().Padding(8, 12).Gap(8).AlignItems(ui.Center).
-			Radius(10).Background(pal.AccentSoft).Border(1, pal.AccentBorder).Children(func() {
+			Radius(10).Background(pal.AccentSoft).Border(1, pal.AccentBorder).
+			Transition(pureui.RibbonTransition).Children(func() {
 			ui.Icon(c, pureui.IconInfo).Size(15, 15).TextColor(pal.Accent).Shrink(0)
 			ui.Text(c, i18n.S("已更新，请重启 Edge 生效", "Updated — restart Edge to apply")).
 				FontSize(12).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0).Shrink(1)
@@ -628,24 +644,31 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 }
 
 func (v *settingsTabView) renderPresetButton(c *ui.Context, pal pureui.Palette, title, sub, tooltip string, selected bool, onClick func()) {
-	b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(7, 10).Radius(6).
+	b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(46).Radius(6).
 		Label(title).Transition(pureui.HoverTransition)
 	if tooltip != "" {
 		b.Tooltip(tooltip)
 	}
 	bg := ui.Transparent
-	if selected {
-		bg = pal.CardActive
-		if !pal.Dark {
-			bg = pal.CardBg
+	if !selected {
+		if b.Pressed() {
+			bg = pal.CardActive
+		} else if b.Hovered() {
+			bg = pal.CardHover
 		}
-		b.Border(1, pal.BorderStrong)
-	} else if b.Hovered() {
-		bg = pal.CardHover
 	}
 	b.Background(bg)
+	pillBg := pal.CardActive
+	if !pal.Dark {
+		pillBg = pal.CardBg
+	}
 	b.Children(func() {
-		ui.Column(c).FillWidth().Gap(2).Children(func() {
+		if selected {
+			ui.Box(c.Key("tune-preset-pill")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(6).
+				Background(pillBg).Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).PassThrough().
+				Transition(ui.ElementTransition{Match: tunePresetPill{}, Animation: &pureui.NavPillSpring})
+		}
+		ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Padding(7, 10).Justify(ui.Center).Gap(2).PassThrough().Children(func() {
 			fg := pal.TextSecondary
 			weight := 500
 			if selected {
@@ -685,7 +708,11 @@ func (v *settingsTabView) renderTweakRow(c *ui.Context, pal pureui.Palette, tw e
 		statusCol = pal.Warning
 	}
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(1, 0).Children(func() {
+	row := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(2, 4).Radius(7).Transition(pureui.HoverTransition)
+	if row.Hovered() {
+		row.Background(pal.CardHover)
+	}
+	row.Children(func() {
 		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(4).Children(func() {
 			ui.Text(c, tw.Title()).FontSize(12.5).FontWeight(500).TextColor(pal.Text).Shrink(1).MinWidth(0)
 			if tip := tweakTooltip(tw); tip != "" {
@@ -695,7 +722,11 @@ func (v *settingsTabView) renderTweakRow(c *ui.Context, pal pureui.Palette, tw e
 
 		ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 			if statusText != "" {
-				ui.Text(c, statusText).FontSize(10.5).FontWeight(500).SingleLine().TextColor(statusCol)
+				ui.Box(c.Key("status-"+tw.ID)).Shrink(0).
+					Transition(ui.ElementTransition{Enter: &ui.Motion{X: 6}, Exit: &ui.Motion{X: 6}, Duration: 140 * time.Millisecond, Ease: ui.EaseOut}).
+					Children(func() {
+						ui.Text(c, statusText).FontSize(10.5).FontWeight(500).SingleLine().TextColor(statusCol)
+					})
 			}
 			if st.HasBackup {
 				rb := pureui.IconButton(

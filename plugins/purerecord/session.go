@@ -61,6 +61,23 @@ const (
 	drawerWindows
 )
 
+type recordPresetPill struct{}
+type recordWindowPill struct{}
+
+var (
+	recordStateTransition = ui.ElementTransition{
+		Enter:    &ui.Motion{Y: 4, Scale: 0.99},
+		Duration: 160 * time.Millisecond,
+		Ease:     ui.EaseOut,
+	}
+	recordDrawerTransition = ui.ElementTransition{
+		Enter:    &ui.Motion{Y: -8, Scale: 0.98},
+		Exit:     &ui.Motion{Y: -6},
+		Duration: 170 * time.Millisecond,
+		Ease:     ui.EaseOut,
+	}
+)
+
 type recordSession struct {
 	plugin *Plugin
 	win    *mygo.Window
@@ -1344,15 +1361,25 @@ func (s *recordSession) view(c *ui.Context) {
 	shell.Children(func() {
 		switch st {
 		case recordStateReady:
-			s.renderReadyDock(c, pal, mode, gamePicker, drawer, rect, winTitle, wins, selIdx, d3dWarn, preset, sysAudio, micAudio, gameOnly, incCursor, backend != nil, probing, likely, pendingStart, downloading, note)
+			ui.Column(c.Key("state-ready")).Fill().Transition(recordStateTransition).Children(func() {
+				s.renderReadyDock(c, pal, mode, gamePicker, drawer, rect, winTitle, wins, selIdx, d3dWarn, preset, sysAudio, micAudio, gameOnly, incCursor, backend != nil, probing, likely, pendingStart, downloading, note)
+			})
 		case recordStateRecording, recordStatePaused:
-			s.renderLiveBar(c, pal, preset, stats, st == recordStatePaused, backend != nil && backend.SupportsPause())
+			ui.Column(c.Key("state-live")).Fill().Transition(recordStateTransition).Children(func() {
+				s.renderLiveBar(c, pal, preset, stats, st == recordStatePaused, backend != nil && backend.SupportsPause())
+			})
 		case recordStateConverting:
-			s.renderConvertingBar(c, pal, preset, note)
+			ui.Column(c.Key("state-converting")).Fill().Transition(recordStateTransition).Children(func() {
+				s.renderConvertingBar(c, pal, preset, note)
+			})
 		case recordStateDone:
-			s.renderDoneBar(c, pal, res, note)
+			ui.Column(c.Key("state-done")).Fill().Transition(recordStateTransition).Children(func() {
+				s.renderDoneBar(c, pal, res, note)
+			})
 		case recordStateError:
-			s.renderErrorBar(c, pal, errText)
+			ui.Column(c.Key("state-error")).Fill().Transition(recordStateTransition).Children(func() {
+				s.renderErrorBar(c, pal, errText)
+			})
 		}
 	})
 }
@@ -1612,7 +1639,8 @@ func (s *recordSession) renderRecordCTA(c *ui.Context, pal pureui.Palette) {
 		Label(i18n.S("开始录制", "Start Recording")).
 		Tooltip(i18n.S("开始录制 (Enter)", "Start recording (Enter)")).
 		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).
-		Shadow(0, 3, 12, 0, ui.RGBA(239, 68, 68, 0.36))
+		Shadow(0, 3, 12, 0, ui.RGBA(239, 68, 68, 0.36)).
+		Transition(pureui.HoverTransition)
 
 	switch {
 	case btn.Pressed():
@@ -1683,7 +1711,8 @@ func (s *recordSession) renderGetEngineCTA(c *ui.Context, pal pureui.Palette, do
 		Disabled(downloading).
 		Label(lbl).
 		Tooltip(i18n.S("下载原生录屏引擎 (purerecord_engine.dll)", "Download native recorder engine (purerecord_engine.dll)")).
-		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22))
+		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22)).
+		Transition(pureui.HoverTransition)
 
 	if downloading {
 		btn.Background(pal.ControlBg).Border(1, pal.Border)
@@ -1708,113 +1737,29 @@ func (s *recordSession) renderGetEngineCTA(c *ui.Context, pal pureui.Palette, do
 }
 
 func (s *recordSession) renderPresetDrawer(c *ui.Context, pal pureui.Palette, curPreset engine.Preset) {
-	ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-	ui.Column(c).FillWidth().Padding(10, 12).Gap(5).Background(pal.BgInset).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 2, 2, 2).Children(func() {
-			ui.Text(c, i18n.S("微信与导出预设", "Export & WeChat Presets")).FontSize(11.5).FontWeight(600).SingleLine().TextColor(pal.Text)
-			ui.Spacer(c)
-			ui.Text(c, i18n.S("录完自动转码并复制直发", "Auto-convert & copy file on stop")).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
-		})
+	ui.Column(c.Key("drawer-presets")).FillWidth().Transition(recordDrawerTransition).Children(func() {
+		ui.Box(c).Height(1).FillWidth().Background(pal.Border)
+		ui.Column(c).FillWidth().Padding(10, 12).Gap(5).Background(pal.BgInset).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 2, 2, 2).Children(func() {
+				ui.Text(c, i18n.S("微信与导出预设", "Export & WeChat Presets")).FontSize(11.5).FontWeight(600).SingleLine().TextColor(pal.Text)
+				ui.Spacer(c)
+				ui.Text(c, i18n.S("录完自动转码并复制直发", "Auto-convert & copy file on stop")).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
+			})
 
-		for _, p := range engine.AllPresets() {
-			p := p
-			pID := p.ID
-			selected := curPreset.ID == pID
+			for _, p := range engine.AllPresets() {
+				p := p
+				pID := p.ID
+				selected := curPreset.ID == pID
 
-			fmtLabel := "MP4"
-			fmtFg, fmtBg := pal.Accent, pal.AccentSoft
-			if p.Format == "gif" {
-				fmtLabel = "GIF"
-				fmtFg, fmtBg = pal.KindRich, pal.KindRichSoft
-			}
-
-			row := ui.ButtonBase(c).FillWidth().Height(40).Padding(0, 10).Radius(8).Gap(10).AlignItems(ui.Center).
-				Label(p.Title()).Transition(pureui.HoverTransition)
-			bg := pal.CardBg
-			border := pal.Border
-			switch {
-			case selected:
-				bg = pal.AccentSoft
-				border = pal.AccentBorder
-			case row.Pressed():
-				bg = pal.CardActive
-			case row.Hovered():
-				bg = pal.CardHover
-				border = pal.BorderStrong
-			}
-			row.Background(bg).Border(1, border)
-
-			row.Children(func() {
-				ui.Box(c).Width(36).Padding(2, 0).Radius(5).Center().Background(fmtBg).Shrink(0).Children(func() {
-					ui.Text(c, fmtLabel).FontSize(10).FontWeight(700).SingleLine().TextColor(fmtFg)
-				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, p.Title()).FontSize(11.5).FontWeight(600).SingleLine().TextColor(pal.Text)
-					ui.Text(c, p.Summary()).FontSize(10).SingleLine().TextColor(pal.TextMuted)
-				})
-				if selected {
-					ui.Icon(c, pureui.IconCheck).Size(14, 14).TextColor(pal.Accent).Shrink(0)
+				fmtLabel := "MP4"
+				fmtFg, fmtBg := pal.Accent, pal.AccentSoft
+				if p.Format == "gif" {
+					fmtLabel = "GIF"
+					fmtFg, fmtBg = pal.KindRich, pal.KindRichSoft
 				}
-			})
-			row.OnClick(func() {
-				s.mu.Lock()
-				s.presetID = pID
-				s.drawer = drawerNone
-				s.mu.Unlock()
-				s.syncWindowSize()
-			})
-		}
-	})
-}
 
-func (s *recordSession) renderWindowDrawer(
-	c *ui.Context,
-	pal pureui.Palette,
-	wins []platform.CapturableWindow,
-	selIdx int,
-	d3dWarn bool,
-) {
-	ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-	ui.Column(c).FillWidth().Padding(10, 12).Gap(6).Background(pal.BgInset).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, i18n.S("选择目标窗口 / 游戏 (防遮挡独立采集)", "Select Target Window / Game (Occlusion-Free Capture)")).
-				FontSize(11.5).FontWeight(600).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
-			refBtn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(6).Gap(4).AlignItems(ui.Center).Shrink(0).
-				Label(i18n.S("刷新", "Refresh")).Transition(pureui.HoverTransition)
-			bg := pal.ControlBg
-			if refBtn.Pressed() {
-				bg = pal.CardActive
-			} else if refBtn.Hovered() {
-				bg = pal.CardHover
-			}
-			refBtn.Background(bg).Border(1, pal.Border)
-			refBtn.Children(func() {
-				ui.Icon(c, pureui.IconRotateCcw).Size(11, 11).TextColor(pal.TextSecondary)
-				ui.Text(c, i18n.S("刷新", "Refresh")).FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextSecondary)
-			})
-			refBtn.OnClick(s.refreshWindowList)
-		})
-
-		if len(wins) == 0 {
-			ui.Box(c).FillWidth().Padding(12).Radius(8).Background(pal.CardBg).Border(1, pal.Border).Children(func() {
-				ui.Text(c, i18n.S("未发现可见窗口，点击刷新或切回桌面窗口重试", "No capturable windows found. Switch to a window and click Refresh.")).
-					FontSize(11).TextColor(pal.TextMuted)
-			})
-		} else {
-			limit := min(4, len(wins))
-			for i := 0; i < limit; i++ {
-				w := wins[i]
-				idx := i
-				selected := idx == selIdx
-				title := w.Title
-				if w.ExeName != "" {
-					title = fmt.Sprintf("[%s] %s", w.ExeName, w.Title)
-				}
-				title = truncateRunes(title, 42)
-				dims := fmt.Sprintf("%dx%d", w.Bounds.W, w.Bounds.H)
-
-				row := ui.ButtonBase(c).FillWidth().Height(36).Padding(0, 10).Radius(8).Gap(8).AlignItems(ui.Center).
-					Label(title).Transition(pureui.HoverTransition)
+				row := ui.ButtonBase(c.Key("preset-"+pID)).FillWidth().Height(40).Padding(0, 10).Radius(8).Gap(10).AlignItems(ui.Center).
+					Label(p.Title()).Transition(pureui.HoverTransition)
 				bg := pal.CardBg
 				border := pal.Border
 				switch {
@@ -1830,62 +1775,164 @@ func (s *recordSession) renderWindowDrawer(
 				row.Background(bg).Border(1, border)
 
 				row.Children(func() {
-					ui.Icon(c, pureui.IconAppWindow).Size(14, 14).TextColor(pal.Accent).Shrink(0)
-					ui.Text(c, title).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
-					ui.Box(c).Padding(2, 6).Radius(4).Background(pal.ControlBg).Shrink(0).Children(func() {
-						ui.Text(c, dims).FontSize(10).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
+					ui.Box(c).Size(3, 18).Shrink(0).Center().Children(func() {
+						if selected {
+							ui.Box(c.Key("rec-preset-pill")).Size(3, 18).Radius(1.5).Background(pal.Accent).
+								Transition(ui.ElementTransition{Match: recordPresetPill{}, Animation: &pureui.NavPillSpring})
+						}
+					})
+					ui.Box(c).Width(36).Padding(2, 0).Radius(5).Center().Background(fmtBg).Shrink(0).Children(func() {
+						ui.Text(c, fmtLabel).FontSize(10).FontWeight(700).SingleLine().TextColor(fmtFg)
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+						ui.Text(c, p.Title()).FontSize(11.5).FontWeight(600).SingleLine().TextColor(pal.Text)
+						ui.Text(c, p.Summary()).FontSize(10).SingleLine().TextColor(pal.TextMuted)
 					})
 					if selected {
-						ui.Icon(c, pureui.IconCheck).Size(13, 13).TextColor(pal.Accent).Shrink(0)
+						ui.Icon(c, pureui.IconCheck).Size(14, 14).TextColor(pal.Accent).Shrink(0)
 					}
 				})
 				row.OnClick(func() {
 					s.mu.Lock()
-					s.selectWindowLocked(idx)
-					rect := s.rect
-					showBorder := s.cfg.ShowRecordingBorder
+					s.presetID = pID
 					s.drawer = drawerNone
 					s.mu.Unlock()
-					if s.border != nil && showBorder {
-						s.border.Update(rect, borderReady)
-					}
 					s.syncWindowSize()
 				})
 			}
-		}
+		})
+	})
+}
 
-		if d3dWarn {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(4, 8).Radius(6).Background(pal.WarningSoft).Children(func() {
-				ui.Icon(c, pureui.IconAlertCircle).Size(12, 12).TextColor(pal.Warning).Shrink(0)
-				ui.Text(c, i18n.S("检测到独占全屏游戏，若画面黑屏建议切换“无边框窗口”", "Exclusive fullscreen detected; use Borderless Window if capture appears black")).
-					FontSize(10).SingleLine().TextColor(pal.Warning).Grow(1).MinWidth(0)
+func (s *recordSession) renderWindowDrawer(
+	c *ui.Context,
+	pal pureui.Palette,
+	wins []platform.CapturableWindow,
+	selIdx int,
+	d3dWarn bool,
+) {
+	ui.Column(c.Key("drawer-windows")).FillWidth().Transition(recordDrawerTransition).Children(func() {
+		ui.Box(c).Height(1).FillWidth().Background(pal.Border)
+		ui.Column(c).FillWidth().Padding(10, 12).Gap(6).Background(pal.BgInset).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Text(c, i18n.S("选择目标窗口 / 游戏 (防遮挡独立采集)", "Select Target Window / Game (Occlusion-Free Capture)")).
+					FontSize(11.5).FontWeight(600).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
+				refBtn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(6).Gap(4).AlignItems(ui.Center).Shrink(0).
+					Label(i18n.S("刷新", "Refresh")).Transition(pureui.HoverTransition)
+				bg := pal.ControlBg
+				if refBtn.Pressed() {
+					bg = pal.CardActive
+				} else if refBtn.Hovered() {
+					bg = pal.CardHover
+				}
+				refBtn.Background(bg).Border(1, pal.Border)
+				refBtn.Children(func() {
+					ui.Icon(c, pureui.IconRotateCcw).Size(11, 11).TextColor(pal.TextSecondary)
+					ui.Text(c, i18n.S("刷新", "Refresh")).FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextSecondary)
+				})
+				refBtn.OnClick(s.refreshWindowList)
 			})
-		}
+
+			if len(wins) == 0 {
+				ui.Box(c).FillWidth().Padding(12).Radius(8).Background(pal.CardBg).Border(1, pal.Border).Children(func() {
+					ui.Text(c, i18n.S("未发现可见窗口，点击刷新或切回桌面窗口重试", "No capturable windows found. Switch to a window and click Refresh.")).
+						FontSize(11).TextColor(pal.TextMuted)
+				})
+			} else {
+				limit := min(4, len(wins))
+				for i := 0; i < limit; i++ {
+					w := wins[i]
+					idx := i
+					selected := idx == selIdx
+					title := w.Title
+					if w.ExeName != "" {
+						title = fmt.Sprintf("[%s] %s", w.ExeName, w.Title)
+					}
+					title = truncateRunes(title, 42)
+					dims := fmt.Sprintf("%dx%d", w.Bounds.W, w.Bounds.H)
+
+					row := ui.ButtonBase(c.Key(fmt.Sprintf("win-%d", i))).FillWidth().Height(36).Padding(0, 10).Radius(8).Gap(8).AlignItems(ui.Center).
+						Label(title).Transition(pureui.HoverTransition)
+					bg := pal.CardBg
+					border := pal.Border
+					switch {
+					case selected:
+						bg = pal.AccentSoft
+						border = pal.AccentBorder
+					case row.Pressed():
+						bg = pal.CardActive
+					case row.Hovered():
+						bg = pal.CardHover
+						border = pal.BorderStrong
+					}
+					row.Background(bg).Border(1, border)
+
+					row.Children(func() {
+						ui.Box(c).Size(3, 16).Shrink(0).Center().Children(func() {
+							if selected {
+								ui.Box(c.Key("rec-win-pill")).Size(3, 16).Radius(1.5).Background(pal.Accent).
+									Transition(ui.ElementTransition{Match: recordWindowPill{}, Animation: &pureui.NavPillSpring})
+							}
+						})
+						ui.Icon(c, pureui.IconAppWindow).Size(14, 14).TextColor(pal.Accent).Shrink(0)
+						ui.Text(c, title).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
+						ui.Box(c).Padding(2, 6).Radius(4).Background(pal.ControlBg).Shrink(0).Children(func() {
+							ui.Text(c, dims).FontSize(10).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
+						})
+						if selected {
+							ui.Icon(c, pureui.IconCheck).Size(13, 13).TextColor(pal.Accent).Shrink(0)
+						}
+					})
+					row.OnClick(func() {
+						s.mu.Lock()
+						s.selectWindowLocked(idx)
+						rect := s.rect
+						showBorder := s.cfg.ShowRecordingBorder
+						s.drawer = drawerNone
+						s.mu.Unlock()
+						if s.border != nil && showBorder {
+							s.border.Update(rect, borderReady)
+						}
+						s.syncWindowSize()
+					})
+				}
+			}
+
+			if d3dWarn {
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(4, 8).Radius(6).Background(pal.WarningSoft).Children(func() {
+					ui.Icon(c, pureui.IconAlertCircle).Size(12, 12).TextColor(pal.Warning).Shrink(0)
+					ui.Text(c, i18n.S("检测到独占全屏游戏，若画面黑屏建议切换“无边框窗口”", "Exclusive fullscreen detected; use Borderless Window if capture appears black")).
+						FontSize(10).SingleLine().TextColor(pal.Warning).Grow(1).MinWidth(0)
+				})
+			}
+		})
 	})
 }
 
 func (s *recordSession) renderAlertFooter(c *ui.Context, pal pureui.Palette, hasEngine, downloading bool, note string) {
-	ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-	bg := pal.BgInset
-	fg := pal.TextSecondary
-	msg := note
-	icon := pureui.IconInfo
-	iconCol := pal.Accent
-	if !hasEngine {
-		bg = pal.DangerSoft
-		fg = pal.Text
-		icon = pureui.IconAlertCircle
-		iconCol = pal.Danger
-		if msg == "" {
-			msg = i18n.S("尚未安装录屏原生引擎，点击右侧「获取引擎」一键部署 (支持 WGC 抗遮挡 + 微信转码)", "Recorder engine missing. Click Get Engine for WGC capture + WeChat auto-convert.")
+	ui.Column(c.Key("alert-footer")).FillWidth().Transition(recordDrawerTransition).Children(func() {
+		ui.Box(c).Height(1).FillWidth().Background(pal.Border)
+		bg := pal.BgInset
+		fg := pal.TextSecondary
+		msg := note
+		icon := pureui.IconInfo
+		iconCol := pal.Accent
+		if !hasEngine {
+			bg = pal.DangerSoft
+			fg = pal.Text
+			icon = pureui.IconAlertCircle
+			iconCol = pal.Danger
+			if msg == "" {
+				msg = i18n.S("尚未安装录屏原生引擎，点击右侧「获取引擎」一键部署 (支持 WGC 抗遮挡 + 微信转码)", "Recorder engine missing. Click Get Engine for WGC capture + WeChat auto-convert.")
+			}
 		}
-	}
-	if downloading {
-		fg = pal.Accent
-	}
-	ui.Row(c).FillWidth().Height(40).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(bg).Children(func() {
-		ui.Icon(c, icon).Size(14, 14).TextColor(iconCol).Shrink(0)
-		ui.Text(c, msg).FontSize(10.5).SingleLine().TextColor(fg).Grow(1).MinWidth(0)
+		if downloading {
+			fg = pal.Accent
+		}
+		ui.Row(c).FillWidth().Height(40).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(bg).Children(func() {
+			ui.Icon(c, icon).Size(14, 14).TextColor(iconCol).Shrink(0)
+			ui.Text(c, msg).FontSize(10.5).SingleLine().TextColor(fg).Grow(1).MinWidth(0)
+		})
 	})
 }
 
@@ -1920,7 +1967,8 @@ func (s *recordSession) renderLiveBar(
 		}
 
 		// Monospace-like tabular elapsed timer
-		ui.Text(c, fmt.Sprintf("%02d:%02d", mm, ss)).FontSize(17).FontWeight(700).SingleLine().TextColor(pal.Text).Shrink(0)
+		ui.Text(c, fmt.Sprintf("%02d:%02d", mm, ss)).FontSize(17).FontWeight(700).SingleLine().TextColor(pal.Text).Shrink(0).
+			ContentTransition(ui.ContentTransition{Numeric: true})
 
 		barDivider(c, pal)
 
@@ -1963,7 +2011,8 @@ func (s *recordSession) renderLiveBar(
 			stopBtn := ui.ButtonBase(c).Height(32).Padding(0, 12).Radius(16).Gap(5).Center().Shrink(0).
 				Label(i18n.S("停止并导出", "Stop & Export")).
 				Tooltip(i18n.S("停止录制并按预设自动导出", "Stop recording and convert to WeChat preset")).
-				InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22))
+				InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22)).
+				Transition(pureui.HoverTransition)
 			switch {
 			case stopBtn.Pressed():
 				stopBtn.Background(ui.Hex("#B91C1C"))
@@ -1997,9 +2046,11 @@ func (s *recordSession) renderLiveBar(
 	case paused:
 		barCol = pal.Warning
 	}
-	ui.Box(c).FillWidth().Height(3).Background(pal.Border).Draw(func(p *ui.Painter, r ui.Rect) {
-		if ratio > 0 {
-			w := maxf(8, r.W*ratio)
+	barBox := ui.Box(c).FillWidth().Height(3).Background(pal.Border)
+	animRatio := barBox.AnimateTo("quota-ratio", ratio, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
+	barBox.Draw(func(p *ui.Painter, r ui.Rect) {
+		if animRatio > 0.001 {
+			w := maxf(8, r.W*animRatio)
 			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, barCol, 0)
 		}
 	})

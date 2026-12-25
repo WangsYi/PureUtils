@@ -125,9 +125,11 @@ func TestEnglishPureVideoLayout(t *testing.T) {
 	tt := ui.NewTester(p.View, winW, winH)
 	tt.SetDark(true)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkEnglishVideoView(t, tt, winW, "purevideo_empty")
 	tt.SetDark(false)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkEnglishVideoView(t, tt, winW, "")
 
 	p.Open(sample)
@@ -136,17 +138,21 @@ func TestEnglishPureVideoLayout(t *testing.T) {
 	p.natW, p.natH = 3840, 2160
 	tt.SetDark(true)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkEnglishVideoView(t, tt, winW, "purevideo_playing")
 	tt.SetDark(false)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkEnglishVideoView(t, tt, winW, "")
 
 	p.setError("Unsupported codec or missing libmpv-2.dll")
 	tt.SetDark(true)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkEnglishVideoView(t, tt, winW, "purevideo_error")
 	tt.SetDark(false)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkEnglishVideoView(t, tt, winW, "")
 }
 
@@ -187,9 +193,11 @@ func TestChinesePureVideoLayout(t *testing.T) {
 	tt := ui.NewTester(p.View, winW, winH)
 	tt.SetDark(true)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkLayoutBounds(t, tt, winW, "purevideo_empty_zh", false)
 	tt.SetDark(false)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkLayoutBounds(t, tt, winW, "", false)
 
 	p.Open(sample)
@@ -198,8 +206,10 @@ func TestChinesePureVideoLayout(t *testing.T) {
 	p.natW, p.natH = 3840, 2160
 	tt.SetDark(true)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkLayoutBounds(t, tt, winW, "purevideo_playing_zh", false)
 	tt.SetDark(false)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkLayoutBounds(t, tt, winW, "", false)
 }

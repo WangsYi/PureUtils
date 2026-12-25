@@ -1735,11 +1735,17 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 	}
 	left, top := s.toolbarPosition(estW, estH)
 
-	dock := ui.Column(c).Absolute().Left(left).Top(top).MaxWidth(maxDockW).
+	dock := ui.Column(c.Key("shot-toolbar-dock")).Absolute().Left(left).Top(top).MaxWidth(maxDockW).
 		Padding(8, 10).Gap(7).Radius(16).
 		Material(pureui.HudGlass(pal.HudTint)).
 		Border(1, pal.HudBorder).
-		InsetShadow(0, 1, 0, 0, pal.HudHighlight)
+		InsetShadow(0, 1, 0, 0, pal.HudHighlight).
+		Transition(ui.ElementTransition{
+			Colors:   true,
+			Enter:    &ui.Motion{Y: 6, Scale: 0.97},
+			Duration: 150 * time.Millisecond,
+			Ease:     ui.EaseOut,
+		})
 	if !pureui.UseReducedEffects() {
 		dock.Shadow(0, 14, 36, 0, ui.RGBA(0, 0, 0, 0.55))
 	}
@@ -1795,7 +1801,8 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 				defLabel := captureActionLabel(s.plugin.Config().Capture.DefaultAction)
 				doneBtn := ui.ButtonBase(c).Size(30, 28).Radius(8).Center().
 					Label(i18n.S("完成", "Done")).Tooltip(i18n.F("完成截图 · %s (双击 / Enter)", "Finish capture · %s (Double-click / Enter)", defLabel)).
-					InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25))
+					InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).
+					Transition(pureui.HoverTransition)
 				if !pureui.UseReducedEffects() {
 					doneBtn.Shadow(0, 3, 10, 0, ui.RGBA(59, 130, 246, 0.42))
 				}
@@ -1822,7 +1829,7 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 				for i, col := range core.Palette {
 					colUI := ui.RGBA(col.R(), col.G(), col.B(), float32(col.A())/255)
 					swatch := ui.ButtonBase(c).Size(18, 18).Radius(9).Label(i18n.F("颜色 %d", "Color %d", i+1)).
-						Background(colUI)
+						Background(colUI).Transition(pureui.HoverTransition)
 					if s.color == col {
 						swatch.Border(2, ui.RGB(255, 255, 255))
 						if !pureui.UseReducedEffects() {
@@ -1842,7 +1849,7 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 				for _, th := range core.Thicknesses {
 					active := s.thickness == th
 					btn := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Label(i18n.F("粗细 %.0f", "Width %.0f", th)).
-						Tooltip(i18n.F("线宽 %.0f px", "Stroke %.0f px", th))
+						Tooltip(i18n.F("线宽 %.0f px", "Stroke %.0f px", th)).Transition(pureui.HoverTransition)
 					if active {
 						btn.Background(pal.AccentSoft)
 					} else if btn.Hovered() {

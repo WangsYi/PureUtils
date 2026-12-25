@@ -21,6 +21,7 @@ import (
 )
 
 type monitorTabPill struct{}
+type monitorTabBg struct{}
 
 // Dashboard is the MyGo GPU-rendered hardware specs, live telemetry, sensors, and game FPS window.
 type Dashboard struct {
@@ -184,11 +185,7 @@ func (d *Dashboard) View(c *ui.Context) {
 						fg := pal.TextMuted
 						switch {
 						case active:
-							bg = pal.CardHover
 							fg = pal.Text
-							if btn.Pressed() {
-								bg = pal.CardActive
-							}
 						case btn.Pressed():
 							bg = pal.CardActive
 							fg = pal.Text
@@ -198,7 +195,12 @@ func (d *Dashboard) View(c *ui.Context) {
 						}
 						btn.Background(bg)
 						btn.Children(func() {
-							ui.Column(c).Center().Gap(2).Children(func() {
+							if active {
+								ui.Box(c.Key("monitor-tab-bg")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(7).
+									Background(pal.CardActive).Border(1, pal.Border).PassThrough().
+									Transition(ui.ElementTransition{Match: monitorTabBg{}, Animation: &pureui.NavPillSpring})
+							}
+							ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Gap(2).PassThrough().Children(func() {
 								ui.Icon(c, t.icon).Size(15, 15).TextColor(fg)
 								ui.Box(c).Size(12, 2).Center().Children(func() {
 									if active {
@@ -387,7 +389,11 @@ func (d *Dashboard) renderMetricSummaryCard(c *ui.Context, pal pureui.Palette, i
 	} else if progress >= 0.78 {
 		valColor = pal.Warning
 	}
-	card := ui.Column(c).Padding(16).Gap(9).Radius(12).Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
+	card := ui.Column(c).Padding(16).Gap(9).Radius(12).Background(pal.CardBg).Border(1, pal.Border).
+		InsetShadow(0, 1, 0, 0, pal.Specular).Transition(pureui.HoverTransition)
+	if card.Hovered() {
+		card.Border(1, pal.BorderStrong)
+	}
 	if !pal.Dark {
 		card.Shadow(0, 1, 4, 0, ui.RGBA(24, 24, 27, 0.045))
 	}
@@ -397,7 +403,8 @@ func (d *Dashboard) renderMetricSummaryCard(c *ui.Context, pal pureui.Palette, i
 				ui.Icon(c, icon).Size(13, 13).TextColor(pal.TextSecondary)
 			})
 			ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(pal.TextSecondary).Grow(1).MinWidth(0)
-			ui.Text(c, value).FontSize(17).FontWeight(600).SingleLine().TextColor(valColor).Shrink(0)
+			ui.Text(c, value).FontSize(17).FontWeight(600).SingleLine().TextColor(valColor).Shrink(0).
+				ContentTransition(ui.ContentTransition{Numeric: true})
 		})
 		ui.Text(c, subtitle).FontSize(11).SingleLine().TextColor(pal.TextMuted)
 		renderSparklineBox(c, pal, accent, samples, fixedMax)
@@ -450,7 +457,7 @@ func renderSparklineBox(c *ui.Context, pal pureui.Palette, lineCol ui.Color, sam
 func (d *Dashboard) renderHardware(c *ui.Context, pal pureui.Palette, inv collector.HardwareInventory) {
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 		copyBtn := ui.ButtonBase(c).Height(30).Padding(0, 12).Radius(7).Gap(6).Center().
-			Label(i18n.S("复制硬件配置单", "Copy Hardware Spec"))
+			Label(i18n.S("复制硬件配置单", "Copy Hardware Spec")).Transition(pureui.HoverTransition)
 		if copyBtn.Pressed() {
 			copyBtn.Background(pal.AccentPressed)
 		} else if copyBtn.Hovered() {
@@ -668,29 +675,33 @@ func (d *Dashboard) renderSensors(c *ui.Context, pal pureui.Palette, cfg config.
 		wantCat = catNames[d.sensorCat]
 	}
 
-	pureui.SettingCardTip(c, i18n.S("实时硬件传感器读数", "Live Hardware Sensors"), i18n.S("右侧依次显示当前读数与本次会话最小 / 最大峰值", "Columns on the right show current reading and session min / max peaks"), pal, func() {
-		count := 0
-		for _, s := range snap.Sensors {
-			if wantCat != "" && !strings.EqualFold(s.Category, wantCat) {
-				continue
+	ui.Column(c.Key(fmt.Sprintf("sensor-cat-%d", d.sensorCat))).FillWidth().
+		Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).Children(func() {
+		pureui.SettingCardTip(c, i18n.S("实时硬件传感器读数", "Live Hardware Sensors"), i18n.S("右侧依次显示当前读数与本次会话最小 / 最大峰值", "Columns on the right show current reading and session min / max peaks"), pal, func() {
+			count := 0
+			for _, s := range snap.Sensors {
+				if wantCat != "" && !strings.EqualFold(s.Category, wantCat) {
+					continue
+				}
+				if count > 0 {
+					ui.Divider(c)
+				}
+				count++
+				curStr := formatSensorReading(s.Value, s.Unit, cfg.TempUnit)
+				minStr := formatSensorReading(s.Min, s.Unit, cfg.TempUnit)
+				maxStr := formatSensorReading(s.Max, s.Unit, cfg.TempUnit)
+				ui.Row(c).AlignItems(ui.Center).Gap(8).FillWidth().Children(func() {
+					ui.Text(c, s.Name).FontSize(12.5).FontWeight(500).TextColor(pal.Text).Grow(1).MinWidth(0)
+					pureui.PillBadge(c, s.Source, pal.TextMuted, pal.ControlBg)
+					ui.Text(c, curStr).FontSize(12.5).FontWeight(700).SingleLine().TextColor(pal.Accent).Width(78).TextAlign(ui.End).Shrink(0).
+						ContentTransition(ui.ContentTransition{Numeric: true})
+					ui.Text(c, minStr+" / "+maxStr).FontSize(11).SingleLine().TextColor(pal.TextMuted).Width(120).TextAlign(ui.End).Shrink(0)
+				})
 			}
-			if count > 0 {
-				ui.Divider(c)
+			if count == 0 {
+				ui.Text(c, i18n.S("当前分类下暂无传感器读数", "No sensor readings available in this category")).FontSize(12).TextColor(pal.TextMuted)
 			}
-			count++
-			curStr := formatSensorReading(s.Value, s.Unit, cfg.TempUnit)
-			minStr := formatSensorReading(s.Min, s.Unit, cfg.TempUnit)
-			maxStr := formatSensorReading(s.Max, s.Unit, cfg.TempUnit)
-			ui.Row(c).AlignItems(ui.Center).Gap(8).FillWidth().Children(func() {
-				ui.Text(c, s.Name).FontSize(12.5).FontWeight(500).TextColor(pal.Text).Grow(1).MinWidth(0)
-				pureui.PillBadge(c, s.Source, pal.TextMuted, pal.ControlBg)
-				ui.Text(c, curStr).FontSize(12.5).FontWeight(700).SingleLine().TextColor(pal.Accent).Width(78).TextAlign(ui.End).Shrink(0)
-				ui.Text(c, minStr+" / "+maxStr).FontSize(11).SingleLine().TextColor(pal.TextMuted).Width(120).TextAlign(ui.End).Shrink(0)
-			})
-		}
-		if count == 0 {
-			ui.Text(c, i18n.S("当前分类下暂无传感器读数", "No sensor readings available in this category")).FontSize(12).TextColor(pal.TextMuted)
-		}
+		})
 	})
 }
 

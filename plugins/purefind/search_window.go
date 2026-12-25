@@ -44,6 +44,12 @@ var searchCatTabs = []catTab{
 }
 
 type findSelPill struct{}
+type findSelBg struct{}
+type findCatPill struct{}
+type findCatBar struct{}
+type findSortChev struct{}
+
+var findSortSpring = ui.Animation{Spring: ui.SpringOptions{Duration: 200 * time.Millisecond, Bounce: 0.12}}
 
 type findRowKey struct {
 	vol  int
@@ -649,9 +655,12 @@ func (v *searchView) view(c *ui.Context) {
 			borderCol := pal.BorderStrong
 			if v.queryErr != "" {
 				borderCol = pal.Danger
+			} else if v.search.FocusWithin(c) {
+				borderCol = pal.AccentBorder
 			}
 			ui.Row(c).Grow(1).MinWidth(160).Height(38).Padding(0, 10, 0, 12).Gap(6).Radius(10).
-				Background(pal.ControlBg).Border(1, borderCol).AlignItems(ui.Center).Children(func() {
+				Background(pal.ControlBg).Border(1, borderCol).InsetShadow(0, 1, 0, 0, pal.Specular).
+				AlignItems(ui.Center).Transition(pureui.HoverTransition).Children(func() {
 				ui.Icon(c, pureui.IconSearch).Size(15, 15).TextColor(pal.TextMuted).Shrink(0)
 				field := ui.TextInputBase(c, &v.query).
 					Placeholder(i18n.S(
@@ -708,25 +717,31 @@ func (v *searchView) view(c *ui.Context) {
 
 				ui.Box(c).Size(1, 14).Background(pal.Border).Margin(0, 2).Shrink(0)
 				countText := formatStatsSummary(v.totalCount, v.elapsed, st)
-				ui.Text(c, countText).FontSize(11).SingleLine().TextColor(pal.TextMuted).Shrink(0)
+				ui.Text(c, countText).FontSize(11).SingleLine().TextColor(pal.TextMuted).Shrink(0).
+					ContentTransition(ui.ContentTransition{Numeric: true})
 			})
 		})
 
 		// Icon-first category filter strip + Relevance reset & Reindex action
+		pillCol := pal.Accent
+		if pal.Dark {
+			pillCol = pal.AccentHover
+		}
 		ui.Row(c).Padding(0, 16, 8, 16).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Gap(4).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Padding(2).Gap(2).Radius(8).Background(pal.SidebarBg).
+				Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+				Wrap().AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				for _, tab := range searchCatTabs {
 					tab := tab
 					active := v.category == tab.cat
 					lbl := tab.label()
 					btn := ui.ButtonBase(c.Key(fmt.Sprintf("cat-%d", tab.cat))).
-						Size(28, 26).Radius(6).Center().Shrink(0).
+						Size(30, 26).Radius(6).Center().Shrink(0).
 						Label(lbl).Tooltip(lbl).Transition(pureui.HoverTransition)
 					bg := ui.Transparent
 					fg := pal.TextMuted
 					switch {
 					case active:
-						bg = pal.CardActive
 						fg = pal.Text
 					case btn.Pressed():
 						bg = pal.CardActive
@@ -737,7 +752,20 @@ func (v *searchView) view(c *ui.Context) {
 					}
 					btn.Background(bg)
 					btn.Children(func() {
-						ui.Icon(c, tab.icon).Size(14, 14).TextColor(fg)
+						if active {
+							ui.Box(c.Key("find-cat-bg")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(6).
+								Background(pal.CardActive).Border(1, pal.Border).PassThrough().
+								Transition(ui.ElementTransition{Match: findCatPill{}, Animation: &pureui.NavPillSpring})
+						}
+						ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Gap(2).PassThrough().Children(func() {
+							ui.Icon(c, tab.icon).Size(14, 14).TextColor(fg)
+							ui.Box(c).Size(10, 2).Center().Children(func() {
+								if active {
+									ui.Box(c.Key("find-cat-bar")).Size(10, 2).Radius(1).Background(pillCol).
+										Transition(ui.ElementTransition{Match: findCatBar{}, Animation: &pureui.NavPillSpring})
+								}
+							})
+						})
 					})
 					btn.OnClick(func() {
 						v.category = tab.cat
@@ -746,6 +774,7 @@ func (v *searchView) view(c *ui.Context) {
 					})
 				}
 			})
+			ui.Spacer(c)
 
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 				relActive := v.sortBy == engine.SortRelevance
@@ -754,15 +783,20 @@ func (v *searchView) view(c *ui.Context) {
 					Tooltip(i18n.S("按智能相关度排序", "Sort by smart relevance")).
 					Transition(pureui.HoverTransition)
 				relBg := ui.Transparent
+				relBorder := ui.Transparent
 				relFg := pal.TextMuted
 				if relActive {
+					relBg = pal.CardActive
+					relBorder = pal.Border
+					relFg = pal.Text
+				} else if relBtn.Pressed() {
 					relBg = pal.CardActive
 					relFg = pal.Text
 				} else if relBtn.Hovered() {
 					relBg = pal.CardHover
 					relFg = pal.TextSecondary
 				}
-				relBtn.Background(relBg)
+				relBtn.Background(relBg).Border(1, relBorder)
 				relBtn.Children(func() {
 					ui.Text(c, i18n.S("相关度", "Relevance")).FontSize(11).FontWeight(500).SingleLine().TextColor(relFg)
 				})
@@ -813,21 +847,33 @@ func (v *searchView) renderSearchToggle(c *ui.Context, pal pureui.Palette, key, 
 	b := ui.ButtonBase(c.Key(key)).Height(22).MinWidth(24).Padding(0, 5).Radius(5).Center().Shrink(0).
 		Label(label).Tooltip(tooltip).Transition(pureui.HoverTransition)
 	bg := ui.Transparent
+	border := ui.Transparent
 	fg := pal.TextMuted
 	weight := 500
 	switch {
 	case active:
 		bg = pal.AccentSoft
+		border = pal.AccentBorder
 		fg = pal.Accent
 		if pal.Dark {
 			fg = pal.AccentHover
 		}
+		if b.Pressed() {
+			bg = pal.Accent.Alpha(0.24)
+		} else if b.Hovered() {
+			bg = pal.Accent.Alpha(0.20)
+		}
 		weight = 600
+	case b.Pressed():
+		bg = pal.CardActive
+		border = pal.Border
+		fg = pal.Text
 	case b.Hovered():
 		bg = pal.CardHover
+		border = pal.Border
 		fg = pal.TextSecondary
 	}
-	b.Background(bg)
+	b.Background(bg).Border(1, border)
 	b.Children(func() {
 		ui.Text(c, glyph).FontSize(10.5).FontWeight(weight).SingleLine().TextColor(fg)
 	})
@@ -863,26 +909,36 @@ func (v *searchView) renderTableHeader(c *ui.Context, pal pureui.Palette) {
 			fg = pal.Text
 			weight = 600
 		}
-		if b.Hovered() {
+		if b.Pressed() {
+			bg = pal.CardActive
+			fg = pal.Text
+		} else if b.Hovered() {
 			bg = pal.CardHover
 			fg = pal.Text
 		}
 		b.Background(bg)
+		renderChevron := func() {
+			ic := pureui.IconChevronUp
+			if v.sortDesc {
+				ic = pureui.IconChevronDown
+			}
+			ui.Box(c.Key("find-sort-chev")).Size(11, 11).Center().Shrink(0).
+				Transition(ui.ElementTransition{
+					Match:     findSortChev{},
+					Enter:     &ui.Motion{Scale: 0.72},
+					Exit:      &ui.Motion{Scale: 0.72},
+					Animation: &findSortSpring,
+				}).Children(func() {
+				ui.Icon(c, ic).Size(11, 11).TextColor(pal.Accent)
+			})
+		}
 		b.Children(func() {
 			if alignEnd && active {
-				ic := pureui.IconChevronUp
-				if v.sortDesc {
-					ic = pureui.IconChevronDown
-				}
-				ui.Icon(c, ic).Size(11, 11).TextColor(pal.Accent).Shrink(0)
+				renderChevron()
 			}
 			ui.Text(c, title).FontSize(11).FontWeight(weight).SingleLine().TextColor(fg)
 			if !alignEnd && active {
-				ic := pureui.IconChevronUp
-				if v.sortDesc {
-					ic = pureui.IconChevronDown
-				}
-				ui.Icon(c, ic).Size(11, 11).TextColor(pal.Accent).Shrink(0)
+				renderChevron()
 			}
 		})
 		b.OnClick(func() {
@@ -974,12 +1030,10 @@ func (v *searchView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg ui
 		}
 	}
 
-	r := ui.Row(c).Height(30).Padding(0, 10, 0, 6).Gap(8).Radius(6).AlignItems(ui.Center).
+	r := ui.Box(c).Height(30).FillWidth().Radius(6).
 		Tooltip(it.FullPath).Transition(pureui.HoverTransition)
 	bg := ui.Transparent
-	if selected {
-		bg = selectedBg
-	} else if r.Hovered() {
+	if !selected && r.Hovered() {
 		bg = pal.CardHover
 	}
 	r.Background(bg)
@@ -1025,26 +1079,33 @@ func (v *searchView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg ui
 	}
 
 	r.Children(func() {
-		ui.Box(c).Size(3, 14).Shrink(0).Center().Children(func() {
-			if selected {
-				ui.Box(c.Key("find-sel-pill")).Size(3, 14).Radius(1.5).Background(pal.Accent).
-					Transition(ui.ElementTransition{Match: findSelPill{}, Animation: &pureui.NavPillSpring})
-			}
-		})
-
-		ui.Box(c).Size(20, 20).Radius(5).Background(pal.ControlBg).Center().Shrink(0).Children(func() {
-			ui.Icon(c, categoryIcon(it.Category)).Size(12, 12).TextColor(categoryTint(it.Category, pal))
-		})
-
-		nameWeight := 500
 		if selected {
-			nameWeight = 600
+			ui.Box(c.Key("find-sel-bg")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(6).
+				Background(selectedBg).Border(1, pal.Border).PassThrough().
+				Transition(ui.ElementTransition{Match: findSelBg{}, Animation: &pureui.NavPillSpring})
 		}
-		ui.Text(c, it.Name).FontSize(12.5).FontWeight(nameWeight).SingleLine().Grow(1).MinWidth(140).Shrink(1).TextColor(pal.Text)
-		ui.Text(c, it.Dir).FontSize(11).SingleLine().Grow(1).MinWidth(120).Shrink(1).TextColor(pal.TextMuted)
-		ui.Text(c, extText).FontSize(10.5).SingleLine().Width(52).Shrink(0).TextColor(pal.TextMuted)
-		ui.Text(c, sizeText).FontSize(11).SingleLine().Width(68).Shrink(0).TextAlign(ui.End).TextColor(pal.TextSecondary)
-		ui.Text(c, timeText).FontSize(11).SingleLine().Width(110).Shrink(0).TextAlign(ui.End).TextColor(pal.TextMuted)
+		ui.Row(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Padding(0, 10, 0, 6).Gap(8).AlignItems(ui.Center).PassThrough().Children(func() {
+			ui.Box(c).Size(3, 14).Shrink(0).Center().Children(func() {
+				if selected {
+					ui.Box(c.Key("find-sel-pill")).Size(3, 14).Radius(1.5).Background(pal.Accent).
+						Transition(ui.ElementTransition{Match: findSelPill{}, Animation: &pureui.NavPillSpring})
+				}
+			})
+
+			ui.Box(c).Size(20, 20).Radius(5).Background(pal.ControlBg).Center().Shrink(0).Children(func() {
+				ui.Icon(c, categoryIcon(it.Category)).Size(12, 12).TextColor(categoryTint(it.Category, pal))
+			})
+
+			nameWeight := 500
+			if selected {
+				nameWeight = 600
+			}
+			ui.Text(c, it.Name).FontSize(12.5).FontWeight(nameWeight).SingleLine().Grow(1).MinWidth(140).Shrink(1).TextColor(pal.Text)
+			ui.Text(c, it.Dir).FontSize(11).SingleLine().Grow(1).MinWidth(120).Shrink(1).TextColor(pal.TextMuted)
+			ui.Text(c, extText).FontSize(10.5).SingleLine().Width(52).Shrink(0).TextColor(pal.TextMuted)
+			ui.Text(c, sizeText).FontSize(11).SingleLine().Width(68).Shrink(0).TextAlign(ui.End).TextColor(pal.TextSecondary)
+			ui.Text(c, timeText).FontSize(11).SingleLine().Width(110).Shrink(0).TextAlign(ui.End).TextColor(pal.TextMuted)
+		})
 	})
 }
 

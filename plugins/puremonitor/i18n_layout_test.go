@@ -109,12 +109,21 @@ func TestEnglishPureMonitorLayout(t *testing.T) {
 	tt := ui.NewTester(dash.View, winW, winH)
 	for i, name := range []string{"puremonitor_overview", "puremonitor_hardware", "puremonitor_sensors", "puremonitor_games"} {
 		dash.SetTab(i)
-		tt.SetDark(true)
-		tt.Frame()
-		checkLayoutBounds(t, tt, winW, name, true)
-		tt.SetDark(false)
-		tt.Frame()
-		checkLayoutBounds(t, tt, winW, "", true)
+		for _, vibrant := range []bool{false, true} {
+			tt.SetVibrancy(vibrant)
+			tt.SetDark(true)
+			tt.Frame()
+			tt.Advance(500 * time.Millisecond)
+			shot := ""
+			if !vibrant {
+				shot = name
+			}
+			checkLayoutBounds(t, tt, winW, shot, true)
+			tt.SetDark(false)
+			tt.Frame()
+			tt.Advance(500 * time.Millisecond)
+			checkLayoutBounds(t, tt, winW, "", true)
+		}
 	}
 
 	// Verify SettingsTab at narrow 720px and standard 860px widths across Mica Dark/Light and fallback modes.
@@ -165,12 +174,21 @@ func TestChinesePureMonitorLayout(t *testing.T) {
 	tt := ui.NewTester(dash.View, winW, winH)
 	for i, name := range []string{"puremonitor_overview_zh", "puremonitor_hardware_zh", "puremonitor_sensors_zh", "puremonitor_games_zh"} {
 		dash.SetTab(i)
-		tt.SetDark(true)
-		tt.Frame()
-		checkLayoutBounds(t, tt, winW, name, false)
-		tt.SetDark(false)
-		tt.Frame()
-		checkLayoutBounds(t, tt, winW, "", false)
+		for _, vibrant := range []bool{false, true} {
+			tt.SetVibrancy(vibrant)
+			tt.SetDark(true)
+			tt.Frame()
+			tt.Advance(500 * time.Millisecond)
+			shot := ""
+			if !vibrant {
+				shot = name
+			}
+			checkLayoutBounds(t, tt, winW, shot, false)
+			tt.SetDark(false)
+			tt.Frame()
+			tt.Advance(500 * time.Millisecond)
+			checkLayoutBounds(t, tt, winW, "", false)
+		}
 	}
 
 	sv := p.SettingsTab().NewView(h)
