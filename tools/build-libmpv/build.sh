@@ -23,10 +23,10 @@ LIBASS_VER="0.17.3"
 DAV1D_VER="1.5.1"
 FFMPEG_VER="n7.1.1"
 SPIRV_CROSS_VER="vulkan-sdk-1.4.350.0"
-SHADERC_VER="v2025.2"
-GLSLANG_REV="697683e6b8871420d7d942b1a2fe233242ab5608"
-SPIRV_HEADERS_REV="aa6cef192b8e693916eb713e7a9ccadf06062ceb"
-SPIRV_TOOLS_REV="a62abcb402009b9ca5975e6167c09f237f3630e0e"
+SHADERC_VER="v2026.1"
+GLSLANG_REV="f0bd0257c308b9a26562c1a30c4748a0219cc951"
+SPIRV_HEADERS_REV="04f10f650d514df88b76d25e83db360142c7b174"
+SPIRV_TOOLS_REV="fbe4f3ad913c44fe8700545f8ffe35d1382b7093"
 LIBPLACEBO_VER="v7.351.0"
 MPV_VER="v0.40.0"
 
@@ -82,17 +82,14 @@ set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 EOF
 
-fetch_git_rev() {
+fetch_gh_rev() {
   local repo="$1"
   local rev="$2"
   local dest="$3"
   rm -rf "$dest"
   mkdir -p "$dest"
-  echo "==> Fetching $repo @ $rev"
-  git -C "$dest" init -q
-  git -C "$dest" remote add origin "$repo"
-  git -C "$dest" fetch --depth=1 origin "$rev"
-  git -C "$dest" checkout -q FETCH_HEAD
+  echo "==> Downloading $repo @ $rev"
+  curl -fsSL --retry 3 --retry-delay 2 "https://github.com/${repo}/archive/${rev}.tar.gz" | tar -xz --strip-components=1 -C "$dest"
 }
 
 fetch_tar() {
@@ -357,9 +354,9 @@ fi
 
 echo "=== [11/12] Building shaderc $SHADERC_VER (static combined) ==="
 fetch_tar "shaderc" "https://github.com/google/shaderc/archive/refs/tags/${SHADERC_VER}.tar.gz"
-fetch_git_rev "https://github.com/KhronosGroup/glslang.git" "$GLSLANG_REV" "$SRC_DIR/shaderc/third_party/glslang"
-fetch_git_rev "https://github.com/KhronosGroup/SPIRV-Headers.git" "$SPIRV_HEADERS_REV" "$SRC_DIR/shaderc/third_party/spirv-headers"
-fetch_git_rev "https://github.com/KhronosGroup/SPIRV-Tools.git" "$SPIRV_TOOLS_REV" "$SRC_DIR/shaderc/third_party/spirv-tools"
+fetch_gh_rev "KhronosGroup/glslang" "$GLSLANG_REV" "$SRC_DIR/shaderc/third_party/glslang"
+fetch_gh_rev "KhronosGroup/SPIRV-Headers" "$SPIRV_HEADERS_REV" "$SRC_DIR/shaderc/third_party/spirv-headers"
+fetch_gh_rev "KhronosGroup/SPIRV-Tools" "$SPIRV_TOOLS_REV" "$SRC_DIR/shaderc/third_party/spirv-tools"
 cmake -S "$SRC_DIR/shaderc" -B "$BUILD_DIR/shaderc" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" \
   -DCMAKE_BUILD_TYPE=MinSizeRel \
