@@ -397,6 +397,29 @@ func TestViewerMicaAndFallbackVibrancyRender(t *testing.T) {
 	v.Open(portraitPath)
 	v.showHUD()
 
+	// Verify fit-to-window keeps portrait cleanly inset between top and bottom chrome bars
+	// (and shifts up cleanly when filmstrip opens, while filling full canvas in fullscreen).
+	topInset, botInset := v.fitInsets()
+	if topInset < topBarMinH || botInset < bottomBarH {
+		t.Fatalf("expected windowed chrome fit insets >= (%v,%v), got (%v,%v)", topBarMinH, bottomBarH, topInset, botInset)
+	}
+	fitH := float32(v.srcH) * v.fitScale()
+	if fitH > winH-topInset-botInset+0.5 {
+		t.Fatalf("fitted portrait height %v exceeds chrome-inset area %v", fitH, winH-topInset-botInset)
+	}
+	v.filmstripOpen = true
+	_, fsBot := v.fitInsets()
+	if fsBot <= botInset || v.targetOffset().Y >= 0 {
+		t.Fatalf("expected open filmstrip to expand bottom inset (%v->%v) and lift center Y (%v)", botInset, fsBot, v.targetOffset().Y)
+	}
+	v.filmstripOpen = false
+	v.fullscreen = true
+	fsTop, fsBottom := v.fitInsets()
+	if fsTop != 0 || fsBottom != 0 {
+		t.Fatalf("expected fullscreen fitInsets=(0,0), got (%v,%v)", fsTop, fsBottom)
+	}
+	v.fullscreen = false
+
 	cases := []struct {
 		name    string
 		dark    bool

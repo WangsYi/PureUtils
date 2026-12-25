@@ -14,7 +14,7 @@ import (
 
 const (
 	topBarMinH    float32 = 44
-	bottomBarH    float32 = 46
+	bottomBarH    float32 = 44
 	zoomSliderW   float32 = 108
 	zoomSliderH   float32 = 28
 	zoomSliderPad float32 = 8
@@ -134,7 +134,7 @@ func chromeColorsFor(pal pureui.Palette) chromeColors {
 			pillBg:       ui.RGBA(255, 255, 255, 0.085),
 			pillBorder:   ui.RGBA(255, 255, 255, 0.13),
 			divider:      ui.RGBA(255, 255, 255, 0.16),
-			scrimStart:   ui.RGBA(14, 15, 19, 0.62),
+			scrimStart:   ui.RGBA(14, 15, 19, 0.38),
 			scrimEnd:     ui.RGBA(14, 15, 19, 0.0),
 			menuBg:       ui.RGBA(26, 28, 34, 0.94),
 			menuBorder:   ui.RGBA(255, 255, 255, 0.13),
@@ -156,7 +156,7 @@ func chromeColorsFor(pal pureui.Palette) chromeColors {
 		pillBg:       ui.RGBA(255, 255, 255, 0.72),
 		pillBorder:   ui.RGBA(24, 24, 27, 0.12),
 		divider:      ui.RGBA(24, 24, 27, 0.14),
-		scrimStart:   ui.RGBA(248, 249, 252, 0.76),
+		scrimStart:   ui.RGBA(248, 249, 252, 0.52),
 		scrimEnd:     ui.RGBA(248, 249, 252, 0.0),
 		menuBg:       ui.RGBA(252, 252, 254, 0.96),
 		menuBorder:   ui.RGBA(24, 24, 27, 0.11),
@@ -244,6 +244,7 @@ func (v *Viewer) drawTopBar(c *ui.Context, pal pureui.Palette, hudAlpha float32)
 	hasFile := v.path != ""
 	bar := c.TitleBar()
 	h := max(topBarMinH, bar.Height)
+	v.chromeTopH = h
 	padLeft := max(float32(10), bar.Left+10)
 	padRight := max(float32(12), bar.Right+8)
 

@@ -1089,7 +1089,7 @@ func TestViewerMouseWheelZoomPanAndPinch(t *testing.T) {
 	// Zoom past viewport height at center and confirm vertical centering (no y=0 clamp).
 	v.fitView()
 	tt.Frame()
-	for range 6 {
+	for range 7 {
 		tt.Wheel(550, 360, 0, -notch)
 	}
 	oversizeZ := v.currentZoom()
@@ -1247,10 +1247,16 @@ func TestViewerZoomSnapAndOffsetClamp(t *testing.T) {
 	v.bmp = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1600, 1200)))
 	v.fitView()
 
-	fit := v.fitScale() // 0.5
-	if math.Abs(float64(fit-0.5)) > 1e-4 {
-		t.Fatalf("fitScale = %v, want 0.5", fit)
+	fit := v.fitScale() // windowed fit reserves topBarMinH + bottomBarH chrome insets
+	wantWindowedFit := (600 - topBarMinH - bottomBarH) / 1200
+	if math.Abs(float64(fit-wantWindowedFit)) > 1e-4 {
+		t.Fatalf("windowed fitScale = %v, want %v", fit, wantWindowedFit)
 	}
+	v.fullscreen = true
+	if math.Abs(float64(v.fitScale()-0.5)) > 1e-4 {
+		t.Fatalf("fullscreen fitScale = %v, want 0.5", v.fitScale())
+	}
+	v.fullscreen = false
 
 	// Zoom in from corner (50, 50) several steps: offset stays clamped (no black void past edge).
 	for range 12 {

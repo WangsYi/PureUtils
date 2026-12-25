@@ -159,6 +159,7 @@ type Viewer struct {
 	topBarRect     ui.Rect
 	zoomSliderRect ui.Rect
 	sliderDragging bool
+	chromeTopH     float32
 
 	animFrames  []*ui.Bitmap
 	animDelays  []time.Duration
@@ -1580,13 +1581,47 @@ func (v *Viewer) displayDims() (int, int) {
 	return v.srcW, v.srcH
 }
 
+// fitInsets returns the vertical chrome insets reserved for the floating top
+// and bottom bars (and open filmstrip) when framing a fitted photo in windowed mode.
+func (v *Viewer) fitInsets() (top, bottom float32) {
+	if v.fullscreen {
+		return 0, 0
+	}
+	top = topBarMinH
+	if v.chromeTopH > top {
+		top = v.chromeTopH
+	}
+	bottom = bottomBarH
+	if v.filmstripOpen && len(v.items) > 1 {
+		bottom += filmstripBarH + 8
+	}
+	if v.viewH <= top+bottom+64 {
+		return 0, 0
+	}
+	return top, bottom
+}
+
+func (v *Viewer) fitCenterOffsetY() float32 {
+	top, bottom := v.fitInsets()
+	return (top - bottom) / 2
+}
+
+func (v *Viewer) targetOffset() ui.Point {
+	if v.fit {
+		return ui.Point{X: 0, Y: v.fitCenterOffsetY()}
+	}
+	return v.off
+}
+
 func (v *Viewer) fitScale() float32 {
 	if v.srcW <= 0 || v.srcH <= 0 || v.viewW <= 0 || v.viewH <= 0 {
 		return 1
 	}
 	dw, dh := v.displayDims()
+	top, bottom := v.fitInsets()
+	availH := max(float32(1), v.viewH-top-bottom)
 	s := v.viewW / float32(dw)
-	if h := v.viewH / float32(dh); h < s {
+	if h := availH / float32(dh); h < s {
 		s = h
 	}
 	return s
@@ -1704,8 +1739,9 @@ func (v *Viewer) zoomAt(x, y, f float32) {
 		v.fitView()
 		return
 	}
-	cx := v.viewW/2 + v.off.X
-	cy := v.viewH/2 + v.off.Y
+	oldOff := v.targetOffset()
+	cx := v.viewW/2 + oldOff.X
+	cy := v.viewH/2 + oldOff.Y
 	px := (x - cx) / old
 	py := (y - cy) / old
 	v.fit = false
@@ -1844,7 +1880,7 @@ func (v *Viewer) handleCanvasInput(ev ui.InputEvent) bool {
 		v.panning = true
 		v.panMoved = false
 		v.panStartPointer = ui.Point{X: ev.X, Y: ev.Y}
-		v.panStartOff = v.off
+		v.panStartOff = v.targetOffset()
 		v.panStartZoom = v.currentZoom()
 		return true
 	case ui.InputPointerMove:

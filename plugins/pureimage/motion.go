@@ -64,7 +64,7 @@ func (v *Viewer) resetMotionForNewImage(preserveTransition bool) {
 	v.motion.rotAnimDeg = 0
 	if v.viewW > 0 && v.viewH > 0 {
 		v.motion.displayZoom = v.currentZoom()
-		v.motion.displayOff = v.off
+		v.motion.displayOff = v.targetOffset()
 		v.motion.initialized = true
 	} else {
 		v.motion.initialized = false
@@ -86,7 +86,7 @@ func (v *Viewer) captureNavTransition(oldBmp *ui.Bitmap, oldW, oldH int) bool {
 		v.motion.transPrevOff = v.motion.displayOff
 	} else {
 		v.motion.transPrevZoom = v.currentZoom()
-		v.motion.transPrevOff = v.off
+		v.motion.transPrevOff = v.targetOffset()
 	}
 	v.motion.transProgress = 0
 	v.motion.transDir = dir
@@ -117,7 +117,7 @@ func (v *Viewer) releaseTransition() {
 
 func (v *Viewer) snapMotion() {
 	v.motion.displayZoom = v.currentZoom()
-	v.motion.displayOff = v.off
+	v.motion.displayOff = v.targetOffset()
 	v.motion.rotAnimDeg = 0
 	v.motion.transProgress = 1
 	v.releaseTransition()
@@ -144,7 +144,7 @@ func (v *Viewer) effectiveDisplayOff() ui.Point {
 	if v.motion.initialized {
 		return v.motion.displayOff
 	}
-	return v.off
+	return v.targetOffset()
 }
 
 // isMotionSettled reports whether all zoom, pan, rotation, image-transition,
@@ -154,11 +154,12 @@ func (v *Viewer) isMotionSettled() bool {
 		return true
 	}
 	targetZ := v.currentZoom()
+	targetOff := v.targetOffset()
 	if float32(math.Abs(float64(v.motion.displayZoom-targetZ))) > zoomSettleEps(targetZ) {
 		return false
 	}
-	if float32(math.Abs(float64(v.motion.displayOff.X-v.off.X))) > motionOffEps ||
-		float32(math.Abs(float64(v.motion.displayOff.Y-v.off.Y))) > motionOffEps {
+	if float32(math.Abs(float64(v.motion.displayOff.X-targetOff.X))) > motionOffEps ||
+		float32(math.Abs(float64(v.motion.displayOff.Y-targetOff.Y))) > motionOffEps {
 		return false
 	}
 	if float32(math.Abs(float64(v.motion.rotAnimDeg))) > motionRotEps {
@@ -182,7 +183,7 @@ func (v *Viewer) stepMotion(c *ui.Context) {
 	}
 
 	targetZ := v.currentZoom()
-	targetOff := v.off
+	targetOff := v.targetOffset()
 	targetHUD := v.targetHUDOpacity()
 
 	if !v.motion.initialized {
