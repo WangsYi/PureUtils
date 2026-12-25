@@ -45,6 +45,11 @@ var searchCatTabs = []catTab{
 
 type findSelPill struct{}
 
+type findRowKey struct {
+	vol  int
+	node uint32
+}
+
 type searchView struct {
 	plugin *Plugin
 	win    *mygo.Window
@@ -89,7 +94,7 @@ func newSearchView(p *Plugin, cfg config.PureFindConfig, initialQuery string) *s
 	}
 	v.list.Key = func(i int) any {
 		if i >= 0 && i < len(v.items) {
-			return v.items[i].FullPath
+			return findRowKey{vol: v.items[i].VolumeIdx, node: v.items[i].NodeIdx}
 		}
 		return i
 	}

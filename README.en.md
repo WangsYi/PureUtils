@@ -61,8 +61,8 @@
 
 Download from [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases) (per-user install, no UAC required; pick modules and file associations freely):
 
-- **Standard Installer** `PureUtils-1.14.0-setup.exe`: lightweight core binaries plus bundled media/capture engines.
-- **All-in-One Offline Bundle** `PureUtils-1.14.0-setup-full.exe`: additionally includes `PP-OCRv5` and signed `PawnIO` sensor modules.
+- **Standard Installer** `PureUtils-1.15.0-setup.exe`: lightweight core binaries plus bundled media/capture engines.
+- **All-in-One Offline Bundle** `PureUtils-1.15.0-setup-full.exe`: additionally includes `PP-OCRv5` and signed `PawnIO` sensor modules.
 
 ## Default Shortcuts
 

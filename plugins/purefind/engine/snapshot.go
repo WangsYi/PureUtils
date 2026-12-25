@@ -19,7 +19,7 @@ import (
 
 const (
 	snapshotMagic   = "PFIDX01\x00"
-	snapshotVersion = uint32(3)
+	snapshotVersion = uint32(4)
 )
 
 // ErrSnapshotStale indicates index state mutated concurrently while streaming a snapshot.
@@ -76,6 +76,7 @@ func padAlign8(cw *countingWriter) error {
 
 type dirtyMergePlan struct {
 	snap       volumeWriteSnap
+	reachable  []uint8  // 2 = live & reachable from root; anything else is pruned
 	baseOrder  []uint32 // used only if baseSortedEnd < len(baseNodes)
 	useRawBase bool     // true when baseNodes[1:len] is already FileID-sorted
 	addedOrder []uint32 // live indices into delta.addedNodes sorted by FileID
@@ -85,18 +86,82 @@ func newDirtyMergePlan(s volumeWriteSnap) *dirtyMergePlan {
 	p := &dirtyMergePlan{snap: s}
 	baseLen := len(s.baseNodes)
 	d := s.delta
+	addedLen := 0
+	if d != nil {
+		addedLen = len(d.addedNodes)
+	}
+	total := baseLen + addedLen
+	if total < 1 {
+		total = 1
+	}
 
-	isBaseDeleted := func(idx uint32) bool {
-		if d == nil {
-			return s.baseNodes[idx].IsDeleted()
+	nodeAndDeleted := func(idx uint32) (Node, bool) {
+		if int(idx) < baseLen {
+			if d != nil {
+				if _, del := d.baseDeleted[idx]; del {
+					return Node{}, true
+				}
+				if ov, ok := d.baseOverrides[idx]; ok {
+					return ov, ov.IsDeleted()
+				}
+			}
+			nd := s.baseNodes[idx]
+			return nd, nd.IsDeleted()
 		}
-		if _, del := d.baseDeleted[idx]; del {
-			return true
+		rel := int(idx) - baseLen
+		if d == nil || rel < 0 || rel >= len(d.addedNodes) {
+			return Node{}, true
 		}
-		if ov, ok := d.baseOverrides[idx]; ok {
-			return ov.IsDeleted()
+		nd := d.addedNodes[rel]
+		return nd, nd.IsDeleted()
+	}
+
+	// Prune orphaned subtrees whose parent directory was deleted in delta so streaming
+	// snapshot compaction never re-parents deleted-folder descendants to root (ParentIdx=0).
+	state := make([]uint8, total)
+	state[0] = 2
+	chain := make([]uint32, 0, 32)
+	for i := 1; i < total; i++ {
+		if state[i] != 0 {
+			continue
 		}
-		return s.baseNodes[idx].IsDeleted()
+		chain = chain[:0]
+		cur := uint32(i)
+		verdict := uint8(3)
+		for len(chain) < 96 {
+			if int(cur) >= total {
+				verdict = 3
+				break
+			}
+			if state[cur] == 2 {
+				verdict = 2
+				break
+			}
+			if state[cur] == 3 || state[cur] == 1 {
+				verdict = 3
+				break
+			}
+			nd, del := nodeAndDeleted(cur)
+			if del || nd.ParentIdx == nodeParentUnresolved {
+				verdict = 3
+				break
+			}
+			state[cur] = 1
+			chain = append(chain, cur)
+			if nd.IsRoot() || nd.ParentIdx == nodeParentRoot {
+				verdict = 2
+				break
+			}
+			cur = nd.ParentIdx
+		}
+		for _, c := range chain {
+			state[c] = verdict
+		}
+	}
+	p.reachable = state
+
+	isBaseLive := func(idx uint32) bool {
+		return int(idx) < len(state) && state[idx] == 2
 	}
 
 	if s.baseSortedEnd == baseLen {
@@ -104,7 +169,7 @@ func newDirtyMergePlan(s volumeWriteSnap) *dirtyMergePlan {
 	} else if baseLen > 1 {
 		p.baseOrder = make([]uint32, 0, baseLen-1)
 		for i := 1; i < baseLen; i++ {
-			if !isBaseDeleted(uint32(i)) {
+			if isBaseLive(uint32(i)) {
 				p.baseOrder = append(p.baseOrder, uint32(i))
 			}
 		}
@@ -127,7 +192,7 @@ func newDirtyMergePlan(s volumeWriteSnap) *dirtyMergePlan {
 	if d != nil && len(d.addedNodes) > 0 {
 		p.addedOrder = make([]uint32, 0, len(d.addedNodes))
 		for j := 0; j < len(d.addedNodes); j++ {
-			if !d.addedNodes[j].IsDeleted() {
+			if state[baseLen+j] == 2 {
 				p.addedOrder = append(p.addedOrder, uint32(j))
 			}
 		}
@@ -142,6 +207,9 @@ func newDirtyMergePlan(s volumeWriteSnap) *dirtyMergePlan {
 }
 
 func (p *dirtyMergePlan) baseNodeAt(idx uint32) (nd Node, nameB, pyB []byte, deleted bool) {
+	if int(idx) >= len(p.reachable) || p.reachable[idx] != 2 {
+		return Node{}, nil, nil, true
+	}
 	d := p.snap.delta
 	if d != nil {
 		if _, del := d.baseDeleted[idx]; del {

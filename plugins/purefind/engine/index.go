@@ -909,6 +909,49 @@ func (vi *VolumeIndex) Compact() {
 		return
 	}
 
+	// Compute root-reachability across base + delta so descendants of deleted or
+	// excluded directories are pruned cleanly instead of being re-parented to root.
+	state := make([]uint8, total)
+	state[0] = 2
+	chain := make([]uint32, 0, 32)
+	for i := 1; i < total; i++ {
+		if state[i] != 0 {
+			continue
+		}
+		chain = chain[:0]
+		cur := uint32(i)
+		verdict := uint8(3)
+		for len(chain) < 96 {
+			if int(cur) >= total {
+				verdict = 3
+				break
+			}
+			if state[cur] == 2 {
+				verdict = 2
+				break
+			}
+			if state[cur] == 3 || state[cur] == 1 {
+				verdict = 3
+				break
+			}
+			nd, _, _, deleted, ok := vi.getNode(cur)
+			if !ok || deleted || nd.ParentIdx == nodeParentUnresolved {
+				verdict = 3
+				break
+			}
+			state[cur] = 1
+			chain = append(chain, cur)
+			if nd.IsRoot() || nd.ParentIdx == nodeParentRoot {
+				verdict = 2
+				break
+			}
+			cur = nd.ParentIdx
+		}
+		for _, c := range chain {
+			state[c] = verdict
+		}
+	}
+
 	capHint := total - vi.DeletedCount
 	if capHint < 1 {
 		capHint = 1
@@ -917,6 +960,9 @@ func (vi *VolumeIndex) Compact() {
 	var totalName, totalPinyin int
 
 	for i := 1; i < total; i++ {
+		if state[i] != 2 {
+			continue
+		}
 		nd, _, _, deleted, ok := vi.getNode(uint32(i))
 		if !ok || deleted {
 			continue
@@ -1049,6 +1095,30 @@ func (vi *VolumeIndex) nodeName(idx uint32) string {
 
 func (vi *VolumeIndex) nodeLower(idx uint32) string {
 	return strings.ToLower(vi.nodeName(idx))
+}
+
+// hasDeletedAncestor reports whether node idx is disconnected from root (e.g., its parent
+// directory was deleted in delta before the next Compact/SaveAndRemap pass).
+func (vi *VolumeIndex) hasDeletedAncestor(idx uint32) bool {
+	if idx == 0 {
+		return false
+	}
+	total := vi.totalNodes()
+	cur := idx
+	for depth := 0; depth < 96 && cur != 0; depth++ {
+		if int(cur) >= total {
+			return true
+		}
+		nd, _, _, deleted, ok := vi.getNode(cur)
+		if !ok || deleted || nd.ParentIdx == nodeParentUnresolved {
+			return true
+		}
+		if nd.IsRoot() || nd.ParentIdx == nodeParentRoot {
+			return false
+		}
+		cur = nd.ParentIdx
+	}
+	return cur != 0
 }
 
 // BuildPath reconstructs the full Windows path for node idx on demand.
@@ -1621,11 +1691,33 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 	}
 
 	// Materialize surviving SearchResult strings while ix.mu.RLock keeps mapped regions alive.
-	results := make([]SearchResult, len(merged))
-	for i, cand := range merged {
+	// Skip nodes whose parent directory was deleted in delta and deduplicate identical full paths.
+	results := make([]SearchResult, 0, len(merged))
+	seenPaths := make(map[string]struct{}, len(merged))
+	for _, cand := range merged {
 		vi := vols[cand.volIdx]
-		nd, _, _, _, _ := vi.getNode(cand.nodeIdx)
+		if vi.DeletedCount > 0 && vi.hasDeletedAncestor(cand.nodeIdx) {
+			if totalMatches > 0 {
+				totalMatches--
+			}
+			continue
+		}
+		nd, _, _, deleted, ok := vi.getNode(cand.nodeIdx)
+		if !ok || deleted {
+			if totalMatches > 0 {
+				totalMatches--
+			}
+			continue
+		}
 		fullPath := vi.BuildPath(cand.nodeIdx)
+		lowerFull := strings.ToLower(fullPath)
+		if _, dup := seenPaths[lowerFull]; dup {
+			if totalMatches > 0 {
+				totalMatches--
+			}
+			continue
+		}
+		seenPaths[lowerFull] = struct{}{}
 		name := vi.nodeName(cand.nodeIdx)
 		dir := filepath.Dir(fullPath)
 		depth := strings.Count(fullPath, `\`)
@@ -1634,14 +1726,14 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 			score += bonus
 		}
 		if len(frecCopy) > 0 {
-			if cnt := frecCopy[strings.ToLower(fullPath)]; cnt > 0 {
+			if cnt := frecCopy[lowerFull]; cnt > 0 {
 				if cnt > 20 {
 					cnt = 20
 				}
 				score += cnt * 80
 			}
 		}
-		results[i] = SearchResult{
+		results = append(results, SearchResult{
 			FullPath:  fullPath,
 			Name:      name,
 			Dir:       dir,
@@ -1651,7 +1743,7 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 			Score:     score,
 			VolumeIdx: cand.volIdx,
 			NodeIdx:   cand.nodeIdx,
-		}
+		})
 	}
 	ix.mu.RUnlock()
 
