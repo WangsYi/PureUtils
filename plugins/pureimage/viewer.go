@@ -1662,7 +1662,7 @@ const (
 )
 
 func (v *Viewer) zoomBy(f float32) {
-	v.zoomAt(v.viewW/2, v.viewH/2, f)
+	v.zoomCentered(f)
 }
 
 func snapViewerZoom(old, nz float32) float32 {
@@ -1718,7 +1718,14 @@ func (v *Viewer) clampDragOffset(z float32) {
 	v.off.Y = max(-maxY, min(maxY, v.off.Y))
 }
 
-func (v *Viewer) zoomAt(x, y, f float32) {
+func (v *Viewer) zoomAt(_, _, f float32) {
+	v.zoomCentered(f)
+}
+
+// zoomCentered scales the image smoothly around the viewport center (matching
+// Microsoft Photos), ignoring pointer coordinates while keeping any panned
+// center pixel mathematically locked through damped animation.
+func (v *Viewer) zoomCentered(f float32) {
 	if v.bmp == nil || v.srcW <= 0 || v.srcH <= 0 || f <= 0 {
 		return
 	}
@@ -1740,14 +1747,11 @@ func (v *Viewer) zoomAt(x, y, f float32) {
 		return
 	}
 	oldOff := v.targetOffset()
-	cx := v.viewW/2 + oldOff.X
-	cy := v.viewH/2 + oldOff.Y
-	px := (x - cx) / old
-	py := (y - cy) / old
+	scaleRatio := nz / old
 	v.fit = false
 	v.zoom = nz
-	v.off.X = x - px*nz - v.viewW/2
-	v.off.Y = y - py*nz - v.viewH/2
+	v.off.X = oldOff.X * scaleRatio
+	v.off.Y = oldOff.Y * scaleRatio
 	v.clampZoomOffset(nz, nz < old)
 	v.showHUD()
 }
@@ -2267,7 +2271,6 @@ func (v *Viewer) drawEmpty(c *ui.Context, pal pureui.Palette) {
 	ui.Column(c).Fill().Center().Gap(12).Children(func() {
 		ui.Box(c).Size(56, 56).Radius(28).
 			Background(pal.AccentSoft).
-			Border(1, pal.AccentBorder).
 			Center().Children(func() {
 			ui.Icon(c, iconOpenFile).Size(26, 26).TextColor(pal.Accent)
 		})
@@ -2290,6 +2293,10 @@ func (v *Viewer) drawEmpty(c *ui.Context, pal pureui.Palette) {
 }
 
 func (v *Viewer) emptyButton(c *ui.Context, pal pureui.Palette, key string, icon *ui.SVG, label string, fn func()) {
+	stroke := ui.RGBA(0, 0, 0, 0.07)
+	if pal.Dark {
+		stroke = ui.RGBA(255, 255, 255, 0.06)
+	}
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(32).
 		Padding(0, 14).
@@ -2297,7 +2304,7 @@ func (v *Viewer) emptyButton(c *ui.Context, pal pureui.Palette, key string, icon
 		Radius(8).
 		AlignItems(ui.Center).
 		Background(pal.ControlBg).
-		Border(1, pal.BorderStrong).
+		Border(1, stroke).
 		Label(label).
 		Transition(pureui.HoverTransition)
 	if v.elemHovered(btn) {
@@ -2323,7 +2330,6 @@ func (v *Viewer) emptyIconButton(c *ui.Context, pal pureui.Palette, key string, 
 		Radius(8).
 		Center().
 		Background(pal.ControlBg).
-		Border(1, pal.BorderStrong).
 		Label(label).
 		Tooltip(label).
 		Transition(pureui.HoverTransition)

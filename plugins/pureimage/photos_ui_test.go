@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"math"
 	"os"
@@ -16,6 +17,30 @@ import (
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/i18n"
 )
+
+func compositeOverMicaBackdrop(fg *image.RGBA, dark bool) *image.RGBA {
+	b := fg.Bounds()
+	out := image.NewRGBA(b)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		ty := float64(y-b.Min.Y) / float64(max(1, b.Dy()-1))
+		for x := b.Min.X; x < b.Max.X; x++ {
+			tx := float64(x-b.Min.X) / float64(max(1, b.Dx()-1))
+			if dark {
+				r := uint8(24 + 14*tx + 6*ty)
+				g := uint8(28 + 16*tx + 8*ty)
+				bl := uint8(38 + 24*tx + 12*ty)
+				out.SetRGBA(x, y, color.RGBA{R: r, G: g, B: bl, A: 255})
+			} else {
+				r := uint8(232 + 12*(1-tx) + 6*(1-ty))
+				g := uint8(238 + 10*(1-tx) + 6*(1-ty))
+				bl := uint8(248 + 6*(1-tx))
+				out.SetRGBA(x, y, color.RGBA{R: r, G: g, B: bl, A: 255})
+			}
+		}
+	}
+	draw.Draw(out, b, fg, b.Min, draw.Over)
+	return out
+}
 
 func renderShowcasePortrait(w, h int) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -229,14 +254,13 @@ func TestSmoothZoomRotateAndNavMotionSettling(t *testing.T) {
 		t.Fatalf("expected settled initial zoom: settled=%v disp=%v target=%v", v.isMotionSettled(), v.effectiveDisplayZoom(), fitZ)
 	}
 
-	// 1. Trigger zoom-to-cursor: displayZoom animates smoothly toward targetZoom
-	// while keeping the pixel under the cursor locked throughout interpolation.
-	anchorX, anchorY := float32(420), float32(280)
-	imgPxX := (anchorX - (v.viewW/2 + v.off.X)) / fitZ
-	imgPxY := (anchorY - (v.viewH/2 + v.off.Y)) / fitZ
-
-	v.zoomAt(anchorX, anchorY, 2.0)
+	// 1. Trigger center-anchored zoom with an off-center pointer (420, 280):
+	// displayZoom animates smoothly toward targetZoom while staying centered on viewport center.
+	v.zoomAt(420, 280, 2.0)
 	targetZ := v.currentZoom()
+	if v.off != (ui.Point{}) {
+		t.Fatalf("expected center-anchored zoom from fit to keep off=(0,0), got %+v", v.off)
+	}
 	tt.Frame()
 	if v.isMotionSettled() {
 		t.Fatal("expected zoom animation to still be in flight immediately after zoomAt")
@@ -246,17 +270,15 @@ func TestSmoothZoomRotateAndNavMotionSettling(t *testing.T) {
 	}
 
 	// Mid-flight step (~40ms): displayZoom should be strictly between fitZ and targetZ,
-	// and cursor anchor must remain mathematically locked.
+	// and center stays dead-centered.
 	tt.Advance(40 * time.Millisecond)
 	midZ := v.effectiveDisplayZoom()
 	midOff := v.effectiveDisplayOff()
 	if midZ <= fitZ+0.01 || midZ >= targetZ-0.01 {
 		t.Fatalf("expected mid-flight displayZoom between %v and %v, got %v", fitZ, targetZ, midZ)
 	}
-	midPxX := (anchorX - (v.viewW/2 + midOff.X)) / midZ
-	midPxY := (anchorY - (v.viewH/2 + midOff.Y)) / midZ
-	if math.Abs(float64(midPxX-imgPxX)) > 0.05 || math.Abs(float64(midPxY-imgPxY)) > 0.05 {
-		t.Fatalf("cursor anchor drifted mid-animation: want=(%.3f,%.3f) got=(%.3f,%.3f)", imgPxX, imgPxY, midPxX, midPxY)
+	if math.Abs(float64(midOff.X)) > 0.05 || math.Abs(float64(midOff.Y)) > 0.05 {
+		t.Fatalf("expected center-anchored mid-flight offset ~(0,0), got %+v", midOff)
 	}
 
 	// After 500ms total advance, zoom & offset converge completely.
@@ -268,6 +290,26 @@ func TestSmoothZoomRotateAndNavMotionSettling(t *testing.T) {
 	if math.Abs(float64(v.effectiveDisplayZoom()-targetZ)) > 1e-3 {
 		t.Fatalf("settled displayZoom=%v, want %v", v.effectiveDisplayZoom(), targetZ)
 	}
+
+	// 1b. When panned off-center, center-anchored zoom keeps the viewport center pixel
+	// mathematically locked throughout exponential damping (ignoring cursor coords).
+	v.off = ui.Point{X: 40, Y: -30}
+	v.motion.displayOff = v.off
+	panZ := v.currentZoom()
+	centerPxX := -v.off.X / panZ
+	centerPxY := -v.off.Y / panZ
+	v.zoomAt(120, 90, 1.5)
+	tt.Frame()
+	tt.Advance(40 * time.Millisecond)
+	pMidZ := v.effectiveDisplayZoom()
+	pMidOff := v.effectiveDisplayOff()
+	gotCenterPxX := -pMidOff.X / pMidZ
+	gotCenterPxY := -pMidOff.Y / pMidZ
+	if math.Abs(float64(gotCenterPxX-centerPxX)) > 0.05 || math.Abs(float64(gotCenterPxY-centerPxY)) > 0.05 {
+		t.Fatalf("panned viewport-center anchor drifted mid-animation: want=(%.3f,%.3f) got=(%.3f,%.3f)",
+			centerPxX, centerPxY, gotCenterPxX, gotCenterPxY)
+	}
+	tt.Advance(500 * time.Millisecond)
 
 	// 2. Smooth rotation interpolation settles cleanly after 500ms.
 	v.rotate()
@@ -444,8 +486,12 @@ func TestViewerMicaAndFallbackVibrancyRender(t *testing.T) {
 			if err := os.MkdirAll(shotDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
+			outImg := tt.Image()
+			if tc.vibrant {
+				outImg = compositeOverMicaBackdrop(outImg, tc.dark)
+			}
 			var out bytes.Buffer
-			if err := png.Encode(&out, tt.Image()); err != nil {
+			if err := png.Encode(&out, outImg); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(shotDir, tc.file), out.Bytes(), 0o644); err != nil {

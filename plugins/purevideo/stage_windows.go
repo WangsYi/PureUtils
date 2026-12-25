@@ -49,11 +49,7 @@ const (
 	smCXDrag  = 68
 	smCYDrag  = 69
 
-	idcArrow      = 32512
-	dwmDarkMode   = 20
-	dwmBorderCol  = 34
-	dwmCaptionCol = 35
-	dwmTextCol    = 36
+	idcArrow = 32512
 
 	stageBGColorRef = 0x00120D0B // #0B0D12 in BGR
 )
@@ -98,7 +94,6 @@ var (
 	user32   = syscall.NewLazyDLL("user32.dll")
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
-	dwmapi   = syscall.NewLazyDLL("dwmapi.dll")
 
 	procRegisterClassExW   = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW    = user32.NewProc("CreateWindowExW")
@@ -123,7 +118,6 @@ var (
 	procGetDoubleClickTime = user32.NewProc("GetDoubleClickTime")
 	procCreateSolidBrush   = gdi32.NewProc("CreateSolidBrush")
 	procGetModuleHandleW   = kernel32.NewProc("GetModuleHandleW")
-	procDwmSetWindowAttr   = dwmapi.NewProc("DwmSetWindowAttribute")
 
 	stageClassOnce sync.Once
 	stageClassErr  error
@@ -208,8 +202,9 @@ type winStage struct {
 	ptr      stagePointerState
 	clickTmr *time.Timer
 	visible  bool
-	lastX    int
-	lastY    int
+	lastTop  int
+	lastW    int
+	lastH    int
 }
 
 func registerStageClass() error {
@@ -279,7 +274,39 @@ func (s *winStage) HWND() uintptr {
 	return s.hwnd
 }
 
-func (s *winStage) SyncBounds(barDIP float64, show bool) {
+// computeStageRect converts DIP top/bottom chrome insets into physical child
+// HWND coordinates so the native video surface never covers the custom Mica
+// titlebar or native caption buttons when windowed, and fills the entire
+// viewport when fullscreen (topBarDIP=0, bottomBarDIP=0).
+func computeStageRect(clientW, clientH int, dpi uint32, topBarDIP, bottomBarDIP float64) (x, y, w, h int) {
+	if dpi == 0 {
+		dpi = 96
+	}
+	if clientW < 1 {
+		clientW = 1
+	}
+	if clientH < 0 {
+		clientH = 0
+	}
+	topPhys := 0
+	if topBarDIP > 0 {
+		topPhys = int(topBarDIP*float64(dpi)/96.0 + 0.5)
+	}
+	bottomPhys := 0
+	if bottomBarDIP > 0 {
+		bottomPhys = int(bottomBarDIP*float64(dpi)/96.0 + 0.5)
+	}
+	if topPhys > clientH {
+		topPhys = clientH
+	}
+	sh := clientH - topPhys - bottomPhys
+	if sh < 0 {
+		sh = 0
+	}
+	return 0, topPhys, clientW, sh
+}
+
+func (s *winStage) SyncBounds(topBarDIP, bottomBarDIP float64, show bool) {
 	if s == nil || s.hwnd == 0 || s.parent == 0 {
 		return
 	}
@@ -294,15 +321,8 @@ func (s *winStage) SyncBounds(barDIP float64, show bool) {
 	_, _, _ = procGetClientRect.Call(s.parent, uintptr(unsafe.Pointer(&rc)))
 	cw := int(rc.Right - rc.Left)
 	ch := int(rc.Bottom - rc.Top)
-	if cw < 1 {
-		cw = 1
-	}
 	dpi := windowDPI(s.parent)
-	barPhys := int(barDIP*float64(dpi)/96.0 + 0.5)
-	sh := ch - barPhys
-	if sh < 0 {
-		sh = 0
-	}
+	sx, sy, sw, sh := computeStageRect(cw, ch, dpi, topBarDIP, bottomBarDIP)
 	if !s.visible {
 		_, _, _ = procShowWindow.Call(s.hwnd, swShowNA)
 		s.visible = true
@@ -310,13 +330,13 @@ func (s *winStage) SyncBounds(barDIP float64, show bool) {
 	_, _, _ = procSetWindowPos.Call(
 		s.hwnd,
 		0, // HWND_TOP
-		0, 0, uintptr(cw), uintptr(sh),
+		uintptr(sx), uintptr(sy), uintptr(sw), uintptr(sh),
 		swpNoActivate,
 	)
-	if s.lastX != cw || s.lastY != sh {
-		s.lastX, s.lastY = cw, sh
+	if s.lastW != sw || s.lastH != sh || s.lastTop != sy {
+		s.lastTop, s.lastW, s.lastH = sy, sw, sh
 		if s.cb.OnResize != nil {
-			s.cb.OnResize(cw, sh)
+			s.cb.OnResize(sw, sh)
 		}
 	}
 }
@@ -624,19 +644,6 @@ func mapVirtualKey(vk uint32) (ui.Key, ui.Modifiers, bool) {
 	default:
 		return 0, 0, false
 	}
-}
-
-func applyDarkTitleBar(hwnd uintptr) {
-	if hwnd == 0 {
-		return
-	}
-	one := int32(1)
-	_, _, _ = procDwmSetWindowAttr.Call(hwnd, dwmDarkMode, uintptr(unsafe.Pointer(&one)), 4)
-	dark := uint32(0x00120D0B)
-	_, _, _ = procDwmSetWindowAttr.Call(hwnd, dwmBorderCol, uintptr(unsafe.Pointer(&dark)), 4)
-	_, _, _ = procDwmSetWindowAttr.Call(hwnd, dwmCaptionCol, uintptr(unsafe.Pointer(&dark)), 4)
-	white := uint32(0x00F3F4F6)
-	_, _, _ = procDwmSetWindowAttr.Call(hwnd, dwmTextCol, uintptr(unsafe.Pointer(&white)), 4)
 }
 
 func applyVideoTaskbarIdentity(hwnd uintptr, iconPNG []byte) {

@@ -237,7 +237,7 @@ func (v *Viewer) stepMotion(c *ui.Context) {
 
 	if dt > 0 {
 		// Using the exact same interpolation factor k for displayZoom and displayOff
-		// keeps any cursor-anchored zoom mathematically locked to the pointer pixel.
+		// keeps center-anchored zoom mathematically locked to the viewport center pixel.
 		kz := float32(1 - math.Exp(-dt*motionZoomLambda))
 		v.motion.displayZoom += (targetZ - v.motion.displayZoom) * kz
 		if !(v.panning && v.panMoved) {

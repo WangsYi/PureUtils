@@ -2,7 +2,11 @@
 
 package purevideo
 
-import "testing"
+import (
+	"testing"
+
+	"pureutils/pkg/purekit/config"
+)
 
 func TestStagePointerStatePreventsTitlebarMaximizePauseAndSupportsDrag(t *testing.T) {
 	var ps stagePointerState
@@ -55,5 +59,55 @@ func TestStagePointerStatePreventsTitlebarMaximizePauseAndSupportsDrag(t *testin
 	gx, gy := unpackLParamPoint(lp)
 	if gx != -320 || gy != 480 {
 		t.Fatalf("pack/unpack (-320, 480) = (%d, %d)", gx, gy)
+	}
+}
+
+func TestComputeStageRectAndPlayerInsets(t *testing.T) {
+	// Windowed at 96 DPI (100%): stage starts below 40px top bar and stops above 70px bottom bar.
+	x, y, w, h := computeStageRect(1080, 700, 96, topBarDIP, transportBarDIP)
+	if x != 0 || y != 40 || w != 1080 || h != 590 {
+		t.Fatalf("96 DPI windowed = (%d,%d,%d,%d), want (0,40,1080,590)", x, y, w, h)
+	}
+
+	// Windowed at 144 DPI (150%): 40 -> 60px top, 70 -> 105px bottom.
+	x, y, w, h = computeStageRect(1620, 1050, 144, topBarDIP, transportBarDIP)
+	if x != 0 || y != 60 || w != 1620 || h != 885 {
+		t.Fatalf("144 DPI windowed = (%d,%d,%d,%d), want (0,60,1620,885)", x, y, w, h)
+	}
+
+	// Windowed at 192 DPI (200%): 40 -> 80px top, 70 -> 140px bottom.
+	x, y, w, h = computeStageRect(2160, 1400, 192, topBarDIP, transportBarDIP)
+	if x != 0 || y != 80 || w != 2160 || h != 1180 {
+		t.Fatalf("192 DPI windowed = (%d,%d,%d,%d), want (0,80,2160,1180)", x, y, w, h)
+	}
+
+	// Fullscreen (topBarDIP=0, bottomBarDIP=0): fills entire screen edge-to-edge.
+	x, y, w, h = computeStageRect(1920, 1080, 144, 0, 0)
+	if x != 0 || y != 0 || w != 1920 || h != 1080 {
+		t.Fatalf("fullscreen = (%d,%d,%d,%d), want (0,0,1920,1080)", x, y, w, h)
+	}
+
+	// Tiny/collapsed window clamps cleanly without negative dimensions.
+	x, y, w, h = computeStageRect(0, 30, 96, topBarDIP, transportBarDIP)
+	if x != 0 || y != 30 || w != 1 || h != 0 {
+		t.Fatalf("tiny window = (%d,%d,%d,%d), want (0,30,1,0)", x, y, w, h)
+	}
+
+	// Player.stageInsetsDIP reflects windowed chrome vs fullscreen edge-to-edge.
+	p := NewPlayer(config.DefaultPureVideoConfig(), PlayerCallbacks{Headless: true})
+	defer p.Shutdown()
+	top, bot := p.stageInsetsDIP()
+	if top != topBarDIP || bot != transportBarDIP {
+		t.Fatalf("windowed stageInsetsDIP = (%v,%v), want (%v,%v)", top, bot, topBarDIP, transportBarDIP)
+	}
+	p.chromeTopH = 44
+	top, bot = p.stageInsetsDIP()
+	if top != 44 || bot != transportBarDIP {
+		t.Fatalf("taller titlebar stageInsetsDIP = (%v,%v), want (44,%v)", top, bot, transportBarDIP)
+	}
+	p.fullscreen = true
+	top, bot = p.stageInsetsDIP()
+	if top != 0 || bot != 0 {
+		t.Fatalf("fullscreen stageInsetsDIP = (%v,%v), want (0,0)", top, bot)
 	}
 }

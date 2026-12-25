@@ -202,10 +202,14 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			}
 		})
 		ui.Row(c).Gap(8).Wrap().Children(func() {
+			regStroke := ui.RGBA(0, 0, 0, 0.07)
+			if pal.Dark {
+				regStroke = ui.RGBA(255, 255, 255, 0.06)
+			}
 			regBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).
 				Label(i18n.S("加入“打开方式”列表", "Add to Open With")).
 				Tooltip(i18n.S("将 40 种图片格式加入系统打开方式", "Add 40 image formats to Windows Open With")).
-				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+				Background(pal.ControlBg).Border(1, regStroke).Transition(pureui.HoverTransition)
 			regBtn.Children(func() {
 				ui.Icon(c, pureui.IconPlus).Size(13, 13).TextColor(pal.TextSecondary)
 				ui.Text(c, i18n.S("注册打开方式", "Register")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)

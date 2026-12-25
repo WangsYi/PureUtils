@@ -163,13 +163,13 @@ func (v *Viewer) drawFilmstrip(c *ui.Context, pal pureui.Palette, hudAlpha float
 		start = max(0, end-maxVisible)
 	}
 
-	stripBg := ui.RGBA(18, 20, 25, 0.78)
-	stripBorder := ui.RGBA(255, 255, 255, 0.12)
-	tileBg := ui.RGBA(255, 255, 255, 0.06)
+	stripBg := ui.RGBA(18, 20, 25, 0.80)
+	stripBorder := ui.RGBA(255, 255, 255, 0.07)
+	tileBg := ui.RGBA(255, 255, 255, 0.05)
 	if !pal.Dark {
-		stripBg = ui.RGBA(248, 249, 252, 0.86)
-		stripBorder = ui.RGBA(24, 24, 27, 0.10)
-		tileBg = ui.RGBA(24, 24, 27, 0.06)
+		stripBg = ui.RGBA(248, 249, 252, 0.88)
+		stripBorder = ui.RGBA(24, 24, 27, 0.08)
+		tileBg = ui.RGBA(24, 24, 27, 0.05)
 	}
 
 	ui.Overlay(c, func() {
@@ -198,27 +198,20 @@ func (v *Viewer) drawFilmstrip(c *ui.Context, pal pureui.Palette, hudAlpha float
 						active := i == v.idx
 						thumb := v.filmstripThumbnail(itemPath)
 
-						borderColor := stripBorder
-						borderW := float32(1)
-						if active {
-							borderColor = pal.Accent
-							borderW = 2
-						}
-
 						btn := ui.ButtonBase(c.Key("fs-" + itemPath)).
 							Size(filmstripTileW, filmstripTileH).
 							Radius(6).
 							Background(tileBg).
-							Border(borderW, borderColor).
 							Clip().
 							Center().
 							Label(filepath.Base(itemPath)).
 							Tooltip(filepath.Base(itemPath))
-						if !active {
+						if active {
+							btn.Border(2, pal.Accent)
+						} else {
 							btn.Opacity(0.76)
 							if v.elemHovered(btn) {
 								btn.Opacity(1.0)
-								btn.Border(1.5, pal.TextSecondary)
 							}
 						}
 						btn.Children(func() {

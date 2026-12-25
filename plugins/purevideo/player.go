@@ -22,7 +22,10 @@ import (
 	pureui "pureutils/pkg/purekit/ui"
 )
 
-const transportBarDIP = 68
+const (
+	topBarDIP       = 40
+	transportBarDIP = 70
+)
 
 var (
 	speedPresets       = []float64{0.5, 0.75, 1.0, 1.25, 1.5, 2.0}
@@ -101,6 +104,7 @@ type Player struct {
 	toastTill time.Time
 
 	fullscreen   bool
+	chromeTopH   float32
 	scrubbing    bool
 	scrubFrac    float64
 	hoverScrub   bool
@@ -304,16 +308,19 @@ func (p *Player) ensureWindow() {
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:           "PureVideo",
-		Width:           1040,
-		Height:          680,
+		Width:           1080,
+		Height:          700,
 		MinWidth:        560,
 		MinHeight:       380,
-		BackgroundColor: "#0B0D12",
+		StateKey:        "video",
+		Vibrancy:        mygo.VibrancyMica,
+		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarHeight:  topBarDIP,
+		BackgroundColor: "light-dark(#f5f5f7, #141416)",
 		Content:         ui.View(p.View),
 	})
 	_ = win.SetIcon(videoIconPNG)
 	hwnd := win.NativeHandle()
-	applyDarkTitleBar(hwnd)
 	applyVideoTaskbarIdentity(hwnd, videoIconPNG)
 
 	st, err := newWinStage(stageCallbacks{
@@ -529,12 +536,24 @@ func (p *Player) closeBackend() {
 	}
 }
 
+func (p *Player) stageInsetsDIP() (top, bottom float64) {
+	if p.fullscreen {
+		return 0, 0
+	}
+	top = float64(topBarDIP)
+	if float64(p.chromeTopH) > top {
+		top = float64(p.chromeTopH)
+	}
+	return top, float64(transportBarDIP)
+}
+
 func (p *Player) syncStage() {
 	if p.stage == nil || p.win == nil {
 		return
 	}
 	show := p.path != "" && p.errText == "" && p.state != StateError
-	p.stage.SyncBounds(transportBarDIP, show)
+	topDIP, bottomDIP := p.stageInsetsDIP()
+	p.stage.SyncBounds(topDIP, bottomDIP, show)
 }
 
 func (p *Player) updateTitle() {
@@ -1099,67 +1118,242 @@ func (p *Player) handleShortcuts(c *ui.Context) {
 }
 
 func applyVideoTheme(c *ui.Context) pureui.Palette {
-	pal := pureui.PaletteFor(true)
-	base := ui.DarkTheme()
-	t := *base
-	t.Dark = true
-	t.Background = pal.BgInset
-	t.Surface = pal.ControlBg
-	t.SurfaceHover = pal.CardHover
-	t.SurfacePressed = pal.CardActive
-	t.Border = pal.Border
-	t.Text = pal.Text
-	t.TextMuted = pal.TextMuted
-	t.Accent = pal.Accent
-	t.AccentHover = pal.AccentHover
-	t.AccentPressed = pal.AccentPressed
-	t.AccentText = pal.AccentText
-	t.Radius = 8
-	c.SetTheme(&t)
-	return pal
+	return pureui.ApplyTheme(c)
 }
 
-// View renders the PureVideo player UI (empty state, error recovery state, and bottom transport bar).
+func (p *Player) videoIconButton(c *ui.Context, pal pureui.Palette, key string, icon *ui.SVG, label, tooltip string, active, disabled bool, fn func()) ui.Element {
+	if tooltip == "" {
+		tooltip = label
+	}
+	btn := ui.ButtonBase(c.Key(key)).
+		Size(30, 30).
+		Radius(6).
+		Center().
+		Label(label).
+		Tooltip(tooltip).
+		Disabled(disabled).
+		Transition(pureui.FastHoverTransition)
+
+	fg := pal.TextSecondary
+	bg := ui.Transparent
+	switch {
+	case disabled:
+		fg = pal.TextMuted.Alpha(0.40)
+	case active:
+		bg = pal.AccentSoft
+		fg = pal.Accent
+		if btn.Pressed() {
+			bg = pal.Accent.Alpha(0.22)
+		} else if btn.Hovered() {
+			bg = pal.Accent.Alpha(0.18)
+		}
+	default:
+		if btn.Pressed() {
+			bg = pal.CardActive
+			fg = pal.Text
+		} else if btn.Hovered() {
+			bg = pal.CardHover
+			fg = pal.Text
+		}
+	}
+	btn.Background(bg)
+	btn.Children(func() {
+		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
+	})
+	if !disabled && btn.Clicked() {
+		fn()
+	}
+	return btn
+}
+
+func (p *Player) videoActionIconButton(c *ui.Context, pal pureui.Palette, key string, icon *ui.SVG, label, tooltip string, fn func()) ui.Element {
+	btn := ui.ButtonBase(c.Key(key)).
+		Size(32, 32).
+		Radius(8).
+		Center().
+		Background(pal.ControlBg).
+		Label(label).
+		Tooltip(tooltip).
+		Transition(pureui.HoverTransition)
+	if btn.Pressed() {
+		btn.Background(pal.CardActive)
+	} else if btn.Hovered() {
+		btn.Background(pal.CardHover)
+	}
+	btn.Children(func() {
+		ui.Icon(c, icon).Size(15, 15).TextColor(pal.Text)
+	})
+	if btn.Clicked() {
+		fn()
+	}
+	return btn
+}
+
+func (p *Player) videoKeycap(c *ui.Context, text string, pal pureui.Palette) {
+	stroke := ui.RGBA(0, 0, 0, 0.07)
+	if pal.Dark {
+		stroke = ui.RGBA(255, 255, 255, 0.06)
+	}
+	ui.Box(c).Padding(2, 6).Radius(5).Background(pal.ControlBg).Border(1, stroke).Shrink(0).Children(func() {
+		ui.Text(c, text).FontSize(10).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
+	})
+}
+
+func (p *Player) renderTopBar(c *ui.Context, pal pureui.Palette) {
+	if p.fullscreen {
+		return
+	}
+	bar := c.TitleBar()
+	h := max(float32(topBarDIP), bar.Height)
+	if math.Abs(float64(p.chromeTopH-h)) > 0.5 {
+		p.chromeTopH = h
+		if !p.cb.Headless && p.stage != nil {
+			p.syncStage()
+		}
+	}
+	padLeft := max(float32(14), bar.Left+12)
+	padRight := max(float32(14), bar.Right+10)
+
+	ui.Row(c.Key("video-topbar")).
+		Height(h).
+		FillWidth().
+		Shrink(0).
+		Padding(0, padRight, 0, padLeft).
+		Gap(8).
+		AlignItems(ui.Center).
+		DragWindow().
+		Children(func() {
+			ui.Box(c).Size(20, 20).Radius(6).Gradient(pal.Accent, pal.AccentEnd, 135).
+				Center().Shrink(0).Children(func() {
+				ui.Icon(c, pureui.IconFilm).Size(11, 11).TextColor(pal.AccentText)
+			})
+			if p.displayName != "" {
+				ui.Text(c, p.displayName).
+					FontSize(12.5).
+					FontWeight(500).
+					SingleLine().
+					TextColor(pal.Text).
+					Shrink(1).
+					MinWidth(0)
+				if len(p.items) > 1 {
+					ui.Text(c, fmt.Sprintf("%d/%d", p.idx+1, len(p.items))).
+						FontSize(11).
+						FontWeight(500).
+						SingleLine().
+						TextColor(pal.TextMuted).
+						Shrink(0)
+				}
+			} else {
+				ui.Text(c, "PureVideo").
+					FontSize(12.5).
+					FontWeight(600).
+					SingleLine().
+					TextColor(pal.Text).
+					Shrink(0)
+			}
+			ui.Spacer(c)
+		})
+}
+
+// View renders the PureVideo player UI (integrated Mica titlebar, theater canvas,
+// empty/error states, and Microsoft Photos / Media Player bottom transport bar).
 func (p *Player) View(c *ui.Context) {
 	pal := applyVideoTheme(c)
 	p.handleShortcuts(c)
 
-	ui.Column(c).Fill().Background(pal.BgInset).ContextMenu(p.buildUIContextMenu).Children(func() {
+	rootBg := pal.Bg
+	if pal.Vibrant {
+		rootBg = ui.Transparent
+	}
+
+	ui.Column(c).Fill().Background(rootBg).ContextMenu(p.buildUIContextMenu).Children(func() {
+		p.renderTopBar(c, pal)
+
 		switch {
 		case p.errText != "":
 			p.renderErrorState(c, pal)
 		case p.path == "":
 			p.renderEmptyState(c, pal)
 		default:
-			ui.Column(c).Grow(1).MinHeight(0).Center().Padding(24).Gap(8).DragWindow().Children(func() {
-				if p.state == StateLoading {
-					ui.Text(c, i18n.F("正在加载 %s…", "Loading %s…", p.displayName)).FontSize(13).TextColor(pal.TextMuted)
-				} else {
-					ui.Text(c, p.displayName).FontSize(14).FontWeight(500).TextColor(pal.TextSecondary)
-					if p.natW > 0 && p.natH > 0 {
-						ui.Text(c, fmt.Sprintf("%d × %d · %s", p.natW, p.natH, p.engineLabel())).
-							FontSize(11.5).TextColor(pal.TextMuted)
-					}
-				}
-			})
-			p.renderTransportBar(c, pal)
+			p.renderMediaStage(c, pal)
+			if !p.fullscreen {
+				p.renderTransportBar(c, pal)
+			}
 		}
 	})
 
 	if p.toast != "" && time.Now().Before(p.toastTill) {
+		toastBg := ui.RGBA(24, 26, 32, 0.90)
+		toastBorder := ui.RGBA(255, 255, 255, 0.08)
+		toastText := ui.RGB(246, 247, 250)
+		if !pal.Dark {
+			toastBg = ui.RGBA(250, 251, 254, 0.94)
+			toastBorder = ui.RGBA(24, 24, 27, 0.09)
+			toastText = ui.Hex("#18181B")
+		}
+		bottomOff := float32(transportBarDIP + 14)
+		if p.fullscreen {
+			bottomOff = 24
+		}
 		ui.Overlay(c, func() {
-			ui.Row(c).Absolute().Left(0).Right(0).Bottom(transportBarDIP+14).Justify(ui.Center).PassThrough().Children(func() {
-				ui.Box(c.Key(p.toast)).Padding(6, 14).Radius(999).
-					Background(ui.RGBA(20, 24, 34, 0.92)).
-					Border(1, pal.HudBorder).
-					InsetShadow(0, 1, 0, 0, pal.HudHighlight).
-					Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.36)).
-					Transition(videoToastMotion).Children(func() {
-					ui.Text(c, p.toast).FontSize(11.5).FontWeight(500).TextColor(pal.HudText)
+			ui.Row(c).Absolute().Left(0).Right(0).Bottom(bottomOff).Justify(ui.Center).PassThrough().Children(func() {
+				box := ui.Box(c.Key(p.toast)).Padding(6, 14).Radius(999).
+					Material(pureui.HudGlass(toastBg)).
+					Border(1, toastBorder).
+					Transition(videoToastMotion)
+				if !pureui.UseReducedEffects() {
+					box.Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.28))
+				}
+				box.Children(func() {
+					ui.Text(c, p.toast).FontSize(11.5).FontWeight(500).SingleLine().TextColor(toastText)
 				})
 			})
 		})
 	}
+}
+
+func (p *Player) renderMediaStage(c *ui.Context, pal pureui.Palette) {
+	// Keep a deep cinema media backdrop behind the native video HWND in both Dark & Light modes.
+	stageBg := ui.Hex("#0B0D12")
+	stageTitle := ui.RGB(236, 238, 244)
+	stageMuted := ui.RGBA(210, 214, 224, 0.62)
+
+	ui.Column(c.Key("video-stage-backdrop")).
+		Grow(1).
+		MinHeight(0).
+		FillWidth().
+		Background(stageBg).
+		Center().
+		Padding(24).
+		Gap(10).
+		DragWindow().
+		Children(func() {
+			if p.state == StateLoading {
+				ui.Text(c, i18n.F("正在加载 %s…", "Loading %s…", p.displayName)).
+					FontSize(13).
+					SingleLine().
+					TextColor(stageMuted)
+				return
+			}
+			ui.Box(c).Size(52, 52).Radius(26).Background(ui.RGBA(255, 255, 255, 0.05)).Center().Children(func() {
+				icon := pureui.IconFilm
+				if p.state == StatePaused {
+					icon = pureui.IconPlay
+				}
+				ui.Icon(c, icon).Size(22, 22).TextColor(pal.Accent)
+			})
+			ui.Text(c, p.displayName).
+				FontSize(14).
+				FontWeight(500).
+				SingleLine().
+				TextColor(stageTitle)
+			if p.natW > 0 && p.natH > 0 {
+				ui.Text(c, fmt.Sprintf("%d × %d · %s", p.natW, p.natH, p.engineLabel())).
+					FontSize(11.5).
+					SingleLine().
+					TextColor(stageMuted)
+			}
+		})
 }
 
 func (p *Player) renderEmptyState(c *ui.Context, pal pureui.Palette) {
@@ -1168,11 +1362,11 @@ func (p *Player) renderEmptyState(c *ui.Context, pal pureui.Palette) {
 		engineHint = i18n.S("内置 libmpv 硬件解码", "Built-in libmpv hardware decoding")
 	}
 
-	ui.Column(c).Fill().Center().Padding(28).Gap(14).DragWindow().Children(func() {
-		ui.Box(c).Size(68, 68).Radius(34).Background(pal.AccentSoft).Center().Children(func() {
-			ui.Box(c).Size(48, 48).Radius(24).Gradient(pal.Accent, pal.AccentEnd, 135).
-				Shadow(0, 6, 18, 0, pal.Accent.Alpha(0.30)).Center().Children(func() {
-				ui.Icon(c, pureui.IconFilm).Size(22, 22).TextColor(pal.AccentText)
+	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Center().Padding(28).Gap(14).DragWindow().Children(func() {
+		ui.Box(c).Size(64, 64).Radius(32).Background(pal.AccentSoft).Center().Children(func() {
+			ui.Box(c).Size(46, 46).Radius(23).Gradient(pal.Accent, pal.AccentEnd, 135).
+				Shadow(0, 6, 18, 0, pal.Accent.Alpha(0.28)).Center().Children(func() {
+				ui.Icon(c, pureui.IconFilm).Size(21, 21).TextColor(pal.AccentText)
 			})
 		})
 		ui.Column(c).AlignItems(ui.Center).Gap(5).Children(func() {
@@ -1182,19 +1376,19 @@ func (p *Player) renderEmptyState(c *ui.Context, pal pureui.Palette) {
 		})
 		ui.Row(c).Gap(8).Wrap().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 			ui.PrimaryButton(c, i18n.S("打开视频", "Open Video")).OnClick(p.pickFile)
-			pureui.IconButton(c, pureui.IconFolder, i18n.S("打开文件夹…", "Open Folder…"), i18n.S("打开视频文件夹", "Open video folder"), false, false, pal).Size(32, 32).OnClick(p.pickFolder)
+			p.videoActionIconButton(c, pal, "empty-folder", pureui.IconFolder, i18n.S("打开文件夹…", "Open Folder…"), i18n.S("打开视频文件夹", "Open video folder"), p.pickFolder)
 			if p.cb.OnOpenSettings != nil {
-				pureui.IconButton(c, pureui.IconSettings, i18n.S("播放与内核设置", "Playback & Backend Settings"), i18n.S("播放与内核设置", "Playback & backend settings"), false, false, pal).Size(32, 32).OnClick(p.cb.OnOpenSettings)
+				p.videoActionIconButton(c, pal, "empty-settings", pureui.IconSettings, i18n.S("播放与内核设置", "Playback & Backend Settings"), i18n.S("播放与内核设置", "Playback & backend settings"), p.cb.OnOpenSettings)
 			}
 		})
 		ui.Row(c).Gap(8).Wrap().Justify(ui.Center).Margin(4, 0, 0, 0).AlignItems(ui.Center).Children(func() {
-			pureui.Keycap(c, "Space", pal)
+			p.videoKeycap(c, "Space", pal)
 			ui.Text(c, i18n.S("播放/暂停", "Play/Pause")).FontSize(11).TextColor(pal.TextMuted)
-			pureui.Keycap(c, "←/→", pal)
+			p.videoKeycap(c, "←/→", pal)
 			ui.Text(c, i18n.S("快进退", "Seek")).FontSize(11).TextColor(pal.TextMuted)
-			pureui.Keycap(c, "PgUp/PgDn", pal)
+			p.videoKeycap(c, "PgUp/PgDn", pal)
 			ui.Text(c, i18n.S("切换视频", "Prev/Next")).FontSize(11).TextColor(pal.TextMuted)
-			pureui.Keycap(c, "F", pal)
+			p.videoKeycap(c, "F", pal)
 			ui.Text(c, i18n.S("全屏", "Fullscreen")).FontSize(11).TextColor(pal.TextMuted)
 		})
 	})
@@ -1202,7 +1396,7 @@ func (p *Player) renderEmptyState(c *ui.Context, pal pureui.Palette) {
 
 func (p *Player) renderErrorState(c *ui.Context, pal pureui.Palette) {
 	_, mpvInstalled := FindLibMPV(p.cb.PluginDir)
-	ui.Column(c).Grow(1).MinHeight(0).Center().Padding(28).Gap(14).DragWindow().Children(func() {
+	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Center().Padding(28).Gap(14).DragWindow().Children(func() {
 		ui.Box(c).Size(56, 56).Radius(28).Background(pal.DangerSoft).Center().Children(func() {
 			ui.Icon(c, pureui.IconAlertCircle).Size(24, 24).TextColor(pal.Danger)
 		})
@@ -1217,14 +1411,16 @@ func (p *Player) renderErrorState(c *ui.Context, pal pureui.Palette) {
 				ui.PrimaryButton(c, i18n.S("重新加载", "Reload")).OnClick(p.Reload)
 			}
 			if p.path != "" && !p.cb.Headless {
-				pureui.IconButton(c, pureui.IconExternalLink, i18n.S("用系统默认程序打开", "Open in Default App"), i18n.S("用系统默认程序打开", "Open in default app"), false, false, pal).Size(30, 30).OnClick(func() {
+				p.videoActionIconButton(c, pal, "err-open-ext", pureui.IconExternalLink, i18n.S("用系统默认程序打开", "Open in Default App"), i18n.S("用系统默认程序打开", "Open in default app"), func() {
 					_ = mygo.Shell.OpenPath(p.path)
 				})
 			}
-			pureui.IconButton(c, pureui.IconFolder, i18n.S("打开其他视频…", "Open Another Video…"), i18n.S("打开其他视频", "Open another video"), false, false, pal).Size(30, 30).OnClick(p.pickFile)
+			p.videoActionIconButton(c, pal, "err-open-other", pureui.IconFolder, i18n.S("打开其他视频…", "Open Another Video…"), i18n.S("打开其他视频", "Open another video"), p.pickFile)
 		})
 	})
-	p.renderTransportBar(c, pal)
+	if !p.fullscreen {
+		p.renderTransportBar(c, pal)
+	}
 }
 
 func (p *Player) engineLabel() string {
@@ -1232,15 +1428,25 @@ func (p *Player) engineLabel() string {
 }
 
 func (p *Player) renderTransportBar(c *ui.Context, pal pureui.Palette) {
-	ui.Column(c).Height(transportBarDIP).FillWidth().
-		Background(ui.RGBA(18, 20, 26, 0.96)).
-		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.07)).Children(func() {
-		ui.Box(c).Height(1).FillWidth().Background(ui.RGBA(255, 255, 255, 0.08))
-		ui.Column(c).Fill().Padding(4, 16, 6, 16).Gap(4).Children(func() {
+	barBg := pal.BgElevated
+	if pal.Vibrant {
+		if pal.Dark {
+			barBg = ui.RGBA(18, 20, 26, 0.42)
+		} else {
+			barBg = ui.RGBA(255, 255, 255, 0.36)
+		}
+	}
+	ui.Column(c.Key("video-transport-bar")).
+		Height(transportBarDIP).
+		FillWidth().
+		Shrink(0).
+		Background(barBg).
+		Padding(6, 16, 8, 16).
+		Gap(4).
+		Children(func() {
 			p.renderProgressBar(c, pal)
 			p.renderControlsRow(c, pal)
 		})
-	})
 }
 
 func clamp01(f float64) float64 {
@@ -1262,7 +1468,7 @@ func (p *Player) renderProgressBar(c *ui.Context, pal pureui.Palette) {
 	}
 	frac = clamp01(frac)
 
-	bar := ui.Box(c).Height(16).FillWidth().Cursor(ui.CursorPointer).Label(i18n.S("播放进度条", "Playback progress"))
+	bar := ui.Box(c).Height(18).FillWidth().Cursor(ui.CursorPointer).Label(i18n.S("播放进度条", "Playback progress"))
 	if bw := bar.Bounds().W; bw > 0 {
 		p.progressBarW = bw
 	}
@@ -1313,42 +1519,72 @@ func (p *Player) renderProgressBar(c *ui.Context, pal pureui.Palette) {
 		if r.W > 0 {
 			p.progressBarW = r.W
 		}
-		trackH := 3.5 + 2.5*expand
+		trackH := 3.5 + 2.0*expand
 		ty := r.Y + (r.H-trackH)/2
-		painter.Fill(ui.Rect{X: r.X, Y: ty, W: r.W, H: trackH}, ui.RGBA(255, 255, 255, 0.14+0.05*expand), trackH/2)
+		trackBg := ui.RGBA(24, 24, 27, 0.15+0.05*expand)
+		hoverBg := ui.RGBA(24, 24, 27, 0.12*expand)
+		if pal.Dark {
+			trackBg = ui.RGBA(255, 255, 255, 0.16+0.06*expand)
+			hoverBg = ui.RGBA(255, 255, 255, 0.14*expand)
+		}
+		painter.Fill(ui.Rect{X: r.X, Y: ty, W: r.W, H: trackH}, trackBg, trackH/2)
 		if p.hoverScrub && expand > 0.05 {
 			hoverW := r.W * float32(p.hoverFrac)
 			if hoverW > 0 {
-				painter.Fill(ui.Rect{X: r.X, Y: ty, W: hoverW, H: trackH}, ui.RGBA(255, 255, 255, 0.14*expand), trackH/2)
+				painter.Fill(ui.Rect{X: r.X, Y: ty, W: hoverW, H: trackH}, hoverBg, trackH/2)
 			}
 		}
 		fillW := r.W * float32(frac)
 		if fillW > 0 {
 			painter.Fill(ui.Rect{X: r.X, Y: ty, W: fillW, H: trackH}, pal.Accent, trackH/2)
 		}
-		if expand > 0.02 {
-			thumb := 12 * expand
-			cx := r.X + fillW - thumb/2
-			if cx < r.X {
-				cx = r.X
+		if p.dur > 0 || expand > 0.02 {
+			cy := r.Y + r.H/2
+			outerR := 5.2 + 1.6*expand
+			tx := r.X + fillW
+			if tx < r.X+outerR {
+				tx = r.X + outerR
 			}
-			if cx > r.X+r.W-thumb {
-				cx = r.X + r.W - thumb
+			if tx > r.X+r.W-outerR {
+				tx = r.X + r.W - outerR
 			}
-			cy := r.Y + (r.H-thumb)/2
-			halo := thumb + 5*expand
-			hx := cx - (halo-thumb)/2
-			hy := cy - (halo-thumb)/2
-			painter.Fill(ui.Rect{X: hx, Y: hy, W: halo, H: halo}, pal.Accent.Alpha(0.28*expand), halo/2)
-			painter.Fill(ui.Rect{X: cx, Y: cy, W: thumb, H: thumb}, ui.RGBA(255, 255, 255, expand), thumb/2)
+			// Soft luminous accent halo matching Microsoft Photos / Media Player
+			glowR := 8.0 + 3.2*expand
+			glowAlpha := float32(0.18 + 0.20*expand)
+			painter.Fill(ui.Rect{X: tx - glowR, Y: cy - glowR, W: glowR * 2, H: glowR * 2}, pal.Accent.Alpha(glowAlpha), glowR)
+
+			// WinUI 3 outer thumb ring
+			ringFill := ui.RGB(255, 255, 255)
+			ringStroke := ui.RGBA(24, 24, 27, 0.14)
+			if pal.Dark {
+				ringFill = ui.RGB(50, 56, 68)
+				ringStroke = ui.RGBA(0, 0, 0, 0.28)
+			}
+			outerRect := ui.Rect{X: tx - outerR, Y: cy - outerR, W: outerR * 2, H: outerR * 2}
+			painter.Fill(outerRect, ringFill, outerR)
+			painter.Stroke(outerRect, ringStroke, outerR, 1)
+
+			// Glowing accent inner core
+			innerR := 3.2 + 0.9*expand
+			if p.scrubbing {
+				innerR = 3.0
+			}
+			innerCol := pal.Accent
+			if pal.Dark {
+				innerCol = pal.AccentHover
+			}
+			painter.Fill(ui.Rect{X: tx - innerR, Y: cy - innerR, W: innerR * 2, H: innerR * 2}, innerCol, innerR)
 		}
 	})
 }
 
 func (p *Player) renderControlsRow(c *ui.Context, pal pureui.Palette) {
-	ui.Row(c).FillWidth().Grow(1).AlignItems(ui.Center).Gap(6).Children(func() {
-		pureui.IconButton(c, pureui.IconSkipBack, i18n.S("上一个", "Previous"), i18n.S("上一个视频 (PgUp / [)", "Previous video (PgUp / [)"), false, false, pal).
-			Disabled(len(p.items) <= 1).OnClick(p.Prev)
+	divCol := ui.RGBA(24, 24, 27, 0.12)
+	if pal.Dark {
+		divCol = ui.RGBA(255, 255, 255, 0.10)
+	}
+	ui.Row(c).FillWidth().Grow(1).AlignItems(ui.Center).Gap(4).Children(func() {
+		p.videoIconButton(c, pal, "ctl-prev", pureui.IconSkipBack, i18n.S("上一个", "Previous"), i18n.S("上一个视频 (PgUp / [)", "Previous video (PgUp / [)"), false, len(p.items) <= 1, p.Prev)
 
 		playIcon := pureui.IconPlay
 		playLabel := i18n.S("播放", "Play")
@@ -1356,8 +1592,7 @@ func (p *Player) renderControlsRow(c *ui.Context, pal pureui.Palette) {
 			playIcon = pureui.IconPause
 			playLabel = i18n.S("暂停", "Pause")
 		}
-		playBtn := ui.ButtonBase(c).Size(32, 32).Radius(16).Center().Label(playLabel).Tooltip(playLabel + " (Space)").
-			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.24)).
+		playBtn := ui.ButtonBase(c.Key("ctl-play")).Size(34, 34).Radius(17).Center().Label(playLabel).Tooltip(playLabel + " (Space)").
 			Transition(pureui.HoverTransition)
 		if playBtn.Pressed() {
 			playBtn.Background(pal.AccentPressed)
@@ -1366,15 +1601,16 @@ func (p *Player) renderControlsRow(c *ui.Context, pal pureui.Palette) {
 		} else {
 			playBtn.Gradient(pal.Accent, pal.AccentEnd, 135)
 		}
+		if !pureui.UseReducedEffects() {
+			playBtn.Shadow(0, 2, 10, 0, pal.Accent.Alpha(0.30))
+		}
 		playBtn.Children(func() {
 			ui.Icon(c, playIcon).Size(15, 15).TextColor(pal.AccentText)
 		})
 		playBtn.OnClick(p.TogglePlayPause)
 
-		pureui.IconButton(c, pureui.IconSkipForward, i18n.S("下一个", "Next"), i18n.S("下一个视频 (PgDn / ])", "Next video (PgDn / ])"), false, false, pal).
-			Disabled(len(p.items) <= 1).OnClick(p.Next)
-		pureui.IconButton(c, pureui.IconStepForward, i18n.S("逐帧步进", "Step Forward"), i18n.S("前进一帧 (.)", "Step forward one frame (.)"), false, false, pal).
-			OnClick(p.FrameStep)
+		p.videoIconButton(c, pal, "ctl-next", pureui.IconSkipForward, i18n.S("下一个", "Next"), i18n.S("下一个视频 (PgDn / ])", "Next video (PgDn / ])"), false, len(p.items) <= 1, p.Next)
+		p.videoIconButton(c, pal, "ctl-step", pureui.IconStepForward, i18n.S("逐帧步进", "Step Forward"), i18n.S("前进一帧 (.)", "Step forward one frame (.)"), false, false, p.FrameStep)
 
 		timeText := FormatDuration(p.pos) + " / " + FormatDuration(p.dur)
 		var metaParts []string
@@ -1389,36 +1625,33 @@ func (p *Player) renderControlsRow(c *ui.Context, pal pureui.Palette) {
 		ui.Row(c).Grow(1).FillHeight().AlignItems(ui.Center).Gap(8).DragWindow().Children(func() {
 			ui.Text(c, timeText).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.Text).Margin(0, 0, 0, 6).
 				ContentTransition(ui.ContentTransition{Numeric: true})
-			ui.Box(c).Size(1, 12).Background(ui.RGBA(255, 255, 255, 0.14)).Shrink(0)
+			ui.Box(c).Size(1, 12).Background(divCol).Shrink(0)
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				ui.Icon(c, pureui.IconFilm).Size(12, 12).TextColor(pal.TextMuted).Shrink(0)
-				ui.Text(c, strings.Join(metaParts, " · ")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted).Shrink(1).MinWidth(0)
+				ui.Text(c, strings.Join(metaParts, " · ")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.TextMuted).Shrink(1).MinWidth(0)
 			})
 			ui.Spacer(c)
 		})
 
-		pureui.IconButton(c, pureui.IconRepeat, i18n.S("循环播放", "Loop"), i18n.S("单视频循环 (L)", "Loop current video (L)"), p.loop, false, pal).
-			OnClick(p.ToggleLoop)
+		p.videoIconButton(c, pal, "ctl-loop", pureui.IconRepeat, i18n.S("循环播放", "Loop"), i18n.S("单视频循环 (L)", "Loop current video (L)"), p.loop, false, p.ToggleLoop)
 
-		spdBtn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(7).Center().
+		spdBtn := ui.ButtonBase(c.Key("ctl-speed")).Height(26).Padding(0, 8).Radius(6).Center().
 			Label(i18n.S("播放倍速", "Playback Speed")).Tooltip(i18n.S("点击切换倍速，右键选择，Backspace 重置 1×", "Click to cycle speed, right-click to choose, Backspace for 1×")).
-			Transition(pureui.HoverTransition)
+			Transition(pureui.FastHoverTransition)
 		spdBg := ui.Transparent
-		spdBorder := ui.Transparent
 		spdFg := pal.TextSecondary
 		if math.Abs(p.speed-1.0) > 0.05 {
 			spdBg = pal.AccentSoft
-			spdBorder = pal.AccentBorder
-			spdFg = pal.AccentHover
+			spdFg = pal.Accent
 		}
 		if spdBtn.Pressed() {
 			spdBg = pal.CardActive
+			spdFg = pal.Text
 		} else if spdBtn.Hovered() {
 			spdBg = pal.CardHover
-			spdBorder = pal.Border
 			spdFg = pal.Text
 		}
-		spdBtn.Background(spdBg).Border(1, spdBorder).Children(func() {
+		spdBtn.Background(spdBg).Children(func() {
 			ui.Text(c, formatSpeed(p.speed)).FontSize(11).FontWeight(600).SingleLine().TextColor(spdFg).
 				ContentTransition(ui.ContentTransition{Numeric: true})
 		})
@@ -1435,22 +1668,18 @@ func (p *Player) renderControlsRow(c *ui.Context, pal pureui.Palette) {
 		if p.muted || p.volume == 0 {
 			volIcon = pureui.IconVolumeX
 		}
-		pureui.IconButton(c, volIcon, i18n.S("静音", "Mute"), i18n.S("静音/取消静音 (M)", "Mute / Unmute (M)"), p.muted, false, pal).
-			OnClick(p.ToggleMute)
+		p.videoIconButton(c, pal, "ctl-mute", volIcon, i18n.S("静音", "Mute"), i18n.S("静音/取消静音 (M)", "Mute / Unmute (M)"), p.muted, false, p.ToggleMute)
 		p.renderVolumeBar(c, pal)
 
-		pureui.IconButton(c, pureui.IconFolder, i18n.S("打开视频", "Open Video"), i18n.S("打开视频文件 (O)", "Open video file (O)"), false, false, pal).
-			OnClick(p.pickFile)
+		p.videoIconButton(c, pal, "ctl-open", pureui.IconFolder, i18n.S("打开视频", "Open Video"), i18n.S("打开视频文件 (O)", "Open video file (O)"), false, false, p.pickFile)
 		if p.cb.OnOpenSettings != nil {
-			pureui.IconButton(c, pureui.IconSettings, i18n.S("PureVideo 设置", "PureVideo Settings"), i18n.S("打开解码内核与播放设置", "Open decoder & playback settings"), false, false, pal).
-				OnClick(p.cb.OnOpenSettings)
+			p.videoIconButton(c, pal, "ctl-settings", pureui.IconSettings, i18n.S("PureVideo 设置", "PureVideo Settings"), i18n.S("打开解码内核与播放设置", "Open decoder & playback settings"), false, false, p.cb.OnOpenSettings)
 		}
 		fsIcon := pureui.IconMaximize
 		if p.fullscreen {
 			fsIcon = pureui.IconMinimize
 		}
-		pureui.IconButton(c, fsIcon, i18n.S("全屏", "Fullscreen"), i18n.S("切换全屏 (F)", "Toggle fullscreen (F)"), p.fullscreen, false, pal).
-			OnClick(p.ToggleFullScreen)
+		p.videoIconButton(c, pal, "ctl-fs", fsIcon, i18n.S("全屏", "Fullscreen"), i18n.S("切换全屏 (F)", "Toggle fullscreen (F)"), p.fullscreen, false, p.ToggleFullScreen)
 	})
 }
 
@@ -1459,14 +1688,14 @@ func (p *Player) renderVolumeBar(c *ui.Context, pal pureui.Palette) {
 	if p.muted {
 		eff = 0
 	}
-	vbar := ui.Box(c).Size(68, 16).Cursor(ui.CursorPointer).Label(i18n.S("音量滑块", "Volume slider"))
+	vbar := ui.Box(c).Size(72, 18).Cursor(ui.CursorPointer).Label(i18n.S("音量滑块", "Volume slider"))
 	if bw := vbar.Bounds().W; bw > 0 {
 		p.volumeBarW = bw
 	}
 	vbar.HandleInput(func(ev ui.InputEvent) bool {
 		w := float64(p.volumeBarW)
 		if w <= 0 {
-			w = 68
+			w = 72
 		}
 		apply := func(x float32) {
 			f := clamp01(float64(x) / w)
@@ -1498,27 +1727,46 @@ func (p *Player) renderVolumeBar(c *ui.Context, pal pureui.Palette) {
 		if r.W > 0 {
 			p.volumeBarW = r.W
 		}
-		trackH := 3.5 + 2.0*vExpand
+		trackH := 3.5 + 1.5*vExpand
 		ty := r.Y + (r.H-trackH)/2
-		painter.Fill(ui.Rect{X: r.X, Y: ty, W: r.W, H: trackH}, ui.RGBA(255, 255, 255, 0.14+0.05*vExpand), trackH/2)
+		trackBg := ui.RGBA(24, 24, 27, 0.15+0.05*vExpand)
+		if pal.Dark {
+			trackBg = ui.RGBA(255, 255, 255, 0.16+0.06*vExpand)
+		}
+		painter.Fill(ui.Rect{X: r.X, Y: ty, W: r.W, H: trackH}, trackBg, trackH/2)
 		fillW := r.W * eff
 		if fillW > 0 {
 			painter.Fill(ui.Rect{X: r.X, Y: ty, W: fillW, H: trackH}, pal.Accent, trackH/2)
 		}
-		if vExpand > 0.02 {
-			thumb := 10 * vExpand
-			cx := r.X + fillW - thumb/2
-			if cx < r.X {
-				cx = r.X
-			}
-			if cx > r.X+r.W-thumb {
-				cx = r.X + r.W - thumb
-			}
-			cy := r.Y + (r.H-thumb)/2
-			halo := thumb + 4*vExpand
-			painter.Fill(ui.Rect{X: cx - (halo-thumb)/2, Y: cy - (halo-thumb)/2, W: halo, H: halo}, pal.Accent.Alpha(0.28*vExpand), halo/2)
-			painter.Fill(ui.Rect{X: cx, Y: cy, W: thumb, H: thumb}, ui.RGBA(255, 255, 255, vExpand), thumb/2)
+		cy := r.Y + r.H/2
+		outerR := 4.4 + 1.4*vExpand
+		tx := r.X + fillW
+		if tx < r.X+outerR {
+			tx = r.X + outerR
 		}
+		if tx > r.X+r.W-outerR {
+			tx = r.X + r.W - outerR
+		}
+		if vExpand > 0.02 {
+			glowR := 7.0 + 2.5*vExpand
+			painter.Fill(ui.Rect{X: tx - glowR, Y: cy - glowR, W: glowR * 2, H: glowR * 2}, pal.Accent.Alpha(0.26*vExpand), glowR)
+		}
+		ringFill := ui.RGB(255, 255, 255)
+		ringStroke := ui.RGBA(24, 24, 27, 0.14)
+		if pal.Dark {
+			ringFill = ui.RGB(50, 56, 68)
+			ringStroke = ui.RGBA(0, 0, 0, 0.28)
+		}
+		outerRect := ui.Rect{X: tx - outerR, Y: cy - outerR, W: outerR * 2, H: outerR * 2}
+		painter.Fill(outerRect, ringFill, outerR)
+		painter.Stroke(outerRect, ringStroke, outerR, 1)
+
+		innerR := 2.6 + 0.8*vExpand
+		innerCol := pal.Accent
+		if pal.Dark {
+			innerCol = pal.AccentHover
+		}
+		painter.Fill(ui.Rect{X: tx - innerR, Y: cy - innerR, W: innerR * 2, H: innerR * 2}, innerCol, innerR)
 	})
 }
 

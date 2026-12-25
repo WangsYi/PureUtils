@@ -76,11 +76,12 @@ func (v *Viewer) setZoomFromSlider(z float32) {
 		old = 1
 	}
 	// Preserve current viewport center anchor while scaling smoothly.
+	oldOff := v.targetOffset()
 	scaleRatio := z / old
 	v.fit = false
 	v.zoom = z
-	v.off.X *= scaleRatio
-	v.off.Y *= scaleRatio
+	v.off.X = oldOff.X * scaleRatio
+	v.off.Y = oldOff.Y * scaleRatio
 	v.clampZoomOffset(z, z < old)
 	v.showHUD()
 }
@@ -129,21 +130,21 @@ func chromeColorsFor(pal pureui.Palette) chromeColors {
 			textMuted:    ui.RGBA(230, 233, 240, 0.72),
 			iconFg:       ui.RGB(244, 246, 250),
 			iconDisabled: ui.RGBA(200, 206, 218, 0.34),
-			btnHover:     ui.RGBA(255, 255, 255, 0.11),
-			btnPressed:   ui.RGBA(255, 255, 255, 0.17),
-			pillBg:       ui.RGBA(255, 255, 255, 0.085),
-			pillBorder:   ui.RGBA(255, 255, 255, 0.13),
-			divider:      ui.RGBA(255, 255, 255, 0.16),
-			scrimStart:   ui.RGBA(14, 15, 19, 0.38),
+			btnHover:     ui.RGBA(255, 255, 255, 0.09),
+			btnPressed:   ui.RGBA(255, 255, 255, 0.14),
+			pillBg:       ui.RGBA(255, 255, 255, 0.065),
+			pillBorder:   ui.RGBA(255, 255, 255, 0.055),
+			divider:      ui.RGBA(255, 255, 255, 0.10),
+			scrimStart:   ui.RGBA(14, 15, 19, 0.36),
 			scrimEnd:     ui.RGBA(14, 15, 19, 0.0),
 			menuBg:       ui.RGBA(26, 28, 34, 0.94),
-			menuBorder:   ui.RGBA(255, 255, 255, 0.13),
-			menuHover:    ui.RGBA(255, 255, 255, 0.09),
-			menuPressed:  ui.RGBA(255, 255, 255, 0.14),
-			menuSep:      ui.RGBA(255, 255, 255, 0.09),
+			menuBorder:   ui.RGBA(255, 255, 255, 0.075),
+			menuHover:    ui.RGBA(255, 255, 255, 0.08),
+			menuPressed:  ui.RGBA(255, 255, 255, 0.13),
+			menuSep:      ui.RGBA(255, 255, 255, 0.065),
 			navBtnBg:     ui.RGBA(22, 24, 30, 0.56),
 			navBtnHover:  ui.RGBA(34, 38, 48, 0.82),
-			trackBg:      ui.RGBA(255, 255, 255, 0.24),
+			trackBg:      ui.RGBA(255, 255, 255, 0.22),
 		}
 	}
 	return chromeColors{
@@ -151,18 +152,18 @@ func chromeColorsFor(pal pureui.Palette) chromeColors {
 		textMuted:    ui.RGBA(24, 24, 27, 0.68),
 		iconFg:       ui.Hex("#1F2024"),
 		iconDisabled: ui.RGBA(24, 24, 27, 0.30),
-		btnHover:     ui.RGBA(24, 24, 27, 0.075),
-		btnPressed:   ui.RGBA(24, 24, 27, 0.12),
-		pillBg:       ui.RGBA(255, 255, 255, 0.72),
-		pillBorder:   ui.RGBA(24, 24, 27, 0.12),
-		divider:      ui.RGBA(24, 24, 27, 0.14),
-		scrimStart:   ui.RGBA(248, 249, 252, 0.52),
+		btnHover:     ui.RGBA(24, 24, 27, 0.065),
+		btnPressed:   ui.RGBA(24, 24, 27, 0.11),
+		pillBg:       ui.RGBA(255, 255, 255, 0.68),
+		pillBorder:   ui.RGBA(24, 24, 27, 0.075),
+		divider:      ui.RGBA(24, 24, 27, 0.11),
+		scrimStart:   ui.RGBA(248, 249, 252, 0.50),
 		scrimEnd:     ui.RGBA(248, 249, 252, 0.0),
 		menuBg:       ui.RGBA(252, 252, 254, 0.96),
-		menuBorder:   ui.RGBA(24, 24, 27, 0.11),
-		menuHover:    ui.RGBA(24, 24, 27, 0.06),
-		menuPressed:  ui.RGBA(24, 24, 27, 0.10),
-		menuSep:      ui.RGBA(24, 24, 27, 0.08),
+		menuBorder:   ui.RGBA(24, 24, 27, 0.085),
+		menuHover:    ui.RGBA(24, 24, 27, 0.055),
+		menuPressed:  ui.RGBA(24, 24, 27, 0.095),
+		menuSep:      ui.RGBA(24, 24, 27, 0.065),
 		navBtnBg:     ui.RGBA(255, 255, 255, 0.72),
 		navBtnHover:  ui.RGBA(255, 255, 255, 0.94),
 		trackBg:      ui.RGBA(24, 24, 27, 0.18),
@@ -190,7 +191,6 @@ func (v *Viewer) chromeIconButton(c *ui.Context, pal pureui.Palette, cc chromeCo
 	case active:
 		bg = pal.AccentSoft
 		fg = pal.Accent
-		btn.Border(1, pal.AccentBorder)
 	default:
 		hovered := v.elemHovered(btn)
 		if v.elemPressed(btn, hovered) {
@@ -226,7 +226,7 @@ func (v *Viewer) drawEmptyTitleBar(c *ui.Context, pal pureui.Palette) {
 			DragWindow().
 			Children(func() {
 				ui.Box(c).Size(20, 20).Radius(6).Gradient(pal.Accent, pal.AccentEnd, 135).
-					InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).Center().Shrink(0).Children(func() {
+					Center().Shrink(0).Children(func() {
 					ui.Icon(c, pureui.IconImage).Size(11, 11).TextColor(pal.AccentText)
 				})
 				ui.Text(c, "PureImage").FontSize(12).FontWeight(600).SingleLine().TextColor(pal.Text)
@@ -302,7 +302,7 @@ func (v *Viewer) drawTopBar(c *ui.Context, pal pureui.Palette, hudAlpha float32)
 						Tooltip(tr(lang, "openWith")).
 						Transition(pureui.HoverTransition)
 					if v.openWithOpen {
-						owBtn.Background(pal.AccentSoft).Border(1, pal.AccentBorder)
+						owBtn.Background(pal.AccentSoft).Border(0, ui.Transparent)
 					} else {
 						hovered := v.elemHovered(owBtn)
 						if v.elemPressed(owBtn, hovered) {
@@ -387,7 +387,6 @@ func (v *Viewer) drawNavArrows(c *ui.Context, pal pureui.Palette, hudAlpha float
 					Radius(10).
 					Center().
 					Background(cc.navBtnBg).
-					Border(1, cc.pillBorder).
 					Label(label).
 					Tooltip(label).
 					Transition(pureui.HoverTransition)
@@ -517,7 +516,7 @@ func (v *Viewer) drawBottomBar(c *ui.Context, pal pureui.Palette, hudAlpha float
 						Tooltip(tr(lang, "zoomPresets")).
 						Transition(pureui.HoverTransition)
 					if v.zoomMenuOpen {
-						zoomPill.Background(pal.AccentSoft).Border(1, pal.AccentBorder)
+						zoomPill.Background(pal.AccentSoft).Border(0, ui.Transparent)
 					} else {
 						hovered := v.elemHovered(zoomPill)
 						if v.elemPressed(zoomPill, hovered) {
@@ -702,11 +701,11 @@ func (v *Viewer) drawZoomSlider(c *ui.Context, pal pureui.Palette, cc chromeColo
 		if dragging {
 			outerR = 6.8
 		}
-		ringFill := ui.RGB(56, 62, 74)
-		ringStroke := ui.RGBA(255, 255, 255, 0.28)
+		ringFill := ui.RGB(52, 58, 70)
+		ringStroke := ui.RGBA(0, 0, 0, 0.28)
 		if !pal.Dark {
 			ringFill = ui.RGB(255, 255, 255)
-			ringStroke = ui.RGBA(24, 24, 27, 0.18)
+			ringStroke = ui.RGBA(24, 24, 27, 0.14)
 		}
 		outerRect := ui.Rect{X: thumbX - outerR, Y: cy - outerR, W: outerR * 2, H: outerR * 2}
 		p.Fill(outerRect, ringFill, outerR)

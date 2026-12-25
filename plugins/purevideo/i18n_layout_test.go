@@ -5,6 +5,8 @@ package purevideo
 import (
 	"bytes"
 	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -17,6 +19,30 @@ import (
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/i18n"
 )
+
+func compositeOverMicaBackdrop(fg *image.RGBA, dark bool) *image.RGBA {
+	b := fg.Bounds()
+	out := image.NewRGBA(b)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		ty := float64(y-b.Min.Y) / float64(max(1, b.Dy()-1))
+		for x := b.Min.X; x < b.Max.X; x++ {
+			tx := float64(x-b.Min.X) / float64(max(1, b.Dx()-1))
+			if dark {
+				r := uint8(24 + 14*tx + 6*ty)
+				g := uint8(28 + 16*tx + 8*ty)
+				bl := uint8(38 + 24*tx + 12*ty)
+				out.SetRGBA(x, y, color.RGBA{R: r, G: g, B: bl, A: 255})
+			} else {
+				r := uint8(232 + 12*(1-tx) + 6*(1-ty))
+				g := uint8(238 + 10*(1-tx) + 6*(1-ty))
+				bl := uint8(248 + 6*(1-tx))
+				out.SetRGBA(x, y, color.RGBA{R: r, G: g, B: bl, A: 255})
+			}
+		}
+	}
+	draw.Draw(out, b, fg, b.Min, draw.Over)
+	return out
+}
 
 func assertNonBlankFrame(t *testing.T, img *image.RGBA, shotName string) {
 	t.Helper()
@@ -38,7 +64,7 @@ func assertNonBlankFrame(t *testing.T, img *image.RGBA, shotName string) {
 	t.Errorf("%s: rendered frame appears completely blank/uniform (%+v)", shotName, first)
 }
 
-func checkLayoutBounds(t *testing.T, tt *ui.Tester, winW float32, shotName string, forbidHan bool) {
+func checkLayoutBounds(t *testing.T, tt *ui.Tester, winW float32, shotName string, forbidHan, dark, vibrant bool) {
 	t.Helper()
 	texts := tt.Texts()
 	if len(texts) == 0 {
@@ -73,8 +99,12 @@ func checkLayoutBounds(t *testing.T, tt *ui.Tester, winW float32, shotName strin
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		outImg := img
+		if vibrant {
+			outImg = compositeOverMicaBackdrop(img, dark)
+		}
 		var buf bytes.Buffer
-		if err := png.Encode(&buf, img); err != nil {
+		if err := png.Encode(&buf, outImg); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, shotName+".png"), buf.Bytes(), 0o644); err != nil {
@@ -83,9 +113,9 @@ func checkLayoutBounds(t *testing.T, tt *ui.Tester, winW float32, shotName strin
 	}
 }
 
-func checkEnglishVideoView(t *testing.T, tt *ui.Tester, winW float32, shotName string) {
+func checkEnglishVideoView(t *testing.T, tt *ui.Tester, winW float32, shotName string, dark, vibrant bool) {
 	t.Helper()
-	checkLayoutBounds(t, tt, winW, shotName, true)
+	checkLayoutBounds(t, tt, winW, shotName, true, dark, vibrant)
 }
 
 func TestEnglishPureVideoLayout(t *testing.T) {
@@ -121,39 +151,66 @@ func TestEnglishPureVideoLayout(t *testing.T) {
 	})
 	defer p.Shutdown()
 
-	const winW, winH = 960, 600
+	const winW, winH = 1080, 680
 	tt := ui.NewTester(p.View, winW, winH)
-	tt.SetDark(true)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	checkEnglishVideoView(t, tt, winW, "purevideo_empty")
-	tt.SetDark(false)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	checkEnglishVideoView(t, tt, winW, "")
+	tt.SetTitleBar(ui.TitleBar{Height: topBarDIP, Right: 138})
+
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		if vibrant {
+			checkEnglishVideoView(t, tt, winW, "purevideo_empty_dark", true, vibrant)
+		} else {
+			checkEnglishVideoView(t, tt, winW, "", true, vibrant)
+		}
+		tt.SetDark(false)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		if vibrant {
+			checkEnglishVideoView(t, tt, winW, "purevideo_empty_light", false, vibrant)
+		} else {
+			checkEnglishVideoView(t, tt, winW, "", false, vibrant)
+		}
+	}
 
 	p.Open(sample)
 	p.pos = 1*time.Minute + 12*time.Second
 	p.dur = 3*time.Minute + 45*time.Second
 	p.natW, p.natH = 3840, 2160
-	tt.SetDark(true)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	checkEnglishVideoView(t, tt, winW, "purevideo_playing")
-	tt.SetDark(false)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	checkEnglishVideoView(t, tt, winW, "")
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		if vibrant {
+			checkEnglishVideoView(t, tt, winW, "purevideo_playing_dark", true, vibrant)
+		} else {
+			checkEnglishVideoView(t, tt, winW, "", true, vibrant)
+		}
+		tt.SetDark(false)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		checkEnglishVideoView(t, tt, winW, "", false, vibrant)
+	}
 
 	p.setError("Unsupported codec or missing libmpv-2.dll")
-	tt.SetDark(true)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	checkEnglishVideoView(t, tt, winW, "purevideo_error")
-	tt.SetDark(false)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	checkEnglishVideoView(t, tt, winW, "")
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		if vibrant {
+			checkEnglishVideoView(t, tt, winW, "purevideo_error_dark", true, vibrant)
+		} else {
+			checkEnglishVideoView(t, tt, winW, "", true, vibrant)
+		}
+		tt.SetDark(false)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		checkEnglishVideoView(t, tt, winW, "", false, vibrant)
+	}
 }
 
 func TestChinesePureVideoLayout(t *testing.T) {
@@ -189,27 +246,43 @@ func TestChinesePureVideoLayout(t *testing.T) {
 	})
 	defer p.Shutdown()
 
-	const winW, winH = 960, 600
+	const winW, winH = 1080, 680
 	tt := ui.NewTester(p.View, winW, winH)
-	tt.SetDark(true)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	checkLayoutBounds(t, tt, winW, "purevideo_empty_zh", false)
-	tt.SetDark(false)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	checkLayoutBounds(t, tt, winW, "", false)
+	tt.SetTitleBar(ui.TitleBar{Height: topBarDIP, Right: 138})
+
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		if vibrant {
+			checkLayoutBounds(t, tt, winW, "purevideo_empty_zh", false, true, vibrant)
+		} else {
+			checkLayoutBounds(t, tt, winW, "", false, true, vibrant)
+		}
+		tt.SetDark(false)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		checkLayoutBounds(t, tt, winW, "", false, false, vibrant)
+	}
 
 	p.Open(sample)
 	p.pos = 1*time.Minute + 12*time.Second
 	p.dur = 3*time.Minute + 45*time.Second
 	p.natW, p.natH = 3840, 2160
-	tt.SetDark(true)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	checkLayoutBounds(t, tt, winW, "purevideo_playing_zh", false)
-	tt.SetDark(false)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	checkLayoutBounds(t, tt, winW, "", false)
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		if vibrant {
+			checkLayoutBounds(t, tt, winW, "purevideo_playing_zh", false, true, vibrant)
+		} else {
+			checkLayoutBounds(t, tt, winW, "", false, true, vibrant)
+		}
+		tt.SetDark(false)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		checkLayoutBounds(t, tt, winW, "", false, false, vibrant)
+	}
 }

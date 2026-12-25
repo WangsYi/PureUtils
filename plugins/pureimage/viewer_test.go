@@ -1058,18 +1058,20 @@ func TestViewerMouseWheelZoomPanAndPinch(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 
-	// 2. Loaded image: wheel zoom preserves cursor anchor & vertically centers oversized image.
+	// 2. Loaded image: wheel zoom always anchors to viewport center (ignoring cursor offset)
+	// and vertically centers oversized image.
 	v.Open(p1)
 	tt.Frame()
 	if !v.fit || v.bmp == nil {
 		t.Fatalf("expected fit=true and loaded bitmap, fit=%v bmp=%v", v.fit, v.bmp != nil)
 	}
 	fitZ := v.currentZoom()
-	oldCx := v.viewW/2 + v.off.X
-	oldCy := v.viewH/2 + v.off.Y
-	imgX0 := (320 - oldCx) / fitZ
-	imgY0 := (240 - oldCy) / fitZ
+	centerX, centerY := v.viewW/2, v.viewH/2
+	oldOff := v.targetOffset()
+	imgX0 := (centerX - (v.viewW/2 + oldOff.X)) / fitZ
+	imgY0 := (centerY - (v.viewH/2 + oldOff.Y)) / fitZ
 
+	// Wheel at an off-center cursor (320, 240): image must zoom around viewport center, NOT cursor.
 	tt.Wheel(320, 240, 0, -notch)
 	if v.fit {
 		t.Fatal("expected fit=false after wheel zoom in")
@@ -1078,12 +1080,13 @@ func TestViewerMouseWheelZoomPanAndPinch(t *testing.T) {
 	if math.Abs(float64(z1-fitZ*viewerZoomStep)) > 1e-3 {
 		t.Fatalf("wheel zoom in = %v, want %v", z1, fitZ*viewerZoomStep)
 	}
-	newCx := v.viewW/2 + v.off.X
-	newCy := v.viewH/2 + v.off.Y
-	imgX1 := (320 - newCx) / z1
-	imgY1 := (240 - newCy) / z1
+	if math.Abs(float64(v.off.X)) > 0.01 || math.Abs(float64(v.off.Y)) > 0.01 {
+		t.Fatalf("expected center-anchored wheel zoom from centered fit to keep off=(0,0), got %+v", v.off)
+	}
+	imgX1 := (centerX - (v.viewW/2 + v.off.X)) / z1
+	imgY1 := (centerY - (v.viewH/2 + v.off.Y)) / z1
 	if math.Abs(float64(imgX1-imgX0)) >= 0.01 || math.Abs(float64(imgY1-imgY0)) >= 0.01 {
-		t.Fatalf("cursor anchor drifted: before=(%.4f, %.4f) after=(%.4f, %.4f)", imgX0, imgY0, imgX1, imgY1)
+		t.Fatalf("viewport center anchor drifted: before=(%.4f, %.4f) after=(%.4f, %.4f)", imgX0, imgY0, imgX1, imgY1)
 	}
 
 	// Zoom past viewport height at center and confirm vertical centering (no y=0 clamp).
@@ -1140,19 +1143,19 @@ func TestViewerMouseWheelZoomPanAndPinch(t *testing.T) {
 		t.Fatal("expected fit=true after clicking fit button")
 	}
 
-	// 4. Touchpad pinch-to-zoom around cursor.
+	// 4. Touchpad pinch-to-zoom also anchors to viewport center (ignoring off-center cursor).
 	baseZ := v.currentZoom()
-	pinchX0 := (600 - (v.viewW/2 + v.off.X)) / baseZ
-	pinchY0 := (300 - (v.viewH/2 + v.off.Y)) / baseZ
+	pinchX0 := (centerX - (v.viewW/2 + v.off.X)) / baseZ
+	pinchY0 := (centerY - (v.viewH/2 + v.off.Y)) / baseZ
 	tt.Pinch(600, 300, 1.5)
 	pinchedZ := v.currentZoom()
 	if v.fit || math.Abs(float64(pinchedZ-baseZ*1.5)) > 1e-3 {
 		t.Fatalf("pinch zoom = %v, want %v (fit=%v)", pinchedZ, baseZ*1.5, v.fit)
 	}
-	pinchX1 := (600 - (v.viewW/2 + v.off.X)) / pinchedZ
-	pinchY1 := (300 - (v.viewH/2 + v.off.Y)) / pinchedZ
+	pinchX1 := (centerX - (v.viewW/2 + v.off.X)) / pinchedZ
+	pinchY1 := (centerY - (v.viewH/2 + v.off.Y)) / pinchedZ
 	if math.Abs(float64(pinchX1-pinchX0)) >= 0.01 || math.Abs(float64(pinchY1-pinchY0)) >= 0.01 {
-		t.Fatalf("pinch anchor drifted: before=(%.4f, %.4f) after=(%.4f, %.4f)", pinchX0, pinchY0, pinchX1, pinchY1)
+		t.Fatalf("pinch viewport-center anchor drifted: before=(%.4f, %.4f) after=(%.4f, %.4f)", pinchX0, pinchY0, pinchX1, pinchY1)
 	}
 
 	// 5. WheelZoom=false mode switches images (discrete & precision accumulator) + Ctrl+Wheel overrides.
@@ -1258,8 +1261,16 @@ func TestViewerZoomSnapAndOffsetClamp(t *testing.T) {
 	}
 	v.fullscreen = false
 
-	// Zoom in from corner (50, 50) several steps: offset stays clamped (no black void past edge).
-	for range 12 {
+	// Zoom in with cursor at corner (50, 50): stays strictly centered (off == 0) from fit.
+	for range 6 {
+		v.zoomAt(50, 50, viewerZoomStep)
+	}
+	if v.off != (ui.Point{}) {
+		t.Fatalf("expected center-anchored zoom from fit to keep off=(0,0), got %+v", v.off)
+	}
+	// Pan off-center while zoomed in, then zoom further: offset scales cleanly and stays clamped (no black void past edge).
+	v.off = ui.Point{X: 350, Y: -260}
+	for range 8 {
 		v.zoomAt(50, 50, viewerZoomStep)
 	}
 	dw, dh := v.displayDims()
