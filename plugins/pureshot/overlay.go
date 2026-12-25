@@ -442,8 +442,7 @@ func (s *captureSession) guidePill(c *ui.Context, pal pureui.Palette) {
 	ui.Row(c).Absolute().Top(mon.Y + 16).Left(mon.X).Width(mon.W).Justify(ui.Center).PassThrough().Children(func() {
 		pillRow := ui.Row(c).Padding(7, 14).Gap(8).Radius(999).AlignItems(ui.Center).
 			Material(pureui.HudGlass(pal.HudTint)).
-			Border(1, pal.HudBorder).
-			InsetShadow(0, 1, 0, 0, pal.HudHighlight)
+			Border(1, ui.RGBA(0, 0, 0, 0.28))
 		if !pureui.UseReducedEffects() {
 			pillRow.Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.42))
 		}
@@ -1738,8 +1737,7 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 	dock := ui.Column(c.Key("shot-toolbar-dock")).Absolute().Left(left).Top(top).MaxWidth(maxDockW).
 		Padding(8, 10).Gap(7).Radius(16).
 		Material(pureui.HudGlass(pal.HudTint)).
-		Border(1, pal.HudBorder).
-		InsetShadow(0, 1, 0, 0, pal.HudHighlight).
+		Border(1, ui.RGBA(0, 0, 0, 0.28)).
 		Transition(ui.ElementTransition{
 			Colors:   true,
 			Enter:    &ui.Motion{Y: 6, Scale: 0.97},
@@ -1801,7 +1799,6 @@ func (s *captureSession) toolbar(c *ui.Context, pal pureui.Palette) {
 				defLabel := captureActionLabel(s.plugin.Config().Capture.DefaultAction)
 				doneBtn := ui.ButtonBase(c).Size(30, 28).Radius(8).Center().
 					Label(i18n.S("完成", "Done")).Tooltip(i18n.F("完成截图 · %s (双击 / Enter)", "Finish capture · %s (Double-click / Enter)", defLabel)).
-					InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).
 					Transition(pureui.HoverTransition)
 				if !pureui.UseReducedEffects() {
 					doneBtn.Shadow(0, 3, 10, 0, ui.RGBA(59, 130, 246, 0.42))
@@ -1975,8 +1972,7 @@ func (s *captureSession) textEditor(c *ui.Context, pal pureui.Palette) {
 	borderCol := ui.RGBA(s.color.R(), s.color.G(), s.color.B(), 0.85)
 	editorCard := ui.Column(c).Absolute().Left(x).Top(y).Width(w).Padding(11).Gap(9).Radius(12).
 		Material(pureui.HudGlass(ui.RGBA(16, 19, 27, 0.94))).
-		Border(1.5, borderCol).
-		InsetShadow(0, 1, 0, 0, pal.HudHighlight)
+		Border(1.5, borderCol)
 	if !pureui.UseReducedEffects() {
 		editorCard.Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.52))
 	}

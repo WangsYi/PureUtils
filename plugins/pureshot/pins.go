@@ -532,7 +532,7 @@ func (p *pinWindow) view(c *ui.Context) {
 				col := p.plugin.Config().Pins.BorderColor
 				painter.Stroke(r, ui.RGBA(col.R(), col.G(), col.B(), float32(col.A())/255), 0, float32(border))
 			} else {
-				painter.Stroke(r, pal.BorderStrong, 0, 1)
+				painter.Stroke(r, winUICardBorder(pal), 0, 1)
 			}
 		} else {
 			painter.Fill(r, ui.RGB(0, 0, 0), 0)
@@ -863,8 +863,7 @@ func (p *pinWindow) hudView(c *ui.Context) {
 
 	row := ui.Row(c.Key("pin-hud-pill")).Fill().Padding(4, 6).Gap(4).Radius(999).AlignItems(ui.Center).
 		Background(ui.RGBA(16, 19, 27, 0.94)).
-		Border(1, pal.HudBorder).
-		InsetShadow(0, 1, 0, 0, pal.HudHighlight).
+		Border(1, winUICardBorder(pal)).
 		Transition(pinHUDFadeTransition)
 	hovered := row.Hovered()
 	if hovered != p.hudHovered {
@@ -872,7 +871,7 @@ func (p *pinWindow) hudView(c *ui.Context) {
 		p.scheduleHUDSync()
 	}
 	if hovered {
-		row.Background(ui.RGBA(20, 24, 34, 0.96)).Border(1, ui.RGBA(255, 255, 255, 0.22))
+		row.Background(ui.RGBA(20, 24, 34, 0.96))
 	}
 
 	row.Children(func() {
@@ -1031,6 +1030,16 @@ func boolFloat(b bool) float32 {
 		return 1
 	}
 	return 0
+}
+
+func winUICardBorder(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		if pal.Vibrant {
+			return ui.RGBA(0, 0, 0, 0.22)
+		}
+		return ui.RGBA(0, 0, 0, 0.36)
+	}
+	return ui.RGBA(0, 0, 0, 0.06)
 }
 
 func (p *pinWindow) imageBaseSize() (float64, float64) {
@@ -1335,11 +1344,11 @@ func (p *pinWindow) handleInput(ev ui.InputEvent) bool {
 			return true
 		}
 		factor := pinWheelZoomFactor(float64(ev.DY))
-		p.zoomByAt(factor, float64(ev.X), float64(ev.Y))
+		p.zoomBy(factor)
 		return true
 	case ui.InputZoom:
 		if ev.Scale > 0 && ev.Scale != 1 {
-			p.zoomByAt(float64(ev.Scale), float64(ev.X), float64(ev.Y))
+			p.zoomBy(float64(ev.Scale))
 			return true
 		}
 		return false
@@ -1415,7 +1424,7 @@ func computePinZoomBounds(baseX, baseY float64, oldW, oldH, newW, newH int, anch
 	return idealX, idealY, out
 }
 
-func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
+func (p *pinWindow) zoomByAt(factor, _, _ float64) {
 	if factor <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
 		return
 	}
@@ -1426,12 +1435,8 @@ func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 			oldZ = 1
 		}
 		oldW, oldH := max(p.width, 1), max(p.height, 1)
-		if anchorX < 0 || anchorX > float64(oldW) {
-			anchorX = float64(oldW) / 2
-		}
-		if anchorY < 0 || anchorY > float64(oldH) {
-			anchorY = float64(oldH) / 2
-		}
+		centerX := float64(oldW) / 2
+		centerY := float64(oldH) / 2
 		nextZ := math.Max(0.5, math.Min(3.0, oldZ*factor))
 		nextZ = snapPinZoom(oldZ, nextZ)
 		p.zoom = nextZ
@@ -1440,7 +1445,7 @@ func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 		bw, bh := max(p.baseW, 180), max(p.baseH, 64)
 		w := max(120, int(math.Round(float64(bw)*nextZ)))
 		h := max(48, int(math.Round(float64(bh)*nextZ)))
-		p.setBoundsSizeAnchored(w, h, oldW, oldH, anchorX, anchorY, oldZ, nextZ)
+		p.setBoundsSizeAnchored(w, h, oldW, oldH, centerX, centerY, oldZ, nextZ)
 		return
 	}
 	if p.natW <= 0 || p.natH <= 0 {
@@ -1450,30 +1455,22 @@ func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 		return
 	}
 
+	// Strictly center-anchored zoom (matching Microsoft Photos & PureImage):
+	// always anchor around the pin window's center regardless of cursor position.
 	oldZ := p.currentImageZoom()
 	baseW, baseH := p.imageBaseSize()
 	oldSW, oldSH := baseW*oldZ, baseH*oldZ
 	oldW, oldH := float64(max(p.width, 1)), float64(max(p.height, 1))
+	centerX := oldW / 2
+	centerY := oldH / 2
 
-	if anchorX < 0 || anchorX > oldW {
-		anchorX = oldW / 2
+	normX := 0.5
+	if oldSW > oldW+0.5 {
+		normX = (p.panX + centerX) / math.Max(oldSW, 1)
 	}
-	if anchorY < 0 || anchorY > oldH {
-		anchorY = oldH / 2
-	}
-
-	var normX, normY float64
-	if oldSW <= oldW+0.5 {
-		padX := (oldW - oldSW) / 2
-		normX = (anchorX - padX) / math.Max(oldSW, 1)
-	} else {
-		normX = (p.panX + anchorX) / math.Max(oldSW, 1)
-	}
-	if oldSH <= oldH+0.5 {
-		padY := (oldH - oldSH) / 2
-		normY = (anchorY - padY) / math.Max(oldSH, 1)
-	} else {
-		normY = (p.panY + anchorY) / math.Max(oldSH, 1)
+	normY := 0.5
+	if oldSH > oldH+0.5 {
+		normY = (p.panY + centerY) / math.Max(oldSH, 1)
 	}
 	normX = math.Max(0, math.Min(1, normX))
 	normY = math.Max(0, math.Min(1, normY))
@@ -1493,19 +1490,19 @@ func (p *pinWindow) zoomByAt(factor, anchorX, anchorY float64) {
 	newH := max(48, min(maxWinH, int(math.Round(baseH*nextZ))))
 	nextSW, nextSH := baseW*nextZ, baseH*nextZ
 
-	newAnchorX := anchorX / oldW * float64(newW)
-	newAnchorY := anchorY / oldH * float64(newH)
+	newCenterX := float64(newW) / 2
+	newCenterY := float64(newH) / 2
 
 	p.zoom = nextZ
 	p.targetZoom = nextZ
-	p.zoomAnchorX = newAnchorX
-	p.zoomAnchorY = newAnchorY
+	p.zoomAnchorX = newCenterX
+	p.zoomAnchorY = newCenterY
 	p.zoomNormX = normX
 	p.zoomNormY = normY
 	p.zoomAnimActive = math.Abs(p.displayZoom-p.targetZoom) > 1e-4
-	p.setBoundsSizeAnchored(newW, newH, int(oldW), int(oldH), anchorX, anchorY, oldZ, nextZ)
-	p.panX = normX*nextSW - newAnchorX
-	p.panY = normY*nextSH - newAnchorY
+	p.setBoundsSizeAnchored(newW, newH, int(oldW), int(oldH), centerX, centerY, oldZ, nextZ)
+	p.panX = normX*nextSW - newCenterX
+	p.panY = normY*nextSH - newCenterY
 	p.clampPan()
 	if !p.zoomAnimActive {
 		p.displayPanX = p.panX

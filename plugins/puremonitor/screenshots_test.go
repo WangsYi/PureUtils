@@ -21,8 +21,10 @@ import (
 )
 
 func TestGeneratePureMonitorScreenshots(t *testing.T) {
-	if os.Getenv("PUREUTILS_GEN_SHOTS") != "1" {
-		t.Skip("set PUREUTILS_GEN_SHOTS=1 to regenerate documentation screenshots")
+	genDocs := os.Getenv("PUREUTILS_GEN_SHOTS") == "1"
+	winuiDir := os.Getenv("PUREUTILS_WINUI_SHOT_DIR")
+	if !genDocs && winuiDir == "" {
+		t.Skip("set PUREUTILS_GEN_SHOTS=1 or PUREUTILS_WINUI_SHOT_DIR to generate screenshots")
 	}
 
 	prevPref, prevLang := i18n.Preference(), i18n.Current()
@@ -66,21 +68,43 @@ func TestGeneratePureMonitorScreenshots(t *testing.T) {
 
 	dash := p.Dashboard()
 	dash.SetTab(0)
-	tt := ui.NewTester(dash.View, 920, 620)
-	tt.SetDark(true)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
+	if genDocs {
+		tt := ui.NewTester(dash.View, 920, 620)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
 
-	out := filepath.Join("..", "..", "docs", "screenshots", "monitor.png")
-	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-		t.Fatal(err)
+		out := filepath.Join("..", "..", "docs", "screenshots", "monitor.png")
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(out, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, tt.Image()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(out, buf.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
+
+	if winuiDir != "" {
+		vt := ui.NewTester(dash.View, 920, 660)
+		vt.SetVibrancy(true)
+		vt.SetTitleBar(ui.TitleBar{Height: 40, Right: 138})
+		vt.SetDark(true)
+		vt.Frame()
+		vt.Advance(500 * time.Millisecond)
+		comp := compositeOverMicaBackdrop(vt.Image(), true)
+		var pbuf bytes.Buffer
+		if err := png.Encode(&pbuf, comp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(winuiDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(winuiDir, "winui_puremonitor_dark.png"), pbuf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if prevDir := os.Getenv("PUREUTILS_PM_PREVIEW_DIR"); prevDir != "" {

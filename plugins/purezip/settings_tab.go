@@ -223,7 +223,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			ctxBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).
 				Label(i18n.S("注册右键菜单", "Register Context Menu")).
 				Tooltip(i18n.S("添加资源管理器级联压缩/解压菜单", "Add Explorer context menu submenu")).
-				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+				Background(pal.ControlBg).Border(1, winUICardBorder(pal)).Transition(pureui.HoverTransition)
 			ctxBtn.Children(func() {
 				ui.Icon(c, pureui.IconPlus).Size(13, 13).TextColor(pal.TextSecondary)
 				ui.Text(c, i18n.S("注册右键菜单", "Register")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
@@ -263,7 +263,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			assocBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).
 				Label(i18n.S("加入“打开方式”列表", "Add to Open With List")).
 				Tooltip(i18n.S("将 13 种压缩格式加入系统打开方式", "Add 13 archive formats to Windows Open With")).
-				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+				Background(pal.ControlBg).Border(1, winUICardBorder(pal)).Transition(pureui.HoverTransition)
 			assocBtn.Children(func() {
 				ui.Icon(c, pureui.IconPlus).Size(13, 13).TextColor(pal.TextSecondary)
 				ui.Text(c, i18n.S("注册打开方式", "Register")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)

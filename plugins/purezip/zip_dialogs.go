@@ -190,8 +190,7 @@ func dialogFooter(c *ui.Context, pal pureui.Palette, left string, errText string
 
 func dialogHeader(c *ui.Context, pal pureui.Palette, icon *ui.SVG, title, sub string) {
 	ui.Row(c).Padding(16, 20, 12, 20).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(40, 40).Radius(11).Gradient(ui.Hex("#FBBF24"), ui.Hex("#EA580C"), 160).Center().Shrink(0).
-			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.28)).Children(func() {
+		ui.Box(c).Size(40, 40).Radius(11).Gradient(ui.Hex("#FBBF24"), ui.Hex("#EA580C"), 160).Center().Shrink(0).Children(func() {
 			ui.Icon(c, icon).Size(20, 20).TextColor(ui.Hex("#FFFFFF"))
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {

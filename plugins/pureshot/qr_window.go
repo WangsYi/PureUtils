@@ -302,7 +302,7 @@ func (w *qrWindow) view(c *ui.Context) {
 		ui.Row(c).Grow(1).MinHeight(0).FillWidth().Padding(10, 14, 8, 14).Gap(10).Children(func() {
 			if w.showPreview && w.previewBitmap != nil && winW >= 580 {
 				ui.Column(c.Key("qr-preview")).Width(216).FillHeight().Shrink(0).Padding(8).Gap(6).Radius(10).
-					Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+					Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 					Transition(ui.ElementTransition{
 						Enter:    &ui.Motion{X: -10, Collapse: true},
 						Exit:     &ui.Motion{X: -10, Collapse: true},
@@ -326,7 +326,7 @@ func (w *qrWindow) view(c *ui.Context) {
 				switch {
 				case w.loading:
 					ui.Column(c.Key("qr-loading")).Grow(1).MinHeight(0).FillWidth().Center().Gap(10).Radius(10).
-						Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+						Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 						Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).
 						Children(func() {
 							ui.Spinner(c).Label(i18n.S("正在扫描", "Scanning"))
@@ -336,16 +336,16 @@ func (w *qrWindow) view(c *ui.Context) {
 
 				case w.errMsg != "":
 					ui.Column(c.Key("qr-error")).Grow(1).MinHeight(0).FillWidth().Center().Padding(20).Gap(12).Radius(10).
-						Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+						Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 						Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).
 						Children(func() {
 							ui.Icon(c, pureui.IconAlertCircle).Size(24, 24).TextColor(pal.Warning)
 							ui.Text(c, w.errMsg).FontSize(12.5).LineHeight(1.45).TextAlign(ui.Center).
 								MaxWidth(360).TextColor(pal.Text)
 							retryBtn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(7).Gap(5).AlignItems(ui.Center).
-								Label(i18n.S("重试", "Retry")).Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+								Label(i18n.S("重试", "Retry")).Background(pal.ControlBg).Border(1, winUICardBorder(pal)).Transition(pureui.HoverTransition)
 							if retryBtn.Hovered() {
-								retryBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
+								retryBtn.Background(pal.CardHover)
 							}
 							retryBtn.Children(func() {
 								ui.Icon(c, pureui.IconRefreshCw).Size(13, 13).TextColor(pal.TextSecondary)
@@ -356,7 +356,7 @@ func (w *qrWindow) view(c *ui.Context) {
 
 				case len(w.results) == 0:
 					ui.Column(c.Key("qr-empty")).Grow(1).MinHeight(0).FillWidth().Center().Padding(20).Gap(10).Radius(10).
-						Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+						Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 						Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).
 						Children(func() {
 							ui.Icon(c, pureui.IconQRCode).Size(28, 28).TextColor(pal.TextMuted)
@@ -429,7 +429,7 @@ func (w *qrWindow) view(c *ui.Context) {
 
 func (w *qrWindow) resultCard(c *ui.Context, pal pureui.Palette, idx int, res qr.Result) {
 	ui.Column(c).FillWidth().Padding(12).Gap(8).Radius(10).
-		Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+		Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 		Children(func() {
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 				if len(w.results) > 1 {
@@ -458,7 +458,7 @@ func (w *qrWindow) resultCard(c *ui.Context, pal pureui.Palette, idx int, res qr
 					OnClick(func() { w.copyText(res.Text, idx, false) })
 			})
 
-			ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(pal.BgInset).Border(1, pal.Border).Children(func() {
+			ui.Box(c).FillWidth().Padding(10, 12).Radius(8).Background(pal.BgInset).Children(func() {
 				ui.Text(c, res.Text).FontSize(12.5).LineHeight(1.5).TextColor(pal.Text)
 			})
 		})

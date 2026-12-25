@@ -102,7 +102,7 @@ func (v *settingsTabView) downloadEngine() {
 
 func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 	ui.Row(c).FillWidth().Padding(8, 12).Gap(8).Radius(10).AlignItems(ui.Center).
-		Background(pal.WarningSoft).Border(1, pal.Warning.Alpha(0.32)).Children(func() {
+		Background(pal.WarningSoft).Children(func() {
 		pureui.PillBadge(c, i18n.S("测试", "Beta"), pal.Warning, pal.WarningSoft)
 		ui.Text(c, i18n.S("测试阶段，部分场景仍在完善中", "Beta — compatibility is still evolving")).
 			FontSize(11.5).TextColor(pal.TextSecondary).Grow(1).MinWidth(0).
@@ -115,13 +115,13 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 				for _, p := range engine.AllPresets() {
 					pID := p.ID
 					selected := v.draft.DefaultPreset == pID
-					btn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(8).Center().Label(p.Title()).Tooltip(p.Summary())
+					btn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(8).Center().Label(p.Title()).Tooltip(p.Summary()).Transition(pureui.HoverTransition)
 					if selected {
-						btn.Background(pal.AccentSoft).Border(1, pal.Accent)
+						btn.Background(pal.AccentSoft)
 					} else if btn.Hovered() {
-						btn.Background(pal.CardHover).Border(1, pal.Border)
+						btn.Background(pal.CardHover)
 					} else {
-						btn.Background(pal.CardBg).Border(1, pal.Border)
+						btn.Background(pal.CardBg).Border(1, winUICardBorder(pal))
 					}
 					fg := pal.Text
 					if selected {

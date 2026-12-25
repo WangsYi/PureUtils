@@ -1356,7 +1356,7 @@ func (s *recordSession) view(c *ui.Context) {
 	}
 
 	shell := ui.Column(c).Fill().Radius(shellRadius).Background(shellBg).
-		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip()
+		Border(1, winUICardBorder(pal)).Clip()
 
 	shell.Children(func() {
 		switch st {
@@ -1413,7 +1413,7 @@ func (s *recordSession) renderReadyDock(
 		// Target source chip (region / window / monitor)
 		s.renderSourceChip(c, pal, mode, gamePicker, drawer == drawerWindows, rect, winTitle)
 
-		ui.Box(c).Padding(2, 6).Radius(5).Background(pal.WarningSoft).Border(1, pal.Warning.Alpha(0.32)).Shrink(0).Children(func() {
+		ui.Box(c).Padding(2, 6).Radius(5).Background(pal.WarningSoft).Shrink(0).Children(func() {
 			ui.Text(c, i18n.S("测试", "Beta")).FontSize(9.5).FontWeight(700).SingleLine().TextColor(pal.Warning)
 		})
 
@@ -1548,21 +1548,22 @@ func (s *recordSession) renderSourceChip(
 		MaxWidth(156).Shrink(1).MinWidth(80).
 		Label(i18n.S("切换录制目标", "Switch Target")).Tooltip(tip).Transition(pureui.HoverTransition)
 	bg := pal.ControlBg
-	border := pal.Border
 	fg := pal.Text
 	iconFg := pal.Accent
 	switch {
 	case active:
-		bg = pal.AccentSoft
-		border = pal.AccentBorder
+		bg = winUIActiveFill(pal)
 		fg = pal.Accent
+		b.Background(bg)
 	case b.Pressed():
-		bg = pal.CardActive
+		bg = winUIActiveFill(pal)
+		b.Background(bg).Border(1, winUICardBorder(pal))
 	case b.Hovered():
 		bg = pal.CardHover
-		border = pal.BorderStrong
+		b.Background(bg).Border(1, winUICardBorder(pal))
+	default:
+		b.Background(bg).Border(1, winUICardBorder(pal))
 	}
-	b.Background(bg).Border(1, border)
 	b.Children(func() {
 		ui.Icon(c, icon).Size(14, 14).TextColor(iconFg).Shrink(0)
 		ui.Text(c, text).FontSize(11.5).FontWeight(500).SingleLine().TextColor(fg).Shrink(1).MinWidth(0)
@@ -1596,20 +1597,21 @@ func (s *recordSession) renderPresetChip(c *ui.Context, pal pureui.Palette, pres
 		Transition(pureui.HoverTransition)
 
 	bg := pal.ControlBg
-	border := pal.Border
 	fg := pal.Text
 	switch {
 	case active:
-		bg = pal.AccentSoft
-		border = pal.AccentBorder
+		bg = winUIActiveFill(pal)
 		fg = pal.Accent
+		b.Background(bg)
 	case b.Pressed():
-		bg = pal.CardActive
+		bg = winUIActiveFill(pal)
+		b.Background(bg).Border(1, winUICardBorder(pal))
 	case b.Hovered():
 		bg = pal.CardHover
-		border = pal.BorderStrong
+		b.Background(bg).Border(1, winUICardBorder(pal))
+	default:
+		b.Background(bg).Border(1, winUICardBorder(pal))
 	}
-	b.Background(bg).Border(1, border)
 
 	fmtLabel := "MP4"
 	fmtFg, fmtBg := pal.Accent, pal.AccentSoft
@@ -1638,7 +1640,6 @@ func (s *recordSession) renderRecordCTA(c *ui.Context, pal pureui.Palette) {
 	btn := ui.ButtonBase(c).Height(34).Padding(0, 14).Radius(17).Gap(7).Center().Shrink(0).
 		Label(i18n.S("开始录制", "Start Recording")).
 		Tooltip(i18n.S("开始录制 (Enter)", "Start recording (Enter)")).
-		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).
 		Shadow(0, 3, 12, 0, ui.RGBA(239, 68, 68, 0.36)).
 		Transition(pureui.HoverTransition)
 
@@ -1670,24 +1671,25 @@ func (s *recordSession) renderPreparingCTA(c *ui.Context, pal pureui.Palette, pe
 		Transition(pureui.HoverTransition)
 
 	bg := pal.ControlBg
-	border := pal.Border
 	fg := pal.TextSecondary
 	dot := pal.Danger.Alpha(0.72)
 	switch {
 	case pendingStart:
 		bg = pal.AccentSoft
-		border = pal.AccentBorder
 		fg = pal.Accent
 		dot = pal.Accent
+		btn.Background(bg)
 	case btn.Pressed():
-		bg = pal.CardActive
+		bg = winUIActiveFill(pal)
 		fg = pal.Text
+		btn.Background(bg).Border(1, winUICardBorder(pal))
 	case btn.Hovered():
 		bg = pal.CardHover
-		border = pal.BorderStrong
 		fg = pal.Text
+		btn.Background(bg).Border(1, winUICardBorder(pal))
+	default:
+		btn.Background(bg).Border(1, winUICardBorder(pal))
 	}
-	btn.Background(bg).Border(1, border)
 	btn.Children(func() {
 		ui.Box(c).Size(8, 8).Radius(4).Background(dot)
 		ui.Text(c, lbl).FontSize(11.5).FontWeight(600).SingleLine().TextColor(fg)
@@ -1711,11 +1713,10 @@ func (s *recordSession) renderGetEngineCTA(c *ui.Context, pal pureui.Palette, do
 		Disabled(downloading).
 		Label(lbl).
 		Tooltip(i18n.S("下载原生录屏引擎 (purerecord_engine.dll)", "Download native recorder engine (purerecord_engine.dll)")).
-		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22)).
 		Transition(pureui.HoverTransition)
 
 	if downloading {
-		btn.Background(pal.ControlBg).Border(1, pal.Border)
+		btn.Background(pal.ControlBg).Border(1, winUICardBorder(pal))
 	} else if btn.Pressed() {
 		btn.Background(pal.AccentPressed)
 	} else if btn.Hovered() {
@@ -1760,19 +1761,16 @@ func (s *recordSession) renderPresetDrawer(c *ui.Context, pal pureui.Palette, cu
 
 				row := ui.ButtonBase(c.Key("preset-"+pID)).FillWidth().Height(40).Padding(0, 10).Radius(8).Gap(10).AlignItems(ui.Center).
 					Label(p.Title()).Transition(pureui.HoverTransition)
-				bg := pal.CardBg
-				border := pal.Border
 				switch {
 				case selected:
-					bg = pal.AccentSoft
-					border = pal.AccentBorder
+					row.Background(winUIActiveFill(pal))
 				case row.Pressed():
-					bg = pal.CardActive
+					row.Background(winUIActiveFill(pal))
 				case row.Hovered():
-					bg = pal.CardHover
-					border = pal.BorderStrong
+					row.Background(pal.CardHover)
+				default:
+					row.Background(pal.CardBg).Border(1, winUICardBorder(pal))
 				}
-				row.Background(bg).Border(1, border)
 
 				row.Children(func() {
 					ui.Box(c).Size(3, 18).Shrink(0).Center().Children(func() {
@@ -1821,11 +1819,11 @@ func (s *recordSession) renderWindowDrawer(
 					Label(i18n.S("刷新", "Refresh")).Transition(pureui.HoverTransition)
 				bg := pal.ControlBg
 				if refBtn.Pressed() {
-					bg = pal.CardActive
+					bg = winUIActiveFill(pal)
 				} else if refBtn.Hovered() {
 					bg = pal.CardHover
 				}
-				refBtn.Background(bg).Border(1, pal.Border)
+				refBtn.Background(bg).Border(1, winUICardBorder(pal))
 				refBtn.Children(func() {
 					ui.Icon(c, pureui.IconRotateCcw).Size(11, 11).TextColor(pal.TextSecondary)
 					ui.Text(c, i18n.S("刷新", "Refresh")).FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextSecondary)
@@ -1834,7 +1832,7 @@ func (s *recordSession) renderWindowDrawer(
 			})
 
 			if len(wins) == 0 {
-				ui.Box(c).FillWidth().Padding(12).Radius(8).Background(pal.CardBg).Border(1, pal.Border).Children(func() {
+				ui.Box(c).FillWidth().Padding(12).Radius(8).Background(pal.CardBg).Border(1, winUICardBorder(pal)).Children(func() {
 					ui.Text(c, i18n.S("未发现可见窗口，点击刷新或切回桌面窗口重试", "No capturable windows found. Switch to a window and click Refresh.")).
 						FontSize(11).TextColor(pal.TextMuted)
 				})
@@ -1853,19 +1851,16 @@ func (s *recordSession) renderWindowDrawer(
 
 					row := ui.ButtonBase(c.Key(fmt.Sprintf("win-%d", i))).FillWidth().Height(36).Padding(0, 10).Radius(8).Gap(8).AlignItems(ui.Center).
 						Label(title).Transition(pureui.HoverTransition)
-					bg := pal.CardBg
-					border := pal.Border
 					switch {
 					case selected:
-						bg = pal.AccentSoft
-						border = pal.AccentBorder
+						row.Background(winUIActiveFill(pal))
 					case row.Pressed():
-						bg = pal.CardActive
+						row.Background(winUIActiveFill(pal))
 					case row.Hovered():
-						bg = pal.CardHover
-						border = pal.BorderStrong
+						row.Background(pal.CardHover)
+					default:
+						row.Background(pal.CardBg).Border(1, winUICardBorder(pal))
 					}
-					row.Background(bg).Border(1, border)
 
 					row.Children(func() {
 						ui.Box(c).Size(3, 16).Shrink(0).Center().Children(func() {
@@ -2011,7 +2006,6 @@ func (s *recordSession) renderLiveBar(
 			stopBtn := ui.ButtonBase(c).Height(32).Padding(0, 12).Radius(16).Gap(5).Center().Shrink(0).
 				Label(i18n.S("停止并导出", "Stop & Export")).
 				Tooltip(i18n.S("停止录制并按预设自动导出", "Stop recording and convert to WeChat preset")).
-				InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22)).
 				Transition(pureui.HoverTransition)
 			switch {
 			case stopBtn.Pressed():
@@ -2058,7 +2052,7 @@ func (s *recordSession) renderLiveBar(
 
 func (s *recordSession) renderConvertingBar(c *ui.Context, pal pureui.Palette, preset engine.Preset, note string) {
 	ui.Row(c).FillWidth().Height(recordBarConvertingHeightDIP-3).Padding(0, 14).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
-		ui.Box(c).Size(32, 32).Radius(9).Background(pal.AccentSoft).Border(1, pal.AccentBorder).Center().Shrink(0).Children(func() {
+		ui.Box(c).Size(32, 32).Radius(9).Background(pal.AccentSoft).Center().Shrink(0).Children(func() {
 			ui.Icon(c, pureui.IconFilm).Size(16, 16).TextColor(pal.Accent)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
@@ -2095,7 +2089,7 @@ func (s *recordSession) renderDoneBar(c *ui.Context, pal pureui.Palette, res *en
 
 	// Top result header row (draggable)
 	ui.Row(c).FillWidth().Padding(11, 12).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
-		ui.Box(c).Size(32, 32).Radius(9).Background(pal.SuccessSoft).Border(1, pal.Success.Alpha(0.32)).Center().Shrink(0).Children(func() {
+		ui.Box(c).Size(32, 32).Radius(9).Background(pal.SuccessSoft).Center().Shrink(0).Children(func() {
 			ui.Icon(c, pureui.IconCheck).Size(16, 16).TextColor(pal.Success)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
@@ -2165,7 +2159,7 @@ func (s *recordSession) renderDoneBar(c *ui.Context, pal pureui.Palette, res *en
 
 func (s *recordSession) renderErrorBar(c *ui.Context, pal pureui.Palette, errText string) {
 	ui.Row(c).Fill().Padding(12, 14).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
-		ui.Box(c).Size(32, 32).Radius(9).Background(pal.DangerSoft).Border(1, pal.Danger.Alpha(0.32)).Center().Shrink(0).Children(func() {
+		ui.Box(c).Size(32, 32).Radius(9).Background(pal.DangerSoft).Center().Shrink(0).Children(func() {
 			ui.Icon(c, pureui.IconAlertCircle).Size(16, 16).TextColor(pal.Danger)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
@@ -2214,30 +2208,31 @@ func dockToggleBtn(
 	}
 	bg := pal.ControlBg
 	fg := pal.TextSecondary
-	border := pal.Border
 	switch {
 	case disabled:
 		bg = ui.Transparent
 		fg = pal.TextMuted.Alpha(0.45)
-		border = pal.Border
+		b.Background(bg)
 	case active:
 		bg = pal.AccentSoft
 		fg = pal.Accent
-		border = pal.AccentBorder
 		if b.Pressed() {
 			bg = pal.Accent.Alpha(0.24)
 		} else if b.Hovered() {
 			bg = pal.Accent.Alpha(0.20)
 		}
+		b.Background(bg)
 	case b.Pressed():
-		bg = pal.CardActive
+		bg = winUIActiveFill(pal)
 		fg = pal.Text
+		b.Background(bg).Border(1, winUICardBorder(pal))
 	case b.Hovered():
 		bg = pal.CardHover
 		fg = pal.Text
-		border = pal.BorderStrong
+		b.Background(bg).Border(1, winUICardBorder(pal))
+	default:
+		b.Background(bg).Border(1, winUICardBorder(pal))
 	}
-	b.Background(bg).Border(1, border)
 	b.Children(func() {
 		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
 	})
@@ -2261,21 +2256,22 @@ func barActionBtn(
 	}
 	bg := pal.ControlBg
 	fg := pal.TextSecondary
-	border := pal.Border
 	switch {
 	case active:
 		bg = pal.AccentSoft
 		fg = pal.Accent
-		border = pal.AccentBorder
+		b.Background(bg)
 	case b.Pressed():
-		bg = pal.CardActive
+		bg = winUIActiveFill(pal)
 		fg = pal.Text
+		b.Background(bg).Border(1, winUICardBorder(pal))
 	case b.Hovered():
 		bg = pal.CardHover
 		fg = pal.Text
-		border = pal.BorderStrong
+		b.Background(bg).Border(1, winUICardBorder(pal))
+	default:
+		b.Background(bg).Border(1, winUICardBorder(pal))
 	}
-	b.Background(bg).Border(1, border)
 	b.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).Size(12, 12).TextColor(fg)
@@ -2288,7 +2284,27 @@ func barActionBtn(
 }
 
 func barDivider(c *ui.Context, pal pureui.Palette) {
-	ui.Box(c).Width(1).Height(20).Background(pal.BorderStrong).Shrink(0)
+	ui.Box(c).Width(1).Height(20).Background(winUICardBorder(pal)).Shrink(0)
+}
+
+func winUICardBorder(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		if pal.Vibrant {
+			return ui.RGBA(0, 0, 0, 0.22)
+		}
+		return ui.RGBA(0, 0, 0, 0.36)
+	}
+	return ui.RGBA(0, 0, 0, 0.06)
+}
+
+func winUIActiveFill(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		return ui.RGBA(255, 255, 255, 0.06)
+	}
+	if pal.Vibrant {
+		return ui.RGBA(0, 0, 0, 0.045)
+	}
+	return ui.RGBA(0, 0, 0, 0.055)
 }
 
 func truncateRunes(s string, maxLen int) string {

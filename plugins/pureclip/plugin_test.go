@@ -480,12 +480,18 @@ func TestPureClipHistoryViewBusAndSettingsTab(t *testing.T) {
 	_ = tt.Click("全部")
 	tt.Frame()
 
-	// Compact view auto-focuses search so typing immediately filters records (including bare digits).
+	// Compact view auto-focuses bottom search so typing immediately filters records (including bare digits),
+	// with single top filter+action row and no bottom shortcut hint footer.
 	cv := newCompactHistoryView(p)
 	ct := ui.NewTester(cv.view, compactHistoryWidth, compactHistoryHeight)
 	ct.Frame()
-	if !ct.HasText("全部") || !ct.HasText("PNG 10×10 ·") || !ct.HasText("Esc") {
-		t.Fatalf("compactView missing expected minimal chrome: %v", ct.Texts())
+	if !ct.HasText("全部") || !ct.HasText("PNG 10×10 ·") || !ct.HasText("搜索") || ct.HasText("Esc") {
+		t.Fatalf("compactView unexpected chrome (expected top filters + bottom search, no Esc hint): %v", ct.Texts())
+	}
+	if topRect, okTop := ct.Find("全部"); okTop {
+		if searchRect, okSearch := ct.Find("搜索"); okSearch && searchRect.Y <= topRect.Y {
+			t.Fatalf("expected bottom search bar below top filter bar: top=%+v search=%+v", topRect, searchRect)
+		}
 	}
 
 	ct.Type("rich")

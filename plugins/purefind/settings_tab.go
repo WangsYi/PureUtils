@@ -230,7 +230,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 		})
 		ui.Divider(c)
 		pureui.SettingBlockTip(c, i18n.S("索引 NTFS 盘符", "NTFS Drive Letters"), i18n.S("留空为全部固定磁盘；以逗号分隔，例如 C, D, E", "Blank = all fixed NTFS drives; comma-separated, e.g. C, D"), pal, func() {
-			ui.Box(c).FillWidth().Padding(4, 8).Radius(7).Background(pal.ControlBg).Border(1, pal.Border).Children(func() {
+			ui.Box(c).FillWidth().Padding(4, 8).Radius(7).Background(pal.ControlBg).Border(1, winUICardBorder(pal)).Children(func() {
 				ui.TextInput(c, &v.volumesInput).
 					Placeholder(i18n.S("全部 NTFS 磁盘", "All fixed NTFS drives")).
 					Grow(1).MinWidth(0).
@@ -241,7 +241,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 		ui.Divider(c)
 		pureui.SettingBlockTip(c, i18n.S("额外监听目录", "Extra Indexed Folders"), i18n.S("适用于非 NTFS、网络盘或自定义路径", "For non-NTFS, network, or custom paths"), pal, func() {
 			ui.Row(c).Gap(8).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Grow(1).MinWidth(0).Padding(4, 8).Radius(7).Background(pal.ControlBg).Border(1, pal.Border).Children(func() {
+				ui.Box(c).Grow(1).MinWidth(0).Padding(4, 8).Radius(7).Background(pal.ControlBg).Border(1, winUICardBorder(pal)).Children(func() {
 					ui.TextInput(c, &v.newFolderIn).
 						Placeholder(`D:\WorkSpace`).
 						Grow(1).MinWidth(0).
@@ -265,7 +265,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 						idx := i
 						b := ui.ButtonBase(c.Key(fmt.Sprintf("ef-%d", idx))).
 							Padding(3, 8).Radius(6).Gap(4).AlignItems(ui.Center).
-							Background(pal.CardBg).Border(1, pal.Border).
+							Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 							Label(folder + " ×").Tooltip(i18n.S("移除此目录", "Remove folder"))
 						b.Children(func() {
 							ui.Text(c, folder).FontSize(11).SingleLine().TextColor(pal.TextSecondary)
@@ -280,7 +280,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 		})
 		ui.Divider(c)
 		pureui.SettingBlockTip(c, i18n.S("排除目录名", "Excluded Directory Names"), i18n.S("逗号分隔需跳过的目录（如 node_modules, .git, $recycle.bin）", "Comma-separated folder names skipped from indexing"), pal, func() {
-			ui.Box(c).FillWidth().Padding(4, 8).Radius(7).Background(pal.ControlBg).Border(1, pal.Border).Children(func() {
+			ui.Box(c).FillWidth().Padding(4, 8).Radius(7).Background(pal.ControlBg).Border(1, winUICardBorder(pal)).Children(func() {
 				ui.TextInput(c, &v.excludeInput).
 					Placeholder("node_modules, .git, $recycle.bin").
 					Grow(1).MinWidth(0).

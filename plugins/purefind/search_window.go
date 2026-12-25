@@ -652,14 +652,14 @@ func (v *searchView) view(c *ui.Context) {
 
 		// Top search field + inline Everything search option toggles + quiet stats
 		ui.Row(c).Padding(6, 16, 8, 16).Gap(10).AlignItems(ui.Center).FillWidth().Children(func() {
-			borderCol := pal.BorderStrong
+			borderCol := winUICardBorder(pal)
 			if v.queryErr != "" {
 				borderCol = pal.Danger
 			} else if v.search.FocusWithin(c) {
-				borderCol = pal.AccentBorder
+				borderCol = pal.Accent
 			}
 			ui.Row(c).Grow(1).MinWidth(160).Height(38).Padding(0, 10, 0, 12).Gap(6).Radius(10).
-				Background(pal.ControlBg).Border(1, borderCol).InsetShadow(0, 1, 0, 0, pal.Specular).
+				Background(pal.ControlBg).Border(1, borderCol).
 				AlignItems(ui.Center).Transition(pureui.HoverTransition).Children(func() {
 				ui.Icon(c, pureui.IconSearch).Size(15, 15).TextColor(pal.TextMuted).Shrink(0)
 				field := ui.TextInputBase(c, &v.query).
@@ -729,7 +729,6 @@ func (v *searchView) view(c *ui.Context) {
 		}
 		ui.Row(c).Padding(0, 16, 8, 16).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
 			ui.Row(c).Padding(2).Gap(2).Radius(8).Background(pal.SidebarBg).
-				Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
 				Wrap().AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				for _, tab := range searchCatTabs {
 					tab := tab
@@ -744,7 +743,7 @@ func (v *searchView) view(c *ui.Context) {
 					case active:
 						fg = pal.Text
 					case btn.Pressed():
-						bg = pal.CardActive
+						bg = winUIActiveFill(pal)
 						fg = pal.Text
 					case btn.Hovered():
 						bg = pal.CardHover
@@ -754,14 +753,14 @@ func (v *searchView) view(c *ui.Context) {
 					btn.Children(func() {
 						if active {
 							ui.Box(c.Key("find-cat-bg")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(6).
-								Background(pal.CardActive).Border(1, pal.Border).PassThrough().
+								Background(winUIActiveFill(pal)).PassThrough().
 								Transition(ui.ElementTransition{Match: findCatPill{}, Animation: &pureui.NavPillSpring})
 						}
 						ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Gap(2).PassThrough().Children(func() {
 							ui.Icon(c, tab.icon).Size(14, 14).TextColor(fg)
-							ui.Box(c).Size(10, 2).Center().Children(func() {
+							ui.Box(c).Size(12, 3).Center().Children(func() {
 								if active {
-									ui.Box(c.Key("find-cat-bar")).Size(10, 2).Radius(1).Background(pillCol).
+									ui.Box(c.Key("find-cat-bar")).Size(12, 3).Radius(1.5).Background(pillCol).
 										Transition(ui.ElementTransition{Match: findCatBar{}, Animation: &pureui.NavPillSpring})
 								}
 							})
@@ -783,20 +782,18 @@ func (v *searchView) view(c *ui.Context) {
 					Tooltip(i18n.S("按智能相关度排序", "Sort by smart relevance")).
 					Transition(pureui.HoverTransition)
 				relBg := ui.Transparent
-				relBorder := ui.Transparent
 				relFg := pal.TextMuted
 				if relActive {
-					relBg = pal.CardActive
-					relBorder = pal.Border
+					relBg = winUIActiveFill(pal)
 					relFg = pal.Text
 				} else if relBtn.Pressed() {
-					relBg = pal.CardActive
+					relBg = winUIActiveFill(pal)
 					relFg = pal.Text
 				} else if relBtn.Hovered() {
 					relBg = pal.CardHover
 					relFg = pal.TextSecondary
 				}
-				relBtn.Background(relBg).Border(1, relBorder)
+				relBtn.Background(relBg)
 				relBtn.Children(func() {
 					ui.Text(c, i18n.S("相关度", "Relevance")).FontSize(11).FontWeight(500).SingleLine().TextColor(relFg)
 				})
@@ -827,9 +824,9 @@ func (v *searchView) view(c *ui.Context) {
 		}
 		ui.Box(c).Grow(1).MinHeight(0).Padding(0, 16, 0, 16).Children(func() {
 			ui.Column(c).Fill().Radius(10).Background(listShellBg).
-				Border(1, pal.Border).Clip().Children(func() {
+				Border(1, winUICardBorder(pal)).Clip().Children(func() {
 				v.renderTableHeader(c, pal)
-				ui.Box(c).Height(1).FillWidth().Background(pal.Border)
+				ui.Box(c).Height(1).FillWidth().Background(winUICardBorder(pal))
 				if len(v.items) == 0 {
 					v.renderEmpty(c, pal, st)
 					return
@@ -847,13 +844,11 @@ func (v *searchView) renderSearchToggle(c *ui.Context, pal pureui.Palette, key, 
 	b := ui.ButtonBase(c.Key(key)).Height(22).MinWidth(24).Padding(0, 5).Radius(5).Center().Shrink(0).
 		Label(label).Tooltip(tooltip).Transition(pureui.HoverTransition)
 	bg := ui.Transparent
-	border := ui.Transparent
 	fg := pal.TextMuted
 	weight := 500
 	switch {
 	case active:
 		bg = pal.AccentSoft
-		border = pal.AccentBorder
 		fg = pal.Accent
 		if pal.Dark {
 			fg = pal.AccentHover
@@ -865,15 +860,13 @@ func (v *searchView) renderSearchToggle(c *ui.Context, pal pureui.Palette, key, 
 		}
 		weight = 600
 	case b.Pressed():
-		bg = pal.CardActive
-		border = pal.Border
+		bg = winUIActiveFill(pal)
 		fg = pal.Text
 	case b.Hovered():
 		bg = pal.CardHover
-		border = pal.Border
 		fg = pal.TextSecondary
 	}
-	b.Background(bg).Border(1, border)
+	b.Background(bg)
 	b.Children(func() {
 		ui.Text(c, glyph).FontSize(10.5).FontWeight(weight).SingleLine().TextColor(fg)
 	})
@@ -986,10 +979,7 @@ func (v *searchView) renderResultList(c *ui.Context, pal pureui.Palette) {
 	listTheme.SurfaceHover = pal.CardHover
 	listTheme.Radius = 8
 
-	selectedBg := pal.CardHover
-	if pal.Dark || pal.Vibrant {
-		selectedBg = pal.CardActive
-	}
+	selectedBg := winUIActiveFill(pal)
 
 	ui.Themed(c, &listTheme).Fill().Background(ui.Transparent).Padding(4).Children(func() {
 		list := ui.List(c, &v.list, len(v.items)).Gap(2).Rows(func(row ui.ListRow) {
@@ -1081,7 +1071,7 @@ func (v *searchView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg ui
 	r.Children(func() {
 		if selected {
 			ui.Box(c.Key("find-sel-bg")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(6).
-				Background(selectedBg).Border(1, pal.Border).PassThrough().
+				Background(selectedBg).PassThrough().
 				Transition(ui.ElementTransition{Match: findSelBg{}, Animation: &pureui.NavPillSpring})
 		}
 		ui.Row(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Padding(0, 10, 0, 6).Gap(8).AlignItems(ui.Center).PassThrough().Children(func() {
@@ -1131,6 +1121,26 @@ func (v *searchView) renderFooter(c *ui.Context, pal pureui.Palette) {
 		ui.Text(c, hint).FontSize(10.5).SingleLine().Grow(1).MinWidth(0).Shrink(1).TextColor(hintCol)
 		ui.Text(c, rightHint).FontSize(10.5).SingleLine().Shrink(0).TextColor(pal.TextMuted)
 	})
+}
+
+func winUICardBorder(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		if pal.Vibrant {
+			return ui.RGBA(0, 0, 0, 0.22)
+		}
+		return ui.RGBA(0, 0, 0, 0.36)
+	}
+	return ui.RGBA(0, 0, 0, 0.06)
+}
+
+func winUIActiveFill(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		return ui.RGBA(255, 255, 255, 0.06)
+	}
+	if pal.Vibrant {
+		return ui.RGBA(0, 0, 0, 0.045)
+	}
+	return ui.RGBA(0, 0, 0, 0.055)
 }
 
 func engineModeBadge(st engine.Stats) (label string, fg, bg ui.Color) {

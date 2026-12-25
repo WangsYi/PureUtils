@@ -431,7 +431,7 @@ func (w *ocrWindow) view(c *ui.Context) {
 		ui.Row(c).Grow(1).MinHeight(0).FillWidth().Padding(10, 14, 8, 14).Gap(10).Children(func() {
 			if w.showPreview && w.previewBitmap != nil && winW >= 600 {
 				ui.Column(c.Key("ocr-preview")).Width(216).FillHeight().Shrink(0).Padding(8).Gap(6).Radius(10).
-					Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+					Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 					Transition(ui.ElementTransition{
 						Enter:    &ui.Motion{X: -10, Collapse: true},
 						Exit:     &ui.Motion{X: -10, Collapse: true},
@@ -455,7 +455,7 @@ func (w *ocrWindow) view(c *ui.Context) {
 				switch {
 				case w.loading:
 					ui.Column(c.Key("ocr-loading")).Grow(1).MinHeight(0).FillWidth().Center().Gap(10).Radius(10).
-						Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+						Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 						Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).
 						Children(func() {
 							ui.Spinner(c).Label(i18n.S("正在识别", "Recognizing"))
@@ -465,7 +465,7 @@ func (w *ocrWindow) view(c *ui.Context) {
 
 				case w.errMsg != "":
 					ui.Column(c.Key("ocr-error")).Grow(1).MinHeight(0).FillWidth().Center().Padding(20).Gap(12).Radius(10).
-						Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+						Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 						Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).
 						Children(func() {
 							ui.Icon(c, pureui.IconAlertCircle).Size(24, 24).TextColor(pal.Warning)
@@ -473,9 +473,9 @@ func (w *ocrWindow) view(c *ui.Context) {
 								MaxWidth(360).TextColor(pal.Text)
 							ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 								retryBtn := ui.ButtonBase(c).Height(28).Padding(0, 12).Radius(7).Gap(5).AlignItems(ui.Center).
-									Label(i18n.S("重试", "Retry")).Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+									Label(i18n.S("重试", "Retry")).Background(pal.ControlBg).Border(1, winUICardBorder(pal)).Transition(pureui.HoverTransition)
 								if retryBtn.Hovered() {
-									retryBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
+									retryBtn.Background(pal.CardHover)
 								}
 								retryBtn.Children(func() {
 									ui.Icon(c, pureui.IconRefreshCw).Size(13, 13).TextColor(pal.TextSecondary)
@@ -497,7 +497,7 @@ func (w *ocrWindow) view(c *ui.Context) {
 
 				default:
 					ui.Box(c.Key("ocr-result")).Grow(1).MinHeight(0).FillWidth().Padding(4).Radius(10).
-						Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+						Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 						Transition(ui.ElementTransition{Enter: &ui.Motion{Y: 6}, Duration: 160 * time.Millisecond, Ease: ui.EaseOut}).
 						Children(func() {
 							ui.TextArea(c, &w.text).Fill().
@@ -554,9 +554,9 @@ func (w *ocrWindow) view(c *ui.Context) {
 					dlBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).
 						Label(i18n.S("下载 PP-OCRv5 增强引擎", "Get PP-OCRv5 Engine")).
 						Tooltip(i18n.S("下载约 13 MB 本地 PP-OCRv5 引擎，中英混排与代码更准", "Download ~13 MB offline PP-OCRv5 engine for higher CJK & code accuracy")).
-						Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+						Background(pal.ControlBg).Border(1, winUICardBorder(pal)).Transition(pureui.HoverTransition)
 					if dlBtn.Hovered() {
-						dlBtn.Background(pal.CardHover).Border(1, pal.BorderStrong)
+						dlBtn.Background(pal.CardHover)
 					}
 					dlBtn.Children(func() {
 						ui.Icon(c, pureui.IconDownload).Size(13, 13).TextColor(pal.TextSecondary)

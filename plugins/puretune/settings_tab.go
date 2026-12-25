@@ -366,22 +366,22 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 				b := ui.ButtonBase(c.Key("cat-"+catID)).Padding(5, 11).Radius(8).
 					Label(cat.Title()).Transition(pureui.HoverTransition)
 				if selected {
-					b.Background(pal.AccentSoft).Border(1, pal.Accent)
+					b.Background(winUIActiveFill(pal))
 				} else if b.Hovered() {
-					b.Background(pal.CardHover).Border(1, pal.BorderStrong)
+					b.Background(pal.CardHover)
 				} else {
-					b.Background(pal.ControlBg).Border(1, pal.Border)
+					b.Background(ui.Transparent)
 				}
 				b.Children(func() {
 					fg := pal.TextSecondary
 					if selected {
-						fg = pal.Accent
+						fg = pal.Text
 					}
 					ui.Column(c).Center().Gap(2).Children(func() {
 						ui.Text(c, cat.Title()).FontSize(11.5).FontWeight(600).SingleLine().TextColor(fg)
-						ui.Box(c).Size(16, 2).Center().Children(func() {
+						ui.Box(c).Size(16, 3).Center().Children(func() {
 							if selected {
-								ui.Box(c.Key("tune-cat-pill")).Size(16, 2).Radius(1).Background(pal.Accent).
+								ui.Box(c.Key("tune-cat-pill")).Size(16, 3).Radius(1.5).Background(pal.Accent).
 									Transition(ui.ElementTransition{Match: tuneCatPill{}, Animation: &pureui.NavPillSpring})
 							}
 						})
@@ -403,9 +403,9 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 	totalCount := len(v.statuses)
 	appCount := v.appliedCount()
 
-	// Top optimizer card (concise header + unified preset strip + action row).
+	// Top optimizer card (WinUI 3 hairline border, zero white InsetShadow).
 	topCard := ui.Column(c).FillWidth().Padding(14, 16).Gap(12).Radius(10).Background(pal.CardBg).
-		Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
+		Border(1, winUICardBorder(pal))
 	if !pal.Dark {
 		topCard.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
 	}
@@ -441,8 +441,8 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			})
 		})
 
-		// Unified segmented preset selector bar (full explanation in hover Tooltip).
-		ui.Row(c).FillWidth().Padding(3).Gap(3).Radius(9).Background(pal.BgInset).Border(1, pal.Border).Children(func() {
+		// Unified segmented preset selector bar (borderless inset well; full explanation in hover Tooltip).
+		ui.Row(c).FillWidth().Padding(3).Gap(3).Radius(8).Background(pal.BgInset).Children(func() {
 			for _, ps := range presets {
 				selected := v.selectedPreset == ps.ID
 				countInPreset := len(v.mgr.Catalog().Tweaks(v.activeCat))
@@ -567,7 +567,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 	// Compact Edge restart prompt banner (shown only after changes needing restart).
 	if v.showRestartHint {
 		ui.Row(c.Key("restart-hint")).FillWidth().Padding(8, 12).Gap(8).AlignItems(ui.Center).
-			Radius(10).Background(pal.AccentSoft).Border(1, pal.AccentBorder).
+			Radius(10).Background(pal.AccentSoft).
 			Transition(pureui.RibbonTransition).Children(func() {
 			ui.Icon(c, pureui.IconInfo).Size(15, 15).TextColor(pal.Accent).Shrink(0)
 			ui.Text(c, i18n.S("已更新，请重启 Edge 生效", "Updated — restart Edge to apply")).
@@ -614,7 +614,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			})
 
 			card := ui.Column(c).FillWidth().Padding(12, 16).Gap(8).Radius(10).Background(pal.CardBg).
-				Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
+				Border(1, winUICardBorder(pal))
 			if !pal.Dark {
 				card.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
 			}
@@ -644,7 +644,7 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 }
 
 func (v *settingsTabView) renderPresetButton(c *ui.Context, pal pureui.Palette, title, sub, tooltip string, selected bool, onClick func()) {
-	b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(46).Radius(6).
+	b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(48).Radius(6).
 		Label(title).Transition(pureui.HoverTransition)
 	if tooltip != "" {
 		b.Tooltip(tooltip)
@@ -652,36 +652,68 @@ func (v *settingsTabView) renderPresetButton(c *ui.Context, pal pureui.Palette, 
 	bg := ui.Transparent
 	if !selected {
 		if b.Pressed() {
-			bg = pal.CardActive
+			bg = winUIActiveFill(pal)
 		} else if b.Hovered() {
 			bg = pal.CardHover
 		}
 	}
 	b.Background(bg)
-	pillBg := pal.CardActive
+	pillBg := winUIActiveFill(pal)
 	if !pal.Dark {
 		pillBg = pal.CardBg
+	}
+	accentBar := pal.Accent
+	if pal.Dark {
+		accentBar = pal.AccentHover
 	}
 	b.Children(func() {
 		if selected {
 			ui.Box(c.Key("tune-preset-pill")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(6).
-				Background(pillBg).Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).PassThrough().
+				Background(pillBg).PassThrough().
 				Transition(ui.ElementTransition{Match: tunePresetPill{}, Animation: &pureui.NavPillSpring})
 		}
-		ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Padding(7, 10).Justify(ui.Center).Gap(2).PassThrough().Children(func() {
-			fg := pal.TextSecondary
-			weight := 500
-			if selected {
-				fg = pal.Text
-				weight = 600
-			}
-			ui.Text(c, title).FontSize(12).FontWeight(weight).SingleLine().TextColor(fg)
-			ui.Text(c, sub).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
+		ui.Row(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Padding(7, 10, 7, 6).Gap(7).AlignItems(ui.Center).PassThrough().Children(func() {
+			ui.Box(c).Size(3, 18).Shrink(0).Center().Children(func() {
+				if selected {
+					ui.Box(c.Key("tune-preset-bar")).Size(3, 18).Radius(1.5).Background(accentBar).
+						Transition(ui.ElementTransition{Match: tuneCatPill{}, Animation: &pureui.NavPillSpring})
+				}
+			})
+			ui.Column(c).Grow(1).MinWidth(0).Justify(ui.Center).Gap(2).Children(func() {
+				fg := pal.TextSecondary
+				weight := 500
+				if selected {
+					fg = pal.Text
+					weight = 600
+				}
+				ui.Text(c, title).FontSize(12).FontWeight(weight).SingleLine().TextColor(fg)
+				ui.Text(c, sub).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
+			})
 		})
 	})
 	if b.Clicked() && onClick != nil {
 		onClick()
 	}
+}
+
+func winUICardBorder(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		if pal.Vibrant {
+			return ui.RGBA(0, 0, 0, 0.22)
+		}
+		return ui.RGBA(0, 0, 0, 0.36)
+	}
+	return ui.RGBA(0, 0, 0, 0.06)
+}
+
+func winUIActiveFill(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		return ui.RGBA(255, 255, 255, 0.06)
+	}
+	if pal.Vibrant {
+		return ui.RGBA(0, 0, 0, 0.045)
+	}
+	return ui.RGBA(0, 0, 0, 0.055)
 }
 
 func (v *settingsTabView) renderTweakRow(c *ui.Context, pal pureui.Palette, tw engine.TweakSpec) {

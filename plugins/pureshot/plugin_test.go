@@ -1434,10 +1434,19 @@ func TestPinSmoothZoomAnimationSettling(t *testing.T) {
 	tt.SetDark(true)
 	tt.Frame()
 
-	// Trigger cursor-anchored zoom to 2.0x and run the immediate invalidated frame.
+	// Trigger zoom with an off-center cursor coordinate (260, 180) and verify
+	// it stays strictly center-anchored (matching Microsoft Photos & PureImage).
 	pin.zoomByAt(2.0, 260, 180)
 	if math.Abs(pin.targetZoom-2.0) > 1e-6 {
 		t.Fatalf("targetZoom = %v, want 2.0", pin.targetZoom)
+	}
+	if math.Abs(pin.zoomAnchorX-200) > 1e-6 || math.Abs(pin.zoomAnchorY-150) > 1e-6 {
+		t.Fatalf("expected center anchor (200,150), got (%.2f,%.2f)", pin.zoomAnchorX, pin.zoomAnchorY)
+	}
+	// At zoom=2.0 on 800x600 in 400x300 viewport (initial pan=0,0 => norm=0.25,0.25):
+	// center-anchored target pan is 0.25*1600 - 200 = 200, 0.25*1200 - 150 = 150.
+	if math.Abs(pin.panX-200) > 1e-2 || math.Abs(pin.panY-150) > 1e-2 {
+		t.Fatalf("expected center-anchored pan=(200,150), got (%.2f,%.2f)", pin.panX, pin.panY)
 	}
 	tt.Frame()
 
@@ -1454,6 +1463,46 @@ func TestPinSmoothZoomAnimationSettling(t *testing.T) {
 	}
 	if math.Abs(pin.displayPanX-pin.panX) > 1e-2 || math.Abs(pin.displayPanY-pin.panY) > 1e-2 {
 		t.Fatalf("expected settled displayPan=(%.2f,%.2f) to match target pan=(%.2f,%.2f)", pin.displayPanX, pin.displayPanY, pin.panX, pin.panY)
+	}
+
+	// Wheel scrolling at opposite corners must yield identical center-anchored state.
+	makePin := func() *pinWindow {
+		return &pinWindow{
+			plugin:       p,
+			img:          img,
+			bitmap:       ui.NewBitmap(img),
+			zoom:         1.0,
+			targetZoom:   1.0,
+			displayZoom:  1.0,
+			natW:         800,
+			natH:         600,
+			width:        400,
+			height:       300,
+			scale:        1,
+			opacity:      1.0,
+			alwaysOnTop:  true,
+			maxViewportW: 400,
+			maxViewportH: 300,
+			panX:         200,
+			panY:         150,
+			displayPanX:  200,
+			displayPanY:  150,
+		}
+	}
+	pinTopLeft := makePin()
+	pinBotRight := makePin()
+	pinTopLeft.handleInput(ui.InputEvent{Kind: ui.InputScroll, X: 12, Y: 10, DY: -120})
+	pinBotRight.handleInput(ui.InputEvent{Kind: ui.InputScroll, X: 388, Y: 290, DY: -120})
+	if math.Abs(pinTopLeft.panX-pinBotRight.panX) > 1e-6 || math.Abs(pinTopLeft.panY-pinBotRight.panY) > 1e-6 ||
+		math.Abs(pinTopLeft.zoom-pinBotRight.zoom) > 1e-6 {
+		t.Fatalf("wheel zoom must be cursor-independent (center-anchored): TL=(z=%.4f pan=%.2f,%.2f) BR=(z=%.4f pan=%.2f,%.2f)",
+			pinTopLeft.zoom, pinTopLeft.panX, pinTopLeft.panY, pinBotRight.zoom, pinBotRight.panX, pinBotRight.panY)
+	}
+	// Image center (0.5, 0.5) stays dead-centered after zooming in.
+	wantPanX := 0.5*800*pinTopLeft.zoom - 200
+	wantPanY := 0.5*600*pinTopLeft.zoom - 150
+	if math.Abs(pinTopLeft.panX-wantPanX) > 1e-3 || math.Abs(pinTopLeft.panY-wantPanY) > 1e-3 {
+		t.Fatalf("expected center-anchored pan=(%.2f,%.2f), got (%.2f,%.2f)", wantPanX, wantPanY, pinTopLeft.panX, pinTopLeft.panY)
 	}
 
 	// Verify text pin smooth zoom settles cleanly across Dark/Light Mica and non-vibrant fallback.

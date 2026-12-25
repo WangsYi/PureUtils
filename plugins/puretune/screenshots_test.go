@@ -5,6 +5,8 @@ package puretune
 import (
 	"bytes"
 	"image"
+	"image/color"
+	"image/draw"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -17,6 +19,24 @@ import (
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/puretune/engine"
 )
+
+func compositePureTuneMica(fg *image.RGBA, dark bool) *image.RGBA {
+	b := fg.Bounds()
+	out := image.NewRGBA(b)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		ty := float64(y-b.Min.Y) / float64(max(1, b.Dy()-1))
+		for x := b.Min.X; x < b.Max.X; x++ {
+			tx := float64(x-b.Min.X) / float64(max(1, b.Dx()-1))
+			if dark {
+				out.SetRGBA(x, y, color.RGBA{R: uint8(28 + 8*tx), G: uint8(28 + 8*tx + 4*ty), B: uint8(33 + 12*tx + 6*ty), A: 255})
+			} else {
+				out.SetRGBA(x, y, color.RGBA{R: 243, G: 244, B: 248, A: 255})
+			}
+		}
+	}
+	draw.Draw(out, b, fg, b.Min, draw.Over)
+	return out
+}
 
 func savePureTuneShowcasePNG(t *testing.T, img *image.RGBA, relPath string) {
 	t.Helper()
@@ -34,8 +54,10 @@ func savePureTuneShowcasePNG(t *testing.T, img *image.RGBA, relPath string) {
 }
 
 func TestGeneratePureTuneScreenshots(t *testing.T) {
-	if os.Getenv("PUREUTILS_GEN_SHOTS") != "1" {
-		t.Skip("set PUREUTILS_GEN_SHOTS=1 to regenerate documentation screenshots")
+	genDocs := os.Getenv("PUREUTILS_GEN_SHOTS") == "1"
+	winuiDir := os.Getenv("PUREUTILS_WINUI_SHOT_DIR")
+	if !genDocs && winuiDir == "" {
+		t.Skip("set PUREUTILS_GEN_SHOTS=1 or PUREUTILS_WINUI_SHOT_DIR to generate screenshots")
 	}
 
 	prevPref := i18n.Preference()
@@ -57,7 +79,7 @@ func TestGeneratePureTuneScreenshots(t *testing.T) {
 	sv := p.SettingsTab().NewView(h).(*settingsTabView)
 	sv.showRestartHint = true
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	renderFn := func(c *ui.Context) {
 		pal := pureui.ApplyTheme(c)
 		bg := pal.Bg
 		if pal.Vibrant {
@@ -77,9 +99,22 @@ func TestGeneratePureTuneScreenshots(t *testing.T) {
 				})
 			})
 		})
-	}, 920, 640)
-	tt.SetDark(true)
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	savePureTuneShowcasePNG(t, tt.Image(), filepath.Join("..", "..", "docs", "screenshots", "tune.png"))
+	}
+
+	if genDocs {
+		tt := ui.NewTester(renderFn, 920, 640)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		savePureTuneShowcasePNG(t, tt.Image(), filepath.Join("..", "..", "docs", "screenshots", "tune.png"))
+	}
+	if winuiDir != "" {
+		vt := ui.NewTester(renderFn, 920, 680)
+		vt.SetVibrancy(true)
+		vt.SetTitleBar(ui.TitleBar{Height: 40, Right: 138})
+		vt.SetDark(true)
+		vt.Frame()
+		vt.Advance(500 * time.Millisecond)
+		savePureTuneShowcasePNG(t, compositePureTuneMica(vt.Image(), true), filepath.Join(winuiDir, "winui_puretune_dark.png"))
+	}
 }

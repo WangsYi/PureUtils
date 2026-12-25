@@ -810,8 +810,7 @@ func (s *scrollSession) view(c *ui.Context) {
 	}
 	root := ui.Column(c).Fill().Padding(12).Gap(8).
 		Background(rootBg).
-		Border(1, pal.BorderStrong).
-		InsetShadow(0, 1, 0, 0, pal.Specular).
+		Border(1, winUICardBorder(pal)).
 		Radius(12).
 		Clip()
 
@@ -821,7 +820,7 @@ func (s *scrollSession) view(c *ui.Context) {
 			ui.Box(c).Size(7, 7).Radius(3.5).Background(dotCol).Shrink(0)
 			ui.Text(c, i18n.S("滚动长截图", "Scrolling")).FontSize(12).FontWeight(600).SingleLine().TextColor(pal.Text)
 			ui.Spacer(c)
-			ui.Row(c).Padding(2, 7).Radius(999).Background(pal.ControlBg).Border(1, pal.Border).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row(c).Padding(2, 7).Radius(999).Background(pal.ControlBg).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, badgeText).FontSize(10).FontWeight(600).SingleLine().TextColor(dotCol)
 			})
 		})
@@ -836,7 +835,7 @@ func (s *scrollSession) view(c *ui.Context) {
 		// Live preview canvas
 		ui.Box(c).FillWidth().Height(scrollPreviewH).Radius(8).Clip().
 			Background(pal.BgInset).
-			Border(1, pal.Border).
+			Border(1, winUICardBorder(pal)).
 			Draw(func(p *ui.Painter, r ui.Rect) {
 				s.thumbMu.Lock()
 				if s.thumbBitmap != nil {

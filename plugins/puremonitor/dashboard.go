@@ -172,7 +172,6 @@ func (d *Dashboard) View(c *ui.Context) {
 			})
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Row(c).Padding(3).Gap(2).Radius(9).Background(pal.SidebarBg).
-					Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
 					AlignItems(ui.Center).Children(func() {
 					for i, t := range tabs {
 						i := i
@@ -187,7 +186,7 @@ func (d *Dashboard) View(c *ui.Context) {
 						case active:
 							fg = pal.Text
 						case btn.Pressed():
-							bg = pal.CardActive
+							bg = winUIActiveFill(pal)
 							fg = pal.Text
 						case btn.Hovered():
 							bg = pal.CardBg
@@ -197,14 +196,14 @@ func (d *Dashboard) View(c *ui.Context) {
 						btn.Children(func() {
 							if active {
 								ui.Box(c.Key("monitor-tab-bg")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(7).
-									Background(pal.CardActive).Border(1, pal.Border).PassThrough().
+									Background(winUIActiveFill(pal)).PassThrough().
 									Transition(ui.ElementTransition{Match: monitorTabBg{}, Animation: &pureui.NavPillSpring})
 							}
 							ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Gap(2).PassThrough().Children(func() {
 								ui.Icon(c, t.icon).Size(15, 15).TextColor(fg)
-								ui.Box(c).Size(12, 2).Center().Children(func() {
+								ui.Box(c).Size(14, 3).Center().Children(func() {
 									if active {
-										ui.Box(c.Key("monitor-tab-pill")).Size(12, 2).Radius(1).Background(pillCol).
+										ui.Box(c.Key("monitor-tab-pill")).Size(14, 3).Radius(1.5).Background(pillCol).
 											Transition(ui.ElementTransition{Match: monitorTabPill{}, Animation: &pureui.NavPillSpring})
 									}
 								})
@@ -259,9 +258,9 @@ func invSubtitle(inv collector.HardwareInventory, snap collector.SystemSnapshot)
 }
 
 func (d *Dashboard) renderOverview(c *ui.Context, pal pureui.Palette, cfg config.PureMonitorConfig, snap collector.SystemSnapshot, inv collector.HardwareInventory) {
-	// Quick Overlay Controls bar (single compact inline strip)
+	// Quick Overlay Controls bar (WinUI 3 hairline border, zero white InsetShadow)
 	toggleCard := ui.Row(c).FillWidth().Padding(10, 14).Gap(16).Wrap().AlignItems(ui.Center).
-		Radius(10).Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
+		Radius(10).Background(pal.CardBg).Border(1, winUICardBorder(pal))
 	if !pal.Dark {
 		toggleCard.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
 	}
@@ -369,7 +368,7 @@ func (d *Dashboard) renderOverview(c *ui.Context, pal pureui.Palette, cfg config
 		statusParts = append(statusParts, i18n.S("PawnIO 已连接", "PawnIO Active"))
 	}
 	statusBar := ui.Row(c).FillWidth().Padding(10, 14).Gap(10).AlignItems(ui.Center).
-		Radius(10).Background(pal.CardBg).Border(1, pal.Border)
+		Radius(10).Background(pal.CardBg).Border(1, winUICardBorder(pal))
 	statusBar.Children(func() {
 		ui.Text(c, strings.Join(statusParts, " · ")).FontSize(11.5).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0)
 		if snap.FPSActive && snap.GameName != "" {
@@ -389,10 +388,10 @@ func (d *Dashboard) renderMetricSummaryCard(c *ui.Context, pal pureui.Palette, i
 	} else if progress >= 0.78 {
 		valColor = pal.Warning
 	}
-	card := ui.Column(c).Padding(16).Gap(9).Radius(12).Background(pal.CardBg).Border(1, pal.Border).
-		InsetShadow(0, 1, 0, 0, pal.Specular).Transition(pureui.HoverTransition)
+	card := ui.Column(c).Padding(16).Gap(9).Radius(12).Background(pal.CardBg).Border(1, winUICardBorder(pal)).
+		Transition(pureui.HoverTransition)
 	if card.Hovered() {
-		card.Border(1, pal.BorderStrong)
+		card.Background(pal.CardHover)
 	}
 	if !pal.Dark {
 		card.Shadow(0, 1, 4, 0, ui.RGBA(24, 24, 27, 0.045))
@@ -412,11 +411,15 @@ func (d *Dashboard) renderMetricSummaryCard(c *ui.Context, pal pureui.Palette, i
 }
 
 func renderSparklineBox(c *ui.Context, pal pureui.Palette, lineCol ui.Color, samples []float64, fixedMax float64) {
-	ui.Box(c).Height(46).FillWidth().Radius(7).Background(pal.BgInset).Border(1, pal.Border).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
+	ui.Box(c).Height(46).FillWidth().Radius(7).Background(pal.BgInset).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 4 || r.H <= 4 {
 			return
 		}
-		p.Line(r.X, r.Y+r.H*0.5, r.X+r.W, r.Y+r.H*0.5, 1, pal.Border)
+		midCol := ui.RGBA(255, 255, 255, 0.06)
+		if !pal.Dark {
+			midCol = ui.RGBA(0, 0, 0, 0.06)
+		}
+		p.Line(r.X, r.Y+r.H*0.5, r.X+r.W, r.Y+r.H*0.5, 1, midCol)
 		if len(samples) < 2 {
 			return
 		}
@@ -862,4 +865,24 @@ func truncateShort(s string, maxRunes int) string {
 		return string(r)
 	}
 	return string(r[:maxRunes-1]) + "…"
+}
+
+func winUICardBorder(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		if pal.Vibrant {
+			return ui.RGBA(0, 0, 0, 0.22)
+		}
+		return ui.RGBA(0, 0, 0, 0.36)
+	}
+	return ui.RGBA(0, 0, 0, 0.06)
+}
+
+func winUIActiveFill(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		return ui.RGBA(255, 255, 255, 0.06)
+	}
+	if pal.Vibrant {
+		return ui.RGBA(0, 0, 0, 0.045)
+	}
+	return ui.RGBA(0, 0, 0, 0.055)
 }

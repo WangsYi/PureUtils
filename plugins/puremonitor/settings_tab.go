@@ -525,11 +525,13 @@ func (v *settingsTabView) renderMetricTogglePills(c *ui.Context, pal pureui.Pale
 			}
 			idStr := string(m.ID)
 			active := slices.Contains(*target, idStr)
-			btn := ui.ButtonBase(c).Padding(4, 9).Radius(999).Label(m.Label)
+			btn := ui.ButtonBase(c).Padding(4, 9).Radius(999).Label(m.Label).Transition(pureui.HoverTransition)
 			if active {
-				btn.Background(pal.AccentSoft).Border(1, pal.AccentBorder)
+				btn.Background(pal.AccentSoft)
+			} else if btn.Hovered() {
+				btn.Background(pal.CardHover)
 			} else {
-				btn.Background(pal.ControlBg).Border(1, pal.Border)
+				btn.Background(pal.ControlBg).Border(1, winUICardBorder(pal))
 			}
 			btn.Children(func() {
 				col := pal.TextMuted
@@ -666,7 +668,7 @@ func (v *settingsTabView) renderRuleListBlock(c *ui.Context, pal pureui.Palette,
 				for _, item := range *list {
 					proc := item
 					b := ui.ButtonBase(c).Padding(3, 8).Radius(999).Gap(4).AlignItems(ui.Center).
-						Background(pal.ControlBg).Border(1, pal.Border).Label(proc + " ×").
+						Background(pal.ControlBg).Border(1, winUICardBorder(pal)).Label(proc + " ×").
 						Tooltip(i18n.S("移除此规则", "Remove rule"))
 					b.Children(func() {
 						ui.Text(c, proc).FontSize(11).SingleLine().TextColor(pal.TextSecondary)

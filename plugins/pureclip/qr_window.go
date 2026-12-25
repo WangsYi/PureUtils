@@ -336,7 +336,7 @@ func (w *qrWindow) view(c *ui.Context) {
 		ui.Column(c).Grow(1).MinHeight(0).FillWidth().Padding(14, 16, 8, 16).Gap(10).Children(func() {
 			if w.errMsg != "" {
 				ui.Column(c).Grow(1).MinHeight(0).FillWidth().Center().Padding(24).Gap(12).Radius(12).
-					Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+					Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 					Children(func() {
 						ui.Icon(c, pureui.IconAlertCircle).Size(30, 30).TextColor(pal.Warning)
 						ui.Text(c, w.errTitle).FontSize(14).FontWeight(600).TextAlign(ui.Center).TextColor(pal.Text)
@@ -349,7 +349,7 @@ func (w *qrWindow) view(c *ui.Context) {
 			} else {
 				// Always mount the QR code on a crisp white card so cameras scan reliably in Dark Mica.
 				ui.Column(c).FillWidth().Center().Padding(12).Radius(12).
-					Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+					Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 					Children(func() {
 						qrCard := ui.Box(c).Size(248, 248).Padding(10).Radius(10).
 							Background(ui.RGB(255, 255, 255)).Border(1, ui.RGBA(15, 23, 42, 0.10)).Center()
@@ -361,7 +361,7 @@ func (w *qrWindow) view(c *ui.Context) {
 					})
 
 				ui.Column(c).Grow(1).MinHeight(64).FillWidth().Padding(10, 12).Gap(6).Radius(10).
-					Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+					Background(pal.CardBg).Border(1, winUICardBorder(pal)).
 					Children(func() {
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 							if w.isURL {

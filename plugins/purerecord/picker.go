@@ -297,8 +297,7 @@ func (s *pickerSession) topModeBar(c *ui.Context, pal pureui.Palette) {
 	ui.Row(c).Absolute().Top(mon.Y + 14).Left(mon.X).Width(mon.W).Justify(ui.Center).Children(func() {
 		col := ui.Column(c).Padding(7, 12).Gap(5).Radius(14).AlignItems(ui.Center).
 			Material(pureui.HudGlass(pal.HudTint)).
-			Border(1, pal.HudBorder).
-			InsetShadow(0, 1, 0, 0, pal.HudHighlight)
+			Border(1, ui.RGBA(0, 0, 0, 0.28))
 		if !pureui.UseReducedEffects() {
 			col.Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.45))
 		}
@@ -350,8 +349,7 @@ func pickerPillBtn(c *ui.Context, icon *ui.SVG, label, tooltip string, pal pureu
 	fg := pal.HudText
 	switch {
 	case active:
-		b.Gradient(pal.Accent, pal.AccentEnd, 135).
-			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22))
+		b.Gradient(pal.Accent, pal.AccentEnd, 135)
 		if !pureui.UseReducedEffects() {
 			b.Shadow(0, 2, 8, 0, ui.RGBA(59, 130, 246, 0.36))
 		}

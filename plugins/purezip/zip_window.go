@@ -1578,11 +1578,11 @@ func (v *zipView) toolButton(c *ui.Context, pal pureui.Palette, icon *ui.SVG, la
 		fg = pal.TextMuted.Alpha(0.5)
 		iconFg = fg
 	case b.Pressed():
-		b.Background(pal.CardActive)
+		b.Background(winUIActiveFill(pal))
 	case b.Hovered():
 		b.Background(pal.CardHover)
 	default:
-		b.Background(pal.ControlBg).Border(1, pal.Border)
+		b.Background(pal.ControlBg).Border(1, winUICardBorder(pal))
 	}
 	b.Children(func() {
 		ui.Icon(c, icon).Size(16, 16).TextColor(iconFg)
@@ -1645,7 +1645,7 @@ func (v *zipView) toolbar(c *ui.Context, pal pureui.Palette) {
 		ui.Box(c).Grow(1)
 		if v.arc != nil {
 			ui.SearchField(c, &v.query).Bind(&v.searchHandle).Width(190).Placeholder(i18n.S("在压缩包中搜索", "Search archive")).Label(i18n.S("搜索压缩包", "Search archive")).
-				Background(pal.ControlBg).Border(1, pal.Border).FocusRing(false)
+				Background(pal.ControlBg).Border(1, winUICardBorder(pal)).FocusRing(false)
 		}
 		if pureui.IconButton(c, pureui.IconSettings, i18n.S("PureZip 设置", "PureZip Settings"), i18n.S("打开 PureZip 设置", "Open PureZip Settings"), false, false, pal).Clicked() {
 			if v.plugin.host != nil { v.plugin.host.OpenSettings(PluginID) }
@@ -1671,7 +1671,7 @@ func (v *zipView) pathBar(c *ui.Context, pal pureui.Palette) {
 			items = append(items, strings.Split(v.cwd, "/")...)
 		}
 		v.crumb = len(items) - 1
-		ui.Row(c).Grow(1).MinWidth(0).Padding(5, 10).Radius(8).Background(pal.ControlBg).Border(1, pal.Border).AlignItems(ui.Center).Gap(6).Children(func() {
+		ui.Row(c).Grow(1).MinWidth(0).Padding(5, 10).Radius(8).Background(pal.ControlBg).Border(1, winUICardBorder(pal)).AlignItems(ui.Center).Gap(6).Children(func() {
 			ui.Icon(c, iconArchive).Size(14, 14).TextColor(ui.Hex("#F97316"))
 			if ui.Breadcrumbs(c, items, &v.crumb).Label(i18n.S("压缩包路径", "Archive path")).Grow(1).Changed() {
 				v.navigate(strings.Join(items[1:v.crumb+1], "/"))
@@ -1687,7 +1687,7 @@ func (v *zipView) pathBar(c *ui.Context, pal pureui.Palette) {
 				encText = v.info.Encoding
 			}
 			eb := ui.ButtonBase(c).Padding(4, 10).Radius(8).Label(i18n.S("文件名编码", "Filename Encoding")).Tooltip(i18n.S("切换 ZIP 文件名编码（解决中文/日文乱码）", "Switch ZIP filename encoding (fix garbled names)")).
-				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+				Background(pal.ControlBg).Border(1, winUICardBorder(pal)).Transition(pureui.HoverTransition)
 			if eb.Hovered() {
 				eb.Background(pal.CardHover)
 			}
@@ -1754,7 +1754,7 @@ func (v *zipView) treePane(c *ui.Context, pal pureui.Palette) {
 			rowEl := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).MinWidth(0)
 			rowEl.Children(func() {
 				if activeDir {
-					ui.Box(c.Key("zip-tree-pill")).Size(3, 14).Radius(1.5).Background(ui.RGBA(255, 255, 255, 0.92)).Shrink(0).
+					ui.Box(c.Key("zip-tree-pill")).Size(3, 14).Radius(1.5).Background(pal.Accent).Shrink(0).
 						Transition(ui.ElementTransition{Match: zipTreePill{}, Animation: &pureui.NavPillSpring})
 					ui.Text(c, v.treeDirLabel(dir)).FontWeight(600).SingleLine().Shrink(1).MinWidth(0)
 				} else {
@@ -2152,6 +2152,26 @@ func (v *zipView) rowMenu(m *ui.Menu, row int) {
 	}
 }
 
+func winUICardBorder(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		if pal.Vibrant {
+			return ui.RGBA(0, 0, 0, 0.22)
+		}
+		return ui.RGBA(0, 0, 0, 0.36)
+	}
+	return ui.RGBA(0, 0, 0, 0.06)
+}
+
+func winUIActiveFill(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		return ui.RGBA(255, 255, 255, 0.06)
+	}
+	if pal.Vibrant {
+		return ui.RGBA(0, 0, 0, 0.045)
+	}
+	return ui.RGBA(0, 0, 0, 0.055)
+}
+
 func (v *zipView) statusBar(c *ui.Context, pal pureui.Palette) {
 	ui.Row(c).Padding(5, 12).Gap(10).AlignItems(ui.Center).Background(pal.SidebarBg).Children(func() {
 		left := ""
@@ -2179,7 +2199,7 @@ func (v *zipView) statusBar(c *ui.Context, pal pureui.Palette) {
 func (v *zipView) startPage(c *ui.Context, pal pureui.Palette, over bool) {
 	ui.Column(c).Grow(1).Padding(28, 36).Gap(18).Children(func() {
 		zone := ui.Column(c).Height(220).Radius(16).Center().Gap(12).Background(pal.CardBg).
-			Border(1.5, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Transition(pureui.HoverTransition)
+			Border(1, winUICardBorder(pal)).Transition(pureui.HoverTransition)
 		if over {
 			zone.Background(pal.AccentSoft).Border(2, pal.Accent)
 		}

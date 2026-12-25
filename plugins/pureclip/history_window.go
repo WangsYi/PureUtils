@@ -638,21 +638,29 @@ func (h *historyView) view(c *ui.Context) {
 		if pal.Vibrant {
 			shellRadius = 8
 		}
-		ui.Column(c).Fill().Background(pal.Bg).Radius(shellRadius).Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().Children(func() {
-			h.searchHeader(c, pal)
-			h.filterRow(c, pal)
+		ui.Column(c).Fill().Background(pal.Bg).Radius(shellRadius).Border(1, winUICardBorder(pal)).Clip().Children(func() {
+			h.topBar(c, pal)
 			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
 				if len(h.items) == 0 {
-					h.emptyBody(c, pal)
+					ui.Column(c).Fill().Children(func() {
+						ui.Box(c).Grow(1).MinHeight(0).Children(func() {
+							h.emptyBody(c, pal)
+						})
+						h.searchFooter(c, pal)
+					})
 					return
 				}
 				ui.Split(c, &h.splitWidth, func() {
-					h.listPane(c, pal)
+					ui.Column(c).Fill().Children(func() {
+						ui.Box(c).Grow(1).MinHeight(0).Children(func() {
+							h.listPane(c, pal)
+						})
+						h.searchFooter(c, pal)
+					})
 				}, func() {
 					h.previewPane(c, pal)
 				}).Fill()
 			})
-			h.footer(c, pal)
 		})
 	}
 
@@ -774,110 +782,7 @@ func (h *historyView) toggleMonitoringWithToast() {
 	h.invalidate()
 }
 
-func (h *historyView) searchHeader(c *ui.Context, pal pureui.Palette) {
-	height := float32(48)
-	placeholder := i18n.S("搜索剪贴板历史、文件名或来源…", "Search clipboard history, filenames, or apps…")
-	if h.compact {
-		height = 46
-		placeholder = i18n.S("搜索剪贴板历史…", "Search clipboard history…")
-	}
-	headerBg := pal.BgElevated
-	if pal.Vibrant {
-		headerBg = ui.Transparent
-	}
-	ui.Row(c).Height(height).Padding(8, 14).Gap(8).AlignItems(ui.Center).Background(headerBg).DragWindow().Children(func() {
-		ui.Icon(c, pureui.IconSearch).Size(15, 15).TextColor(pal.TextMuted).Shrink(0)
-		field := ui.TextInputBase(c, &h.query).Placeholder(placeholder).Label(i18n.S("搜索", "Search")).
-			Grow(1).MinWidth(100).Bind(&h.search).
-			Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
-		if h.focusSearch {
-			h.search.Focus()
-			h.focusSearch = false
-		}
-		if field.Changed() {
-			h.applyFilter(h.query != "")
-		}
-		if field.Submitted() && h.selected >= 0 && h.selected < len(h.items) {
-			h.pending, h.pendingID = "paste", h.items[h.selected].ID
-			h.invalidate()
-		}
-
-		if h.query != "" {
-			if pureui.IconButton(c, pureui.IconXCircle, i18n.S("清空搜索", "Clear search"), i18n.S("清空搜索关键字", "Clear search query"), false, false, pal).Size(24, 24).Radius(6).Clicked() {
-				h.query = ""
-				h.focusSearch = true
-				h.applyFilter(false)
-				h.invalidate()
-			}
-		}
-
-		monitoring := h.plugin.Monitoring()
-		dotColor := pal.Success
-		monLabel := i18n.S("监听中", "Monitoring")
-		monTip := i18n.S("正在监听剪贴板（点击暂停）", "Monitoring clipboard (click to pause)")
-		if !monitoring {
-			dotColor = pal.Warning
-			monLabel = i18n.S("已暂停", "Paused")
-			monTip = i18n.S("剪贴板监听已暂停（点击恢复）", "Clipboard monitoring paused (click to resume)")
-		}
-		monBtn := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Label(monLabel).Tooltip(monTip).Transition(pureui.HoverTransition)
-		if monBtn.Pressed() {
-			monBtn.Background(pal.CardActive)
-		} else if monBtn.Hovered() {
-			monBtn.Background(pal.CardHover)
-		} else {
-			monBtn.Background(ui.Transparent)
-		}
-		monBtn.Children(func() {
-			ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor)
-		})
-		monBtn.OnClick(h.toggleMonitoringWithToast)
-
-		viewTip := i18n.S("展开双栏预览 (Tab)", "Expand split preview (Tab)")
-		if !h.compact {
-			viewTip = i18n.S("收起为精简浮窗 (Tab)", "Collapse to compact popup (Tab)")
-		}
-		if pureui.IconButton(c, pureui.IconPanelRight, i18n.S("切换视图", "Toggle View"), viewTip, !h.compact, false, pal).Size(26, 26).Radius(6).Clicked() {
-			h.toggleCompact()
-		}
-		if !h.compact || h.pinned {
-			if pureui.IconButton(c, pureui.IconPin, i18n.S("钉住", "Pin"), i18n.S("钉住面板（失焦不自动关闭）", "Pin panel (stay open when unfocused)"), h.pinned, false, pal).Size(26, 26).Radius(6).Clicked() {
-				h.pinned = !h.pinned
-				h.invalidate()
-			}
-		}
-
-		moreBtn := pureui.IconButton(c, pureui.IconMoreHorizontal, i18n.S("更多操作", "More Actions"), i18n.S("更多操作", "More actions"), false, false, pal).Size(26, 26).Radius(6)
-		moreBtn.Menu(func(m *ui.Menu) {
-			if m.Item(i18n.S("钉住面板", "Pin Panel")).Checked(h.pinned).Chosen() {
-				h.pinned = !h.pinned
-				h.invalidate()
-			}
-			monMenuLabel := i18n.S("暂停剪贴板监听", "Pause Clipboard Monitoring")
-			if !monitoring {
-				monMenuLabel = i18n.S("恢复剪贴板监听", "Resume Clipboard Monitoring")
-			}
-			if m.Item(monMenuLabel).Chosen() {
-				h.toggleMonitoringWithToast()
-			}
-			m.Separator()
-			if m.Item(i18n.S("清空非收藏历史…", "Clear Unstarred History…")).Chosen() {
-				h.confirmClear = true
-				h.invalidate()
-			}
-			if m.Item(i18n.S("打开 PureClip 设置…", "Open PureClip Settings…")).Chosen() {
-				h.openSettings()
-			}
-			m.Separator()
-			if m.Item(i18n.S("关闭 (Esc)", "Close (Esc)")).Chosen() {
-				h.closeWindow()
-			}
-		})
-	})
-	ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-}
-
-func (h *historyView) filterRow(c *ui.Context, pal pureui.Palette) {
+func (h *historyView) topBar(c *ui.Context, pal pureui.Palette) {
 	filters := [...]struct {
 		label      string
 		icon       *ui.SVG
@@ -894,13 +799,21 @@ func (h *historyView) filterRow(c *ui.Context, pal pureui.Palette) {
 	if pal.Dark {
 		pillCol = pal.AccentHover
 	}
-	ui.Row(c).Height(36).Padding(0, 12).Gap(6).AlignItems(ui.Center).Background(pal.Bg).Children(func() {
-		ui.Row(c).Padding(2).Gap(2).Radius(8).Background(pal.SidebarBg).
-			Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
-			AlignItems(ui.Center).Children(func() {
+	headerBg := pal.BgElevated
+	if pal.Vibrant {
+		headerBg = ui.Transparent
+	}
+	height := float32(42)
+	if h.compact {
+		height = 40
+	}
+
+	ui.Row(c).Height(height).Padding(0, 10).Gap(6).AlignItems(ui.Center).Background(headerBg).DragWindow().Children(func() {
+		// Left: 5 borderless WinUI 3 icon filter tabs (0px outer capsule, 0px active border)
+		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 			for i, f := range filters {
 				active := h.filter == i
-				btn := ui.ButtonBase(c.Key(i)).Size(30, 26).Radius(6).Center().Label(f.label).Tooltip(f.label).Transition(pureui.HoverTransition)
+				btn := ui.ButtonBase(c.Key(i)).Size(30, 28).Radius(6).Center().Label(f.label).Tooltip(f.label).Transition(pureui.HoverTransition)
 				fg := pal.TextMuted
 				bg := ui.Transparent
 				ic := f.icon
@@ -911,7 +824,7 @@ func (h *historyView) filterRow(c *ui.Context, pal pureui.Palette) {
 						fg = pal.Favorite
 					}
 				} else if btn.Pressed() {
-					bg = pal.CardActive
+					bg = winUIActiveFill(pal)
 					fg = pal.Text
 				} else if btn.Hovered() {
 					bg = pal.CardHover
@@ -921,18 +834,18 @@ func (h *historyView) filterRow(c *ui.Context, pal pureui.Palette) {
 				btn.Children(func() {
 					if active {
 						ui.Box(c.Key("clip-filter-bg")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(6).
-							Background(pal.CardActive).Border(1, pal.Border).PassThrough().
+							Background(winUIActiveFill(pal)).PassThrough().
 							Transition(ui.ElementTransition{Match: clipFilterPill{}, Animation: &pureui.NavPillSpring})
 					}
 					ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Center().Gap(2).PassThrough().Children(func() {
 						ui.Icon(c, ic).Size(14, 14).TextColor(fg)
-						ui.Box(c).Size(10, 2).Center().Children(func() {
+						ui.Box(c).Size(12, 3).Center().Children(func() {
 							if active {
 								barCol := pillCol
 								if f.star {
 									barCol = pal.Favorite
 								}
-								ui.Box(c.Key("clip-filter-bar")).Size(10, 2).Radius(1).Background(barCol).
+								ui.Box(c.Key("clip-filter-bar")).Size(12, 3).Radius(1.5).Background(barCol).
 									Transition(ui.ElementTransition{Match: clipFilterBar{}, Animation: &pureui.NavPillSpring})
 							}
 						})
@@ -946,21 +859,132 @@ func (h *historyView) filterRow(c *ui.Context, pal pureui.Palette) {
 				}
 			}
 		})
+
 		ui.Spacer(c)
-		countText := i18n.F("%d 条", "%d items", len(h.items))
-		if h.compact {
-			countText = fmt.Sprintf("%d", len(h.items))
-		}
-		ui.Text(c, countText).FontSize(10.5).SingleLine().TextColor(pal.TextMuted.Alpha(0.75)).ContentTransition(ui.ContentTransition{Numeric: true})
+
+		// Right: monitoring dot, split/compact toggle, pin, and overflow menu
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			monitoring := h.plugin.Monitoring()
+			dotColor := pal.Success
+			monLabel := i18n.S("监听中", "Monitoring")
+			monTip := i18n.S("正在监听剪贴板（点击暂停）", "Monitoring clipboard (click to pause)")
+			if !monitoring {
+				dotColor = pal.Warning
+				monLabel = i18n.S("已暂停", "Paused")
+				monTip = i18n.S("剪贴板监听已暂停（点击恢复）", "Clipboard monitoring paused (click to resume)")
+			}
+			monBtn := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Label(monLabel).Tooltip(monTip).Transition(pureui.HoverTransition)
+			if monBtn.Pressed() {
+				monBtn.Background(winUIActiveFill(pal))
+			} else if monBtn.Hovered() {
+				monBtn.Background(pal.CardHover)
+			} else {
+				monBtn.Background(ui.Transparent)
+			}
+			monBtn.Children(func() {
+				ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor)
+			})
+			monBtn.OnClick(h.toggleMonitoringWithToast)
+
+			viewTip := i18n.S("展开双栏预览 (Tab)", "Expand split preview (Tab)")
+			if !h.compact {
+				viewTip = i18n.S("收起为精简浮窗 (Tab)", "Collapse to compact popup (Tab)")
+			}
+			if pureui.IconButton(c, pureui.IconPanelRight, i18n.S("切换视图", "Toggle View"), viewTip, !h.compact, false, pal).Size(26, 26).Radius(6).Clicked() {
+				h.toggleCompact()
+			}
+			if !h.compact || h.pinned {
+				if pureui.IconButton(c, pureui.IconPin, i18n.S("钉住", "Pin"), i18n.S("钉住面板（失焦不自动关闭）", "Pin panel (stay open when unfocused)"), h.pinned, false, pal).Size(26, 26).Radius(6).Clicked() {
+					h.pinned = !h.pinned
+					h.invalidate()
+				}
+			}
+
+			moreBtn := pureui.IconButton(c, pureui.IconMoreHorizontal, i18n.S("更多操作", "More Actions"), i18n.S("更多操作", "More actions"), false, false, pal).Size(26, 26).Radius(6)
+			moreBtn.Menu(func(m *ui.Menu) {
+				if m.Item(i18n.S("钉住面板", "Pin Panel")).Checked(h.pinned).Chosen() {
+					h.pinned = !h.pinned
+					h.invalidate()
+				}
+				monMenuLabel := i18n.S("暂停剪贴板监听", "Pause Clipboard Monitoring")
+				if !monitoring {
+					monMenuLabel = i18n.S("恢复剪贴板监听", "Resume Clipboard Monitoring")
+				}
+				if m.Item(monMenuLabel).Chosen() {
+					h.toggleMonitoringWithToast()
+				}
+				m.Separator()
+				if m.Item(i18n.S("清空非收藏历史…", "Clear Unstarred History…")).Chosen() {
+					h.confirmClear = true
+					h.invalidate()
+				}
+				if m.Item(i18n.S("打开 PureClip 设置…", "Open PureClip Settings…")).Chosen() {
+					h.openSettings()
+				}
+				m.Separator()
+				if m.Item(i18n.S("关闭 (Esc)", "Close (Esc)")).Chosen() {
+					h.closeWindow()
+				}
+			})
+		})
 	})
-	ui.Box(c).Height(1).FillWidth().Background(pal.Border)
+	ui.Box(c).Height(1).FillWidth().Background(winUIDivider(pal))
+}
+
+func (h *historyView) searchFooter(c *ui.Context, pal pureui.Palette) {
+	placeholder := i18n.S("搜索剪贴板历史…", "Search clipboard history…")
+	footerBg := pal.BgElevated
+	if pal.Vibrant {
+		footerBg = ui.Transparent
+	}
+	ui.Box(c).Height(1).FillWidth().Background(winUIDivider(pal))
+	ui.Row(c).Height(38).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(footerBg).Children(func() {
+		ui.Icon(c, pureui.IconSearch).Size(14, 14).TextColor(pal.TextMuted).Shrink(0)
+		field := ui.TextInputBase(c, &h.query).Placeholder(placeholder).Label(i18n.S("搜索", "Search")).
+			Grow(1).MinWidth(80).Bind(&h.search).
+			Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
+		if h.focusSearch {
+			h.search.Focus()
+			h.focusSearch = false
+		}
+		if field.Changed() {
+			h.applyFilter(h.query != "")
+		}
+		if field.Submitted() && h.selected >= 0 && h.selected < len(h.items) {
+			h.pending, h.pendingID = "paste", h.items[h.selected].ID
+			h.invalidate()
+		}
+
+		if h.query != "" {
+			if pureui.IconButton(c, pureui.IconXCircle, i18n.S("清空搜索", "Clear search"), i18n.S("清空搜索关键字", "Clear search query"), false, false, pal).Size(22, 22).Radius(5).Clicked() {
+				h.query = ""
+				h.focusSearch = true
+				h.applyFilter(false)
+				h.invalidate()
+			}
+		}
+
+		if h.statusAlert > 0 && h.status != "" {
+			dotCol := pal.Warning
+			if h.statusAlert >= 2 {
+				dotCol = pal.Danger
+			}
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Box(c).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
+				ui.Text(c, h.status).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
+			})
+		} else {
+			ui.Text(c, fmt.Sprintf("%d", len(h.items))).FontSize(10.5).SingleLine().
+				TextColor(pal.TextMuted.Alpha(0.75)).Shrink(0).
+				ContentTransition(ui.ContentTransition{Numeric: true})
+		}
+	})
 }
 
 func (h *historyView) emptyBody(c *ui.Context, pal pureui.Palette) {
 	if h.query != "" || h.filter != 0 {
 		pureui.EmptyState(c, pureui.IconSearch, i18n.S("没有匹配的记录", "No matching items"), i18n.S("尝试更换搜索关键字，或重置当前类型筛选条件。", "Try a different search term or reset the active type filter."), pal, func() {
 			btn := ui.ButtonBase(c).Height(34).Padding(0, 16).Radius(9).Center().Label(i18n.S("重置筛选", "Reset Filter")).
-				InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22)).
 				Shadow(0, 4, 12, 0, pal.Accent.Alpha(0.28))
 			if btn.Pressed() {
 				btn.Background(pal.AccentPressed)
@@ -1014,10 +1038,7 @@ func (h *historyView) listPane(c *ui.Context, pal pureui.Palette) {
 	h.list.Label = func(i int) string { return rowTitle(h.items[i]) }
 	h.list.Selected = &h.selected
 
-	selectedBg := pal.CardHover
-	if pal.Dark || pal.Vibrant {
-		selectedBg = pal.CardActive
-	}
+	selectedBg := winUIActiveFill(pal)
 	listTheme := *c.Theme()
 	listTheme.Accent = ui.Transparent
 	listTheme.AccentText = pal.Text
@@ -1096,9 +1117,8 @@ func (h *historyView) compactView(c *ui.Context, pal pureui.Palette) {
 	if pal.Vibrant {
 		shellRadius = 8
 	}
-	ui.Column(c).Fill().Background(pal.Bg).Radius(shellRadius).Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().Children(func() {
-		h.searchHeader(c, pal)
-		h.filterRow(c, pal)
+	ui.Column(c).Fill().Background(pal.Bg).Radius(shellRadius).Border(1, winUICardBorder(pal)).Clip().Children(func() {
+		h.topBar(c, pal)
 		ui.Box(c).Grow(1).MinHeight(0).Children(func() {
 			if len(h.items) == 0 {
 				h.emptyBody(c, pal)
@@ -1106,7 +1126,7 @@ func (h *historyView) compactView(c *ui.Context, pal pureui.Palette) {
 			}
 			h.listPane(c, pal)
 		})
-		h.footer(c, pal)
+		h.searchFooter(c, pal)
 	})
 }
 
@@ -1160,7 +1180,7 @@ func (h *historyView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg u
 	r.Children(func() {
 		if selected {
 			ui.Box(c.Key("clip-sel-bg")).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(8).
-				Background(selectedBg).Border(1, pal.Border).PassThrough().
+				Background(selectedBg).PassThrough().
 				Transition(ui.ElementTransition{Match: clipSelBg{}, Animation: &pureui.NavPillSpring})
 		}
 		ui.Row(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Padding(6, 9, 6, 6).Gap(9).AlignItems(ui.Center).PassThrough().Children(func() {
@@ -1255,9 +1275,9 @@ func softActionButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active
 			fg = pal.Danger
 		}
 	default:
-		b.Border(1, pal.Border)
+		b.Border(1, winUICardBorder(pal))
 		if pressed {
-			bg = pal.CardActive
+			bg = winUIActiveFill(pal)
 			fg = pal.Text
 		} else if b.Hovered() {
 			bg = pal.CardHover
@@ -1299,7 +1319,7 @@ func (h *historyView) previewPane(c *ui.Context, pal pureui.Palette) {
 			case core.KindFiles:
 				payload = DecodePayload(rec.PayloadJSON)
 				leftMeta = i18n.F("%d 个文件", "%d files", len(payload.Files))
-				ui.Box(c).Fill().Padding(10, 12).Radius(10).Background(pal.CardBg).Border(1, pal.Border).Children(func() {
+				ui.Box(c).Fill().Padding(10, 12).Radius(10).Background(pal.CardBg).Border(1, winUICardBorder(pal)).Children(func() {
 					ui.Scroll(c).Fill().Children(func() {
 						ui.Column(c).Gap(6).Children(func() {
 							for _, p := range payload.Files {
@@ -1333,7 +1353,7 @@ func (h *historyView) previewPane(c *ui.Context, pal pureui.Palette) {
 				lines := strings.Count(bodyStr, "\n") + 1
 				chars := utf8.RuneCountInString(bodyStr)
 				leftMeta = i18n.F("%d 字符 · %d 行", "%d chars · %d lines", chars, lines)
-				ui.Box(c).Fill().Padding(12, 14).Radius(10).Background(pal.CardBg).Border(1, pal.Border).Children(func() {
+				ui.Box(c).Fill().Padding(12, 14).Radius(10).Background(pal.CardBg).Border(1, winUICardBorder(pal)).Children(func() {
 					ui.Scroll(c).Fill().Children(func() {
 						ui.Text(c, bodyStr).FontSize(12.5).LineHeight(1.55).Selectable().TextColor(pal.Text)
 					})
@@ -1532,7 +1552,7 @@ func (h *historyView) drawImageStage(c *ui.Context, rec *Record, pal pureui.Pale
 			p.Clip(imgRect, 6, func() {
 				p.Image(h.previewBitmap, imgRect, ui.FillBox)
 			})
-			p.Stroke(imgRect, pal.BorderStrong, 6, 1)
+			p.Stroke(imgRect, winUICardBorder(pal), 6, 1)
 		}
 	})
 }
@@ -1569,7 +1589,7 @@ func (h *historyView) previewPopoverView(c *ui.Context) {
 	if pal.Vibrant {
 		headerBg = ui.Transparent
 	}
-	ui.Column(c.Key("clip-preview-popover")).Fill().Background(pal.Bg).Radius(shellRadius).Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().
+	ui.Column(c.Key("clip-preview-popover")).Fill().Background(pal.Bg).Radius(shellRadius).Border(1, winUICardBorder(pal)).Clip().
 		Transition(clipPopoverTransition).Children(func() {
 		// Header
 		ui.Row(c).Height(34).Padding(0, 12).Gap(6).AlignItems(ui.Center).Background(headerBg).Children(func() {
@@ -1622,7 +1642,7 @@ func (h *historyView) previewPopoverView(c *ui.Context) {
 				})
 
 			default:
-				ui.Box(c).Grow(1).MinHeight(0).Padding(10, 12).Radius(9).Background(pal.BgInset).Border(1, pal.Border).Children(func() {
+				ui.Box(c).Grow(1).MinHeight(0).Padding(10, 12).Radius(9).Background(pal.BgInset).Border(1, winUICardBorder(pal)).Children(func() {
 					ui.Scroll(c).Fill().Children(func() {
 						ui.Text(c, bodyStr).FontSize(12).LineHeight(1.50).TextColor(pal.Text)
 					})
@@ -1656,6 +1676,33 @@ func (h *historyView) previewPopoverView(c *ui.Context) {
 	})
 }
 
+func winUICardBorder(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		if pal.Vibrant {
+			return ui.RGBA(0, 0, 0, 0.22)
+		}
+		return ui.RGBA(0, 0, 0, 0.36)
+	}
+	return ui.RGBA(0, 0, 0, 0.06)
+}
+
+func winUIActiveFill(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		return ui.RGBA(255, 255, 255, 0.06)
+	}
+	if pal.Vibrant {
+		return ui.RGBA(0, 0, 0, 0.045)
+	}
+	return ui.RGBA(0, 0, 0, 0.055)
+}
+
+func winUIDivider(pal pureui.Palette) ui.Color {
+	if pal.Dark {
+		return ui.RGBA(255, 255, 255, 0.06)
+	}
+	return ui.RGBA(0, 0, 0, 0.06)
+}
+
 func (h *historyView) moveSelection(delta int) {
 	if len(h.items) == 0 {
 		return
@@ -1680,39 +1727,6 @@ func (h *historyView) moveSelection(delta int) {
 	}
 	h.list.ScrollTo(h.selected, ui.Center)
 	h.invalidate()
-}
-
-func (h *historyView) footer(c *ui.Context, pal pureui.Palette) {
-	footerBg := pal.SidebarBg
-	if pal.Vibrant {
-		footerBg = ui.Transparent
-	}
-	ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-	ui.Row(c).Height(26).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(footerBg).Children(func() {
-		if h.statusAlert > 0 && h.status != "" {
-			dotCol := pal.Warning
-			if h.statusAlert >= 2 {
-				dotCol = pal.Danger
-			}
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-				ui.Box(c).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
-				ui.Text(c, h.status).FontSize(10).SingleLine().TextColor(pal.TextMuted)
-			})
-		} else {
-			hints := i18n.S("↵ 粘贴   Ctrl+1-9 快选   Ctrl+P 贴图   Del 删除", "↵ Paste · Ctrl+1-9 Quick · Ctrl+P Pin · Del Delete")
-			if h.compact {
-				hints = i18n.S("↵ 粘贴   Ctrl+1-9 快选   Tab 展开", "↵ Paste · Ctrl+1-9 Quick · Tab Expand")
-			}
-			ui.Text(c, hints).FontSize(10).SingleLine().TextColor(pal.TextMuted.Alpha(0.75))
-			ui.Spacer(c)
-		}
-
-		rightHint := i18n.S("Tab 收起", "Tab Compact")
-		if h.compact {
-			rightHint = "Esc"
-		}
-		ui.Text(c, rightHint).FontSize(10).SingleLine().TextColor(pal.TextMuted.Alpha(0.70))
-	})
 }
 
 func (h *historyView) decodeScaledImage(rec *Record, maxW, maxH int, scaler xdraw.Scaler) (image.Image, error) {

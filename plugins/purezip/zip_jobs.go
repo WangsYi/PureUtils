@@ -651,8 +651,7 @@ func (j *zipJob) progressView(c *ui.Context, pal pureui.Palette, prog archive.Pr
 		title = zipJobPausedTitle(j.verb)
 	}
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(40, 40).Radius(11).Gradient(pal.Accent, pal.AccentEnd, 135).Center().Shrink(0).
-			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).Children(func() {
+		ui.Box(c).Size(40, 40).Radius(11).Gradient(pal.Accent, pal.AccentEnd, 135).Center().Shrink(0).Children(func() {
 			ui.Icon(c, icon).Size(20, 20).TextColor(pal.AccentText)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
