@@ -61,8 +61,8 @@
 
 前往 [**GitHub Releases**](https://github.com/WangsYi/PureUtils/releases) 下载（单用户免管理员安装，可自由勾选组件与文件关联）：
 
-- **标准安装包** `PureUtils-1.13.1-setup.exe`：轻量集成核心程序与常用原生解码/录屏引擎。
-- **离线全组件大包** `PureUtils-1.13.1-setup-full.exe`：额外预装 `PP-OCRv5` 增强识别引擎与 `PawnIO` 传感器扩展，零额外下载。
+- **标准安装包** `PureUtils-1.14.0-setup.exe`：轻量集成核心程序与常用原生解码/录屏引擎。
+- **离线全组件大包** `PureUtils-1.14.0-setup-full.exe`：额外预装 `PP-OCRv5` 增强识别引擎与 `PawnIO` 传感器扩展，零额外下载。
 
 ## 常用快捷键
 
