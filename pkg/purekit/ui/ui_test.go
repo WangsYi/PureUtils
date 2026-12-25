@@ -226,3 +226,162 @@ func TestVibrantPaletteAndWindowTitleBar(t *testing.T) {
 			lightMica.SidebarBg, lightMica.BgElevated, lightMica.CardBg, lightMica.ControlBg)
 	}
 }
+
+func TestFluent2TokensAndHudGlassContrast(t *testing.T) {
+	for _, vibrant := range []bool{true, false} {
+		dark := PaletteForSurface(true, vibrant)
+		light := PaletteForSurface(false, vibrant)
+
+		// Specular highlights and surface strokes must be visible and ordered.
+		for _, pal := range []Palette{dark, light} {
+			if pal.Specular.A == 0 || pal.SpecularStrong.A < pal.Specular.A {
+				t.Fatalf("dark=%v vibrant=%v invalid specular tokens: spec=%+v strong=%+v",
+					pal.Dark, pal.Vibrant, pal.Specular, pal.SpecularStrong)
+			}
+			if pal.SurfaceStroke.A == 0 || pal.SurfaceGlass.A == 0 || pal.SurfaceGlassBorder.A == 0 {
+				t.Fatalf("dark=%v vibrant=%v missing surface glass tokens: stroke=%+v glass=%+v border=%+v",
+					pal.Dark, pal.Vibrant, pal.SurfaceStroke, pal.SurfaceGlass, pal.SurfaceGlassBorder)
+			}
+			if pal.AmbientScrim.A == 0 || pal.AccentGlow.A == 0 || pal.HudPressed.A == 0 {
+				t.Fatalf("dark=%v vibrant=%v missing ambient/accent/hud tokens: scrim=%+v glow=%+v pressed=%+v",
+					pal.Dark, pal.Vibrant, pal.AmbientScrim, pal.AccentGlow, pal.HudPressed)
+			}
+			if pal.HudGlassTint.A == 0 || pal.HudGlassBorder.A == 0 || pal.HudGlassSpecular.A == 0 ||
+				pal.HudGlassHover.A == 0 || pal.HudGlassPressed.A == 0 {
+				t.Fatalf("dark=%v vibrant=%v missing HudGlass tokens", pal.Dark, pal.Vibrant)
+			}
+		}
+
+		// Adaptive HUD glass polarity: dark mode has dark glass + bright text; light mode has bright glass + dark text.
+		if dark.HudGlassTint.R > 60 || dark.HudGlassText.R < 200 {
+			t.Fatalf("vibrant=%v dark HudGlass contrast inverted: tint=%+v text=%+v",
+				vibrant, dark.HudGlassTint, dark.HudGlassText)
+		}
+		if light.HudGlassTint.R < 220 || light.HudGlassText.R > 60 {
+			t.Fatalf("vibrant=%v light HudGlass contrast inverted: tint=%+v text=%+v",
+				vibrant, light.HudGlassTint, light.HudGlassText)
+		}
+	}
+}
+
+func TestFluent2EasingAndMotionPresets(t *testing.T) {
+	curves := []struct {
+		name string
+		fn   mygoui.Easing
+	}{
+		{"FluentDecelerateMax", FluentDecelerateMax},
+		{"FluentDecelerate", FluentDecelerate},
+		{"FluentAccelerate", FluentAccelerate},
+		{"FluentEasyEase", FluentEasyEase},
+	}
+	for _, tc := range curves {
+		if tc.fn == nil {
+			t.Fatalf("%s is nil", tc.name)
+		}
+		if v0 := tc.fn(0); v0 < -0.001 || v0 > 0.001 {
+			t.Fatalf("%s(0) = %v, want ~0", tc.name, v0)
+		}
+		if v1 := tc.fn(1); v1 < 0.999 || v1 > 1.001 {
+			t.Fatalf("%s(1) = %v, want ~1", tc.name, v1)
+		}
+	}
+	if FluentDecelerateMax(0.3) <= 0.3 || FluentDecelerate(0.3) <= 0.3 {
+		t.Fatalf("decelerate curves should front-load motion: max=%v std=%v",
+			FluentDecelerateMax(0.3), FluentDecelerate(0.3))
+	}
+	if FluentAccelerate(0.3) >= 0.3 {
+		t.Fatalf("accelerate curve should back-load motion: accel=%v", FluentAccelerate(0.3))
+	}
+
+	// Verify spring presets and transitions render cleanly across Dark/Light Mica and opaque fallback.
+	showBar := true
+	showPopover := false
+	clicks := 0
+
+	view := func(c *mygoui.Context) {
+		pal := ApplyTheme(c)
+		mygoui.Column(c).Fill().Padding(16).Gap(10).Background(pal.Bg).Children(func() {
+			if showBar {
+				mygoui.Row(c.Key("floating-bar")).Padding(6, 10).Gap(6).Radius(10).
+					Material(MediaHudGlass(pal)).Border(1, pal.HudGlassBorder).
+					Transition(BarFadeTransition).Children(func() {
+					if IconButton(c.Key("ib-std"), IconRotateCw, "Rotate", "Rotate 90", false, false, pal).Clicked() {
+						clicks++
+					}
+					IconButton(c.Key("ib-act"), IconFlipHorizontal, "Flip H", "Flip horizontal", true, false, pal)
+					IconButton(c.Key("ib-dng"), IconTrash, "Delete", "Delete item", false, true, pal)
+					FramedIconButton(c.Key("fib-std"), IconZoomIn, "Zoom In", "Zoom in", false, false, 30, pal)
+					FramedIconButton(c.Key("fib-act"), IconZoomOut, "Zoom Out", "Zoom out", true, false, 30, pal)
+					HudIconButton(c.Key("hib-std"), IconFitScreen, "Fit", "Fit to screen", false, false, false, pal)
+					HudIconButton(c.Key("hib-act"), IconGallery, "Filmstrip", "Toggle filmstrip", true, false, false, pal)
+					HudIconButton(c.Key("hib-dis"), IconFlipVertical, "Flip V", "Flip vertical", false, true, false, pal)
+					if AdaptiveHudIconButton(c.Key("ahib-std"), IconChevronLeft, "Previous", "Previous photo", false, false, false, pal).Clicked() {
+						showPopover = !showPopover
+					}
+					AdaptiveHudIconButton(c.Key("ahib-act"), IconChevronRight, "Next", "Next photo", true, false, false, pal)
+					AdaptiveHudIconButton(c.Key("ahib-dng"), IconTrash, "Remove", "Remove photo", false, false, true, pal)
+					AdaptiveHudIconButton(c.Key("ahib-dis"), IconClose, "Disabled", "Disabled", false, true, false, pal)
+				})
+			}
+			if showPopover {
+				mygoui.Box(c.Key("popover")).Padding(10, 14).Radius(10).
+					Material(SurfaceGlass(pal)).Border(1, pal.SurfaceGlassBorder).
+					Transition(PopoverTransition).Children(func() {
+					mygoui.Text(c, "Photo Details").FontSize(12).TextColor(pal.Text)
+				})
+			}
+			mygoui.Box(c.Key("dialog-card")).Padding(10, 14).Radius(10).
+				Background(pal.CardBg).Border(1, pal.SurfaceStroke).
+				Transition(DialogTransition).Children(func() {
+				mygoui.Text(c, "Fluent 2 Motion").FontSize(12).TextColor(pal.Text)
+			})
+		})
+	}
+
+	tt := mygoui.NewTester(view, 760, 420)
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			tt.SetDark(dark)
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+			if !tt.HasText("Fluent 2 Motion") {
+				t.Fatalf("vibrant=%v dark=%v missing dialog text", vibrant, dark)
+			}
+		}
+	}
+
+	// Exercise tactile hover/click/press scale + popover reveal.
+	tt.SetVibrancy(true)
+	tt.SetDark(true)
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if r, ok := tt.Find("Rotate"); ok {
+		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		tt.Frame()
+		tt.Click("Rotate")
+		tt.Advance(500 * time.Millisecond)
+		tt.Frame()
+		if clicks == 0 {
+			t.Fatal("expected Rotate IconButton click to register")
+		}
+	} else {
+		t.Fatal("missing Rotate button")
+	}
+
+	if _, ok := tt.Find("Previous"); ok {
+		tt.Click("Previous")
+		tt.Advance(500 * time.Millisecond)
+		tt.Frame()
+		if !tt.HasText("Photo Details") {
+			t.Fatalf("expected popover to appear after clicking AdaptiveHudIconButton; texts=%v", tt.Texts())
+		}
+	} else {
+		t.Fatal("missing Previous AdaptiveHudIconButton")
+	}
+
+	// Exercise BarFadeTransition exit cleanly.
+	showBar = false
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+}

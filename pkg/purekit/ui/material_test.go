@@ -17,6 +17,28 @@ func TestAdaptiveGlassSoftwareFallbackThemesAndVibrancy(t *testing.T) {
 				Children(func() {
 					mygoui.Text(c, "Adaptive HUD").FontSize(12).TextColor(pal.HudText)
 				})
+			mygoui.Row(c).Padding(8, 12).Radius(12).
+				Material(MediaHudGlass(pal)).
+				Border(1, pal.HudGlassBorder).
+				Children(func() {
+					mygoui.Text(c, "Media HUD Glass").FontSize(12).TextColor(pal.HudGlassText)
+				})
+			mygoui.Row(c).Padding(8, 12).Radius(10).
+				Material(SurfaceGlass(pal)).
+				Border(1, pal.SurfaceGlassBorder).
+				Children(func() {
+					mygoui.Text(c, "Surface Glass").FontSize(12).TextColor(pal.Text)
+				})
+			mygoui.Row(c).Padding(8, 12).Radius(10).
+				Material(ClearHudGlass(pal.HudGlassTint, pal.HudGlassSpecular)).
+				Children(func() {
+					mygoui.Text(c, "Clear HUD Glass").FontSize(12).TextColor(pal.HudGlassText)
+				})
+			mygoui.Row(c).Padding(8, 12).Radius(10).
+				Material(InteractiveGlass(pal.SurfaceGlass, pal.SpecularStrong)).
+				Children(func() {
+					mygoui.Text(c, "Interactive Glass").FontSize(12).TextColor(pal.Text)
+				})
 			mygoui.Box(c).Padding(8, 12).Radius(10).
 				Material(HudGlass(mygoui.Transparent)).
 				Children(func() {
@@ -25,18 +47,30 @@ func TestAdaptiveGlassSoftwareFallbackThemesAndVibrancy(t *testing.T) {
 		})
 	}
 
-	tt := mygoui.NewTester(view, 480, 320)
+	tt := mygoui.NewTester(view, 480, 420)
 	for _, vibrant := range []bool{true, false} {
 		tt.SetVibrancy(vibrant)
 		for _, dark := range []bool{true, false} {
 			tt.SetDark(dark)
 			tt.Advance(500 * time.Millisecond)
 			tt.Frame()
-			for _, want := range []string{"Adaptive HUD", "Default Glass Fallback"} {
+			for _, want := range []string{
+				"Adaptive HUD",
+				"Media HUD Glass",
+				"Surface Glass",
+				"Clear HUD Glass",
+				"Interactive Glass",
+				"Default Glass Fallback",
+			} {
 				if !tt.HasText(want) {
 					t.Fatalf("vibrant=%v dark=%v missing %q; texts=%v", vibrant, dark, want, tt.Texts())
 				}
 			}
 		}
+	}
+
+	darkPal := PaletteForSurface(true, true)
+	if MediaHudGlass(darkPal).TopSpecular.A == 0 || SurfaceGlass(darkPal).TopSpecular.A == 0 {
+		t.Fatal("expected MediaHudGlass and SurfaceGlass to include top specular highlights")
 	}
 }

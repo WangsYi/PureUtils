@@ -9,13 +9,39 @@ import (
 	"pureutils/pkg/purekit/i18n"
 )
 
+// Fluent 2 easing curves shared across PureUtils desktop surfaces.
+var (
+	FluentDecelerateMax = ui.CubicBezier(0.0, 0.0, 0.0, 1.0)
+	FluentDecelerate    = ui.CubicBezier(0.1, 0.9, 0.2, 1.0)
+	FluentAccelerate    = ui.CubicBezier(0.7, 0.0, 1.0, 0.5)
+	FluentEasyEase      = ui.CubicBezier(0.33, 0.0, 0.67, 1.0)
+)
+
 // Fluent 2 motion presets shared across PureUtils desktop windows.
 var (
-	HoverTransition     = ui.ElementTransition{Colors: true, Duration: 130 * time.Millisecond, Ease: ui.EaseOut}
-	NavPillSpring       = ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.14}}
-	PageEnterTransition = ui.ElementTransition{Enter: &ui.Motion{Y: 14}, Animation: &ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut}}
-	RibbonTransition    = ui.ElementTransition{Enter: &ui.Motion{Collapse: true}, Exit: &ui.Motion{Collapse: true}, Duration: 180 * time.Millisecond, Ease: ui.EaseOut}
+	HoverTransition     = ui.ElementTransition{Colors: true, Duration: 120 * time.Millisecond, Ease: FluentDecelerate}
+	FastHoverTransition = ui.ElementTransition{Colors: true, Duration: 95 * time.Millisecond, Ease: FluentDecelerate}
+	NavPillSpring       = ui.Animation{Spring: ui.SpringOptions{Duration: 250 * time.Millisecond, Bounce: 0.12}}
+	SelectionSpring     = ui.Animation{Spring: ui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0.10}}
+	SmoothSpring        = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0.0}}
+	PressSpring         = ui.Animation{Spring: ui.SpringOptions{Duration: 150 * time.Millisecond, Bounce: 0.08}}
+	PageEnterTransition = ui.ElementTransition{Enter: &ui.Motion{Y: 12}, Animation: &ui.Animation{Duration: 240 * time.Millisecond, Ease: FluentDecelerateMax}}
+	RibbonTransition    = ui.ElementTransition{Enter: &ui.Motion{Collapse: true}, Exit: &ui.Motion{Collapse: true}, Duration: 190 * time.Millisecond, Ease: FluentDecelerate}
+	PopoverTransition   = ui.ElementTransition{Enter: &ui.Motion{Y: 6, Scale: 0.97}, Exit: &ui.Motion{Y: 4, Scale: 0.98}, Animation: &ui.Animation{Duration: 180 * time.Millisecond, Ease: FluentDecelerateMax}}
+	DialogTransition    = ui.ElementTransition{Enter: &ui.Motion{Y: 10, Scale: 0.96}, Exit: &ui.Motion{Y: 6, Scale: 0.97}, Animation: &ui.Animation{Duration: 220 * time.Millisecond, Ease: FluentDecelerateMax}}
+	BarFadeTransition   = ui.ElementTransition{Enter: &ui.Motion{Y: 4}, Exit: &ui.Motion{Y: 4}, Duration: 170 * time.Millisecond, Ease: FluentDecelerate}
+	TooltipTransition   = ui.ElementTransition{Enter: &ui.Motion{Y: 4, Scale: 0.97}, Animation: &ui.Animation{Duration: 150 * time.Millisecond, Ease: FluentDecelerateMax}}
 )
+
+func applyPressScale(b ui.Element, pressedScale float32) {
+	target := float32(1.0)
+	if b.Pressed() {
+		target = pressedScale
+	}
+	if s := b.AnimateTo("pureui-press-scale", target, PressSpring); s != 1.0 {
+		b.Scale(s, s)
+	}
+}
 
 // WindowTitleBar draws an integrated Fluent 2 title bar that clears native
 // caption buttons reported by c.TitleBar() and supports window dragging.
@@ -39,13 +65,17 @@ func WindowTitleBar(c *ui.Context, pal Palette, icon *ui.SVG, gradStart, gradEnd
 	return ui.Row(c).Height(h).FillWidth().Shrink(0).Padding(0, padRight, 0, padLeft).Gap(8).AlignItems(ui.Center).DragWindow().Children(func() {
 		if icon != nil {
 			ui.Box(c).Size(20, 20).Radius(6).Gradient(gradStart, gradEnd, 135).
-				InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).Center().Shrink(0).Children(func() {
+				Shadow(0, 1, 4, 0, gradEnd.Alpha(0.24)).
+				InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.28)).Center().Shrink(0).Children(func() {
 				ui.Icon(c, icon).Size(11, 11).TextColor(pal.AccentText)
 			})
 		}
-		ui.Text(c, title).FontSize(12).FontWeight(600).SingleLine().TextColor(pal.Text).Shrink(1).MinWidth(0)
+		ui.Text(c, title).FontSize(12.5).FontWeight(600).SingleLine().TextColor(pal.Text).Shrink(1).MinWidth(0)
 		if badge != "" {
-			ui.Text(c, badge).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
+			ui.Row(c).Padding(1.5, 6.5).Radius(999).Background(pal.ControlBg).Border(1, pal.Border).
+				InsetShadow(0, 1, 0, 0, pal.Specular).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Text(c, badge).FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
+			})
 		}
 		ui.Spacer(c)
 		if trailing != nil {
@@ -73,39 +103,45 @@ func KindVisual(k core.ClipboardKind, pal Palette) (icon *ui.SVG, label string, 
 
 // IconButton builds a square icon button with hover, pressed, active and danger states.
 func IconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, danger bool, pal Palette) ui.Element {
-	b := ui.ButtonBase(c).Size(28, 28).Radius(7).Center().Label(label).Transition(HoverTransition)
+	b := ui.ButtonBase(c).Size(28, 28).Radius(7).Center().Label(label).Transition(FastHoverTransition)
 	if tooltip != "" {
 		b.Tooltip(tooltip)
 	}
 	bg := ui.Transparent
 	fg := pal.TextSecondary
+	pressed := b.Pressed()
+	hovered := b.Hovered()
 	switch {
 	case active:
 		bg = pal.AccentSoft
 		fg = pal.Accent
-		if b.Pressed() {
+		b.Border(1, pal.AccentBorder)
+		if pressed {
 			bg = pal.Accent.Alpha(0.24)
-		} else if b.Hovered() {
+		} else if hovered {
 			bg = pal.Accent.Alpha(0.20)
+		} else {
+			b.InsetShadow(0, 1, 0, 0, pal.Specular)
 		}
 	case danger:
-		if b.Pressed() {
+		if pressed {
 			bg = pal.Danger.Alpha(0.24)
 			fg = pal.Danger
-		} else if b.Hovered() {
+		} else if hovered {
 			bg = pal.DangerSoft
 			fg = pal.Danger
 		}
 	default:
-		if b.Pressed() {
+		if pressed {
 			bg = pal.CardActive
 			fg = pal.Text
-		} else if b.Hovered() {
+		} else if hovered {
 			bg = pal.CardHover
 			fg = pal.Text
 		}
 	}
 	b.Background(bg)
+	applyPressScale(b, 0.94)
 	b.Children(func() {
 		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
 	})
@@ -114,41 +150,51 @@ func IconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, dang
 
 // FramedIconButton builds a tonal square action button suited for elevated toolbars.
 func FramedIconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, danger bool, size float32, pal Palette) ui.Element {
-	b := ui.ButtonBase(c).Size(size, size).Radius(9).Center().Label(label).Transition(HoverTransition)
+	b := ui.ButtonBase(c).Size(size, size).Radius(9).Center().Label(label).Transition(FastHoverTransition)
 	if tooltip != "" {
 		b.Tooltip(tooltip)
 	}
 	bg := pal.ControlBg
 	fg := pal.TextSecondary
 	pressed := b.Pressed()
+	hovered := b.Hovered()
 	switch {
 	case active:
 		bg = pal.AccentSoft
 		fg = pal.Accent
+		b.Border(1, pal.AccentBorder)
 		if pressed {
 			bg = pal.Accent.Alpha(0.24)
-		} else if b.Hovered() {
+		} else if hovered {
 			bg = pal.Accent.Alpha(0.20)
+		} else {
+			b.InsetShadow(0, 1, 0, 0, pal.Specular)
 		}
 	case danger:
 		if pressed {
 			bg = pal.Danger.Alpha(0.22)
 			fg = pal.Danger
-		} else if b.Hovered() {
+		} else if hovered {
 			bg = pal.DangerSoft
 			fg = pal.Danger
+		} else {
+			b.Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
 		}
 	default:
-		b.Border(1, pal.Border)
 		if pressed {
 			bg = pal.CardActive
 			fg = pal.Text
-		} else if b.Hovered() {
+			b.Border(1, pal.Border)
+		} else if hovered {
 			bg = pal.CardHover
 			fg = pal.Text
+			b.Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular)
+		} else {
+			b.Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
 		}
 	}
 	b.Background(bg)
+	applyPressScale(b, 0.95)
 	b.Children(func() {
 		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
 	})
@@ -157,7 +203,7 @@ func FramedIconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active
 
 // HudIconButton builds a compact dark-HUD icon button for overlays and pins.
 func HudIconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, disabled, danger bool, pal Palette) ui.Element {
-	b := ui.ButtonBase(c).Size(28, 28).Radius(7).Center().Label(label).Disabled(disabled)
+	b := ui.ButtonBase(c).Size(28, 28).Radius(7).Center().Label(label).Disabled(disabled).Transition(FastHoverTransition)
 	if tooltip != "" && !disabled {
 		b.Tooltip(tooltip)
 	}
@@ -168,8 +214,8 @@ func HudIconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, d
 		b.Background(ui.Transparent)
 	case active:
 		b.Gradient(pal.Accent, pal.AccentEnd, 135).
-			Shadow(0, 2, 10, 0, ui.RGBA(59, 130, 246, 0.40)).
-			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.24))
+			Shadow(0, 2, 10, 0, pal.AccentGlow).
+			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.26))
 		fg = pal.AccentText
 	case danger:
 		if b.Pressed() {
@@ -183,12 +229,64 @@ func HudIconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, d
 		}
 	default:
 		if b.Pressed() {
-			b.Background(ui.RGBA(255, 255, 255, 0.18))
+			b.Background(pal.HudPressed)
 		} else if b.Hovered() {
 			b.Background(pal.HudHover)
 		} else {
 			b.Background(ui.Transparent)
 		}
+	}
+	if !disabled {
+		applyPressScale(b, 0.94)
+	}
+	b.Children(func() {
+		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
+	})
+	return b
+}
+
+// AdaptiveHudIconButton builds a compact theme-adaptive icon button suited for
+// Microsoft Photos-style floating glass toolbars in both dark and light modes.
+func AdaptiveHudIconButton(c *ui.Context, icon *ui.SVG, label, tooltip string, active, disabled, danger bool, pal Palette) ui.Element {
+	b := ui.ButtonBase(c).Size(28, 28).Radius(7).Center().Label(label).Disabled(disabled).Transition(FastHoverTransition)
+	if tooltip != "" && !disabled {
+		b.Tooltip(tooltip)
+	}
+	fg := pal.HudGlassText
+	switch {
+	case disabled:
+		fg = pal.HudGlassMuted.Alpha(0.45)
+		b.Background(ui.Transparent)
+	case active:
+		b.Background(pal.AccentSoft).Border(1, pal.AccentBorder).
+			InsetShadow(0, 1, 0, 0, pal.HudGlassSpecular)
+		fg = pal.Accent
+		if b.Pressed() {
+			b.Background(pal.Accent.Alpha(0.24))
+		} else if b.Hovered() {
+			b.Background(pal.Accent.Alpha(0.20))
+		}
+	case danger:
+		if b.Pressed() {
+			b.Background(pal.Danger.Alpha(0.26))
+			fg = pal.Danger
+		} else if b.Hovered() {
+			b.Background(pal.DangerSoft)
+			fg = pal.Danger
+		} else {
+			b.Background(ui.Transparent)
+		}
+	default:
+		if b.Pressed() {
+			b.Background(pal.HudGlassPressed)
+		} else if b.Hovered() {
+			b.Background(pal.HudGlassHover)
+		} else {
+			b.Background(ui.Transparent)
+		}
+	}
+	if !disabled {
+		applyPressScale(b, 0.94)
 	}
 	b.Children(func() {
 		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
@@ -212,7 +310,8 @@ func PillBadgeBordered(c *ui.Context, text string, fg, bg, border ui.Color) ui.E
 
 // Keycap renders a subtle tonal keyboard shortcut badge.
 func Keycap(c *ui.Context, text string, pal Palette) ui.Element {
-	return ui.Box(c).Padding(2, 6).Radius(5).Background(pal.ControlBg).Border(1, pal.Border).Shrink(0).Children(func() {
+	return ui.Box(c).Padding(2, 6).Radius(5).Background(pal.ControlBg).Border(1, pal.Border).
+		InsetShadow(0, 1, 0, 0, pal.Specular).Shrink(0).Children(func() {
 		ui.Text(c, text).FontSize(10).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
 	})
 }
@@ -220,18 +319,19 @@ func Keycap(c *ui.Context, text string, pal Palette) ui.Element {
 // HudKeycap renders a translucent keyboard shortcut badge on dark HUD overlays.
 func HudKeycap(c *ui.Context, text string, pal Palette) ui.Element {
 	return ui.Box(c).Padding(2, 5).Radius(4).Background(ui.RGBA(255, 255, 255, 0.10)).
-		Border(1, ui.RGBA(255, 255, 255, 0.14)).Shrink(0).Children(func() {
+		Border(1, ui.RGBA(255, 255, 255, 0.14)).InsetShadow(0, 1, 0, 0, pal.HudHighlight).Shrink(0).Children(func() {
 		ui.Text(c, text).FontSize(10).FontWeight(600).SingleLine().TextColor(pal.HudText)
 	})
 }
 
-// InfoTip renders an inline info icon button that shows tip in a floating hover tooltip.
+// InfoTip renders an inline info icon button that shows tip in a smoothly
+// animated floating hover tooltip.
 func InfoTip(c *ui.Context, tip string, pal Palette) ui.Element {
 	if tip == "" {
 		return ui.Element{}
 	}
 	b := ui.ButtonBase(c).Size(18, 18).Radius(9).Center().Shrink(0).
-		Label(i18n.S("说明", "Info")).Description(tip).FocusRing(false).Transition(HoverTransition)
+		Label(i18n.S("说明", "Info")).Description(tip).FocusRing(false).Transition(FastHoverTransition)
 	hovered := b.Hovered()
 	bg := ui.Transparent
 	fg := pal.TextMuted
@@ -247,16 +347,20 @@ func InfoTip(c *ui.Context, tip string, pal Palette) ui.Element {
 		fill := pal.BgSolid
 		textCol := pal.Text
 		borderCol := pal.BorderStrong
+		specCol := pal.SpecularStrong
 		if !pal.Dark {
-			fill = ui.Hex("#181A20")
+			fill = ui.Hex("#1A1C22")
 			textCol = ui.Hex("#F9FAFB")
-			borderCol = ui.RGBA(255, 255, 255, 0.12)
+			borderCol = ui.RGBA(255, 255, 255, 0.13)
+			specCol = ui.RGBA(255, 255, 255, 0.14)
 		}
 		ui.Overlay(c, func() {
 			ui.Box(c).Absolute().PassThrough().Role(ui.RoleTooltip).
-				MaxWidth(320).Padding(6, 10).Radius(7).
+				MaxWidth(320).Padding(7, 11).Radius(8).
 				Background(fill).Border(1, borderCol).
-				Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.24)).
+				InsetShadow(0, 1, 0, 0, specCol).
+				Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.28)).
+				Transition(TooltipTransition).
 				AttachTo(b, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 6, 0).
 				Children(func() {
 					ui.Text(c, tip).FontSize(11.5).LineHeight(1.45).TextColor(textCol)
@@ -267,10 +371,12 @@ func InfoTip(c *ui.Context, tip string, pal Palette) ui.Element {
 }
 
 func settingCardBody(c *ui.Context, pal Palette, body func()) {
-	card := ui.Column(c).Padding(14, 16).Gap(9).Radius(10).Background(pal.CardBg).
-		Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
+	card := ui.Column(c).Padding(14, 16).Gap(9).Radius(11).Background(pal.CardBg).
+		Border(1, pal.SurfaceStroke).InsetShadow(0, 1, 0, 0, pal.Specular)
 	if !pal.Dark {
-		card.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
+		card.Shadow(0, 1, 4, 0, ui.RGBA(20, 22, 28, 0.045))
+	} else if !pal.Vibrant {
+		card.Shadow(0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.22))
 	}
 	card.Children(body)
 }
