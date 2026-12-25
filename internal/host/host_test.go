@@ -251,7 +251,7 @@ func TestSettingsWindowUnifiedTabsAndPersistence(t *testing.T) {
 
 	// Dynamic sidebar tabs & hotkey validation if PureShot compiled
 	if compiled.Capture {
-		if err := tt.Click("PureShot · 截图贴图"); err != nil {
+		if err := tt.Click("截图贴图"); err != nil {
 			t.Fatalf("click PureShot tab: %v", err)
 		}
 		tt.Frame()
@@ -296,7 +296,7 @@ func TestSettingsWindowUnifiedTabsAndPersistence(t *testing.T) {
 
 	// Persistence through plugin SettingsTabView
 	if compiled.Viewer {
-		if err := tt.Click("PureImage · 看图"); err != nil {
+		if err := tt.Click("看图"); err != nil {
 			t.Fatalf("click PureImage tab: %v", err)
 		}
 		tt.Frame()
@@ -315,7 +315,7 @@ func TestSettingsWindowUnifiedTabsAndPersistence(t *testing.T) {
 			t.Fatal("expected PureImage SpacePreview=true persisted")
 		}
 	} else if compiled.History {
-		if err := tt.Click("PureClip · 剪贴板"); err != nil {
+		if err := tt.Click("剪贴板"); err != nil {
 			t.Fatalf("click PureClip tab: %v", err)
 		}
 		tt.Frame()
@@ -334,7 +334,7 @@ func TestSettingsWindowUnifiedTabsAndPersistence(t *testing.T) {
 	}
 
 	if compiled.Video {
-		if !tt.HasText("PureVideo · 视频") {
+		if !tt.HasText("视频") {
 			t.Fatalf("expected PureVideo tab in sidebar, texts=%v", tt.Texts())
 		}
 	}
@@ -724,7 +724,7 @@ func TestWinKeyTakeoverFallbackAndSettingsToggle(t *testing.T) {
 	}
 
 	// Toggling TakeoverWinKeys off rejects system-occupied Win combos cleanly.
-	tt.Scroll(450, 300, 0, 520)
+	tt.Scroll(450, 300, 0, 720)
 	tt.Frame()
 	if err := tt.Click("开关：接管系统 Win 组合键"); err != nil {
 		t.Fatalf("toggle TakeoverWinKeys off: %v", err)
@@ -787,7 +787,7 @@ func TestSettingsHotToggleModules(t *testing.T) {
 	v := newSettingsView(a, "advanced")
 	tt := ui.NewTester(v.view, 860, 640)
 	tt.Frame()
-	if !tt.HasText("PureClip · 剪贴板") {
+	if !tt.HasText("剪贴板") {
 		t.Fatalf("expected PureClip sidebar tab before disable, texts=%v", tt.Texts())
 	}
 
@@ -819,7 +819,7 @@ func TestSettingsHotToggleModules(t *testing.T) {
 	if !a.HostConfig().IsModuleDisabled(core.ModuleHistory) {
 		t.Fatalf("expected ModuleHistory persisted in DisabledModules, got %+v", a.HostConfig().DisabledModules)
 	}
-	if tt.HasText("PureClip · 剪贴板") {
+	if tt.HasText("剪贴板") {
 		t.Fatalf("expected PureClip tab removed from sidebar, texts=%v", tt.Texts())
 	}
 	a.hotkeyMu.RLock()
@@ -875,7 +875,7 @@ func TestSettingsHotToggleModules(t *testing.T) {
 	if a.HostConfig().IsModuleDisabled(core.ModuleHistory) {
 		t.Fatalf("expected ModuleHistory cleared from DisabledModules, got %+v", a.HostConfig().DisabledModules)
 	}
-	if !tt.HasText("PureClip · 剪贴板") {
+	if !tt.HasText("剪贴板") {
 		t.Fatalf("expected PureClip tab restored in sidebar, texts=%v", tt.Texts())
 	}
 	a.hotkeyMu.RLock()

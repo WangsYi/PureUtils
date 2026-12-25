@@ -258,39 +258,44 @@ func invSubtitle(inv collector.HardwareInventory, snap collector.SystemSnapshot)
 }
 
 func (d *Dashboard) renderOverview(c *ui.Context, pal pureui.Palette, cfg config.PureMonitorConfig, snap collector.SystemSnapshot, inv collector.HardwareInventory) {
-	// Quick Overlay Controls bar
-	pureui.SettingCard(c, i18n.S("快速显示开关", "Quick Display Toggles"), "", pal, func() {
-		ui.Row(c).Gap(12).Wrap().AlignItems(ui.Center).Children(func() {
-			tb := cfg.ShowTaskbar
-			flt := cfg.ShowFloating
-			hud := cfg.GameFPSEnabled
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				sw := ui.Switch(c, &tb).Label(i18n.S("任务栏监控", "Taskbar Monitor"))
-				if sw.Changed() {
-					next := cfg.Clone()
-					next.ShowTaskbar = tb
-					_ = d.plugin.ApplyConfig(next)
-				}
-				ui.Text(c, i18n.S("任务栏监控", "Taskbar")).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
-			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				sw := ui.Switch(c, &flt).Label(i18n.S("桌面悬浮窗", "Floating Window"))
-				if sw.Changed() {
-					next := cfg.Clone()
-					next.ShowFloating = flt
-					_ = d.plugin.ApplyConfig(next)
-				}
-				ui.Text(c, i18n.S("桌面悬浮窗", "Floating Pill")).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
-			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				sw := ui.Switch(c, &hud).Label(i18n.S("游戏帧率 HUD", "Game FPS HUD"))
-				if sw.Changed() {
-					next := cfg.Clone()
-					next.GameFPSEnabled = hud
-					_ = d.plugin.ApplyConfig(next)
-				}
-				ui.Text(c, i18n.S("游戏帧率 HUD", "Game FPS HUD")).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
-			})
+	// Quick Overlay Controls bar (single compact inline strip)
+	toggleCard := ui.Row(c).FillWidth().Padding(10, 14).Gap(16).Wrap().AlignItems(ui.Center).
+		Radius(10).Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
+	if !pal.Dark {
+		toggleCard.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
+	}
+	toggleCard.Children(func() {
+		ui.Text(c, i18n.S("快速显示开关", "Quick Display Toggles")).FontSize(12).FontWeight(600).SingleLine().TextColor(pal.TextSecondary).Shrink(0)
+		ui.Spacer(c)
+		tb := cfg.ShowTaskbar
+		flt := cfg.ShowFloating
+		hud := cfg.GameFPSEnabled
+		ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
+			sw := ui.Switch(c, &tb).Label(i18n.S("任务栏监控", "Taskbar Monitor"))
+			if sw.Changed() {
+				next := cfg.Clone()
+				next.ShowTaskbar = tb
+				_ = d.plugin.ApplyConfig(next)
+			}
+			ui.Text(c, i18n.S("任务栏监控", "Taskbar")).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.Text)
+		})
+		ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
+			sw := ui.Switch(c, &flt).Label(i18n.S("桌面悬浮窗", "Floating Window"))
+			if sw.Changed() {
+				next := cfg.Clone()
+				next.ShowFloating = flt
+				_ = d.plugin.ApplyConfig(next)
+			}
+			ui.Text(c, i18n.S("桌面悬浮窗", "Floating Pill")).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.Text)
+		})
+		ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).Children(func() {
+			sw := ui.Switch(c, &hud).Label(i18n.S("游戏帧率 HUD", "Game FPS HUD"))
+			if sw.Changed() {
+				next := cfg.Clone()
+				next.GameFPSEnabled = hud
+				_ = d.plugin.ApplyConfig(next)
+			}
+			ui.Text(c, i18n.S("游戏帧率 HUD", "Game FPS HUD")).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.Text)
 		})
 	})
 
@@ -312,7 +317,7 @@ func (d *Dashboard) renderOverview(c *ui.Context, pal pureui.Palette, cfg config
 			commitGB := float64(snap.CommitUsedBytes) / (1024 * 1024 * 1024)
 			ramSub := i18n.F("已用 %.1f / %.1f GB · 提交 %.1f GB", "%.1f / %.1f GB used · Commit %.1f GB", usedGB, totGB, commitGB)
 			d.renderMetricSummaryCard(c, pal, pureui.IconLayers, i18n.S("内存 (RAM)", "Memory (RAM)"),
-				fmt.Sprintf("%.1f%%", snap.RAMPct), ramSub, snap.RAMPct/100.0, pal.KindRich, d.plugin.HistorySamples("ram"), 100)
+				fmt.Sprintf("%.1f%%", snap.RAMPct), ramSub, snap.RAMPct/100.0, pal.AccentHover, d.plugin.HistorySamples("ram"), 100)
 		})
 	})
 
@@ -345,59 +350,67 @@ func (d *Dashboard) renderOverview(c *ui.Context, pal pureui.Palette, cfg config
 		})
 	})
 
-	// System status footer card
-	pureui.SettingCard(c, i18n.S("运行状态与游戏帧率", "System Uptime & Game FPS"), "", pal, func() {
-		ui.Row(c).Gap(16).Wrap().AlignItems(ui.Center).Children(func() {
-			upHours := int(snap.Uptime.Hours())
-			upMins := int(snap.Uptime.Minutes()) % 60
-			pureui.PillBadge(c, i18n.F("运行时间 %d小时%d分", "Uptime %dh %dm", upHours, upMins), pal.TextSecondary, pal.ControlBg)
-			pureui.PillBadge(c, i18n.F("进程 %d · 线程 %d · 句柄 %d", "Procs %d · Threads %d · Handles %d",
-				snap.ProcessCount, snap.ThreadCount, snap.HandleCount), pal.TextSecondary, pal.ControlBg)
-			if snap.Battery.Present {
-				batLbl := i18n.F("电池 %d%%", "Battery %d%%", snap.Battery.Percent)
-				if snap.Battery.Charging {
-					batLbl = i18n.F("充电中 %d%%", "Charging %d%%", snap.Battery.Percent)
-				}
-				pureui.PillBadge(c, batLbl, pal.Success, pal.SuccessSoft)
-			}
-			if snap.PawnIOActive {
-				pureui.PillBadge(c, i18n.S("PawnIO 传感器已连接", "PawnIO Active"), pal.Success, pal.SuccessSoft)
-			}
-			if snap.FPSActive && snap.GameName != "" {
-				pureui.PillBadge(c, fmt.Sprintf("%s: %.0f FPS (1%% %.0f)", snap.GameName, snap.FPS, snap.FPS1Low), pal.Accent, pal.AccentSoft)
-			}
-		})
+	// Compact inline system status strip (replaces multi-pill card)
+	upHours := int(snap.Uptime.Hours())
+	upMins := int(snap.Uptime.Minutes()) % 60
+	statusParts := []string{
+		i18n.F("运行 %d小时%d分", "Uptime %dh %dm", upHours, upMins),
+		i18n.F("进程 %d · 线程 %d", "Procs %d · Threads %d", snap.ProcessCount, snap.ThreadCount),
+	}
+	if snap.Battery.Present {
+		if snap.Battery.Charging {
+			statusParts = append(statusParts, i18n.F("充电中 %d%%", "Charging %d%%", snap.Battery.Percent))
+		} else {
+			statusParts = append(statusParts, i18n.F("电池 %d%%", "Battery %d%%", snap.Battery.Percent))
+		}
+	}
+	if snap.PawnIOActive {
+		statusParts = append(statusParts, i18n.S("PawnIO 已连接", "PawnIO Active"))
+	}
+	statusBar := ui.Row(c).FillWidth().Padding(10, 14).Gap(10).AlignItems(ui.Center).
+		Radius(10).Background(pal.CardBg).Border(1, pal.Border)
+	statusBar.Children(func() {
+		ui.Text(c, strings.Join(statusParts, " · ")).FontSize(11.5).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0)
+		if snap.FPSActive && snap.GameName != "" {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Box(c).Size(6, 6).Radius(3).Background(pal.Accent).Shrink(0)
+				ui.Text(c, fmt.Sprintf("%s · %.0f FPS (1%% %.0f)", snap.GameName, snap.FPS, snap.FPS1Low)).
+					FontSize(11.5).FontWeight(600).SingleLine().TextColor(pal.Text)
+			})
+		}
 	})
 }
 
 func (d *Dashboard) renderMetricSummaryCard(c *ui.Context, pal pureui.Palette, icon *ui.SVG, title, value, subtitle string, progress float64, accent ui.Color, samples []float64, fixedMax float64) {
-	card := ui.Column(c).Padding(14).Gap(8).Radius(12).Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
+	valColor := pal.Text
+	if progress >= 0.90 {
+		valColor = pal.Danger
+	} else if progress >= 0.78 {
+		valColor = pal.Warning
+	}
+	card := ui.Column(c).Padding(16).Gap(9).Radius(12).Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
 	if !pal.Dark {
-		card.Shadow(0, 1, 4, 0, ui.RGBA(15, 23, 42, 0.045))
+		card.Shadow(0, 1, 4, 0, ui.RGBA(24, 24, 27, 0.045))
 	}
 	card.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Box(c).Size(24, 24).Radius(6).Background(accent.Alpha(0.14)).Center().Shrink(0).Children(func() {
-				ui.Icon(c, icon).Size(14, 14).TextColor(accent)
+			ui.Box(c).Size(24, 24).Radius(6).Background(pal.ControlBg).Center().Shrink(0).Children(func() {
+				ui.Icon(c, icon).Size(13, 13).TextColor(pal.TextSecondary)
 			})
-			ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(pal.Text).Grow(1).MinWidth(0)
-			ui.Text(c, value).FontSize(15).FontWeight(700).SingleLine().TextColor(accent).Shrink(0)
+			ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(pal.TextSecondary).Grow(1).MinWidth(0)
+			ui.Text(c, value).FontSize(17).FontWeight(600).SingleLine().TextColor(valColor).Shrink(0)
 		})
-		ui.Text(c, subtitle).FontSize(11).TextColor(pal.TextMuted)
-		if progress > 0 {
-			ui.Progress(c, math.Min(1, math.Max(0, progress))).FillWidth().Height(5).Radius(3)
-		}
+		ui.Text(c, subtitle).FontSize(11).SingleLine().TextColor(pal.TextMuted)
 		renderSparklineBox(c, pal, accent, samples, fixedMax)
 	})
 }
 
 func renderSparklineBox(c *ui.Context, pal pureui.Palette, lineCol ui.Color, samples []float64, fixedMax float64) {
-	ui.Box(c).Height(38).FillWidth().Radius(7).Background(pal.BgInset).Border(1, pal.Border).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
+	ui.Box(c).Height(46).FillWidth().Radius(7).Background(pal.BgInset).Border(1, pal.Border).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 4 || r.H <= 4 {
 			return
 		}
-		p.Line(r.X, r.Y+r.H*0.33, r.X+r.W, r.Y+r.H*0.33, 1, pal.Border)
-		p.Line(r.X, r.Y+r.H*0.66, r.X+r.W, r.Y+r.H*0.66, 1, pal.Border)
+		p.Line(r.X, r.Y+r.H*0.5, r.X+r.W, r.Y+r.H*0.5, 1, pal.Border)
 		if len(samples) < 2 {
 			return
 		}
@@ -427,11 +440,11 @@ func renderSparklineBox(c *ui.Context, pal pureui.Palette, lineCol ui.Color, sam
 		area.LineTo(pts[len(pts)-1][0], baseY)
 		area.Close()
 		p.FillPathGradient(&area, ui.LinearGradient{
-			From:  lineCol.Alpha(0.24),
+			From:  lineCol.Alpha(0.18),
 			To:    lineCol.Alpha(0.0),
 			Angle: 180,
 		})
-		p.StrokePolyline(pts, 1.8, lineCol)
+		p.StrokePolyline(pts, 1.6, lineCol)
 	})
 }
 

@@ -236,6 +236,8 @@ func TestOnboardingLifecycleAndProviders(t *testing.T) {
 	sv := newSettingsView(a, "advanced")
 	st := ui.NewTester(sv.view, 860, 640)
 	st.Frame()
+	sv.hostDraft.Advanced.VerboseLogging = !sv.hostOrig.Advanced.VerboseLogging
+	st.Frame()
 	if err := st.Click("Save"); err != nil {
 		t.Fatalf("save settings: %v", err)
 	}

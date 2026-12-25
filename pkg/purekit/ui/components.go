@@ -45,7 +45,7 @@ func WindowTitleBar(c *ui.Context, pal Palette, icon *ui.SVG, gradStart, gradEnd
 		}
 		ui.Text(c, title).FontSize(12).FontWeight(600).SingleLine().TextColor(pal.Text).Shrink(1).MinWidth(0)
 		if badge != "" {
-			PillBadge(c, badge, pal.Accent, pal.AccentSoft)
+			ui.Text(c, badge).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
 		}
 		ui.Spacer(c)
 		if trailing != nil {
@@ -212,8 +212,8 @@ func PillBadgeBordered(c *ui.Context, text string, fg, bg, border ui.Color) ui.E
 
 // Keycap renders a subtle tonal keyboard shortcut badge.
 func Keycap(c *ui.Context, text string, pal Palette) ui.Element {
-	return ui.Box(c).Padding(2, 6).Radius(5).Background(pal.ControlBg).Shrink(0).Children(func() {
-		ui.Text(c, text).FontSize(10).FontWeight(600).SingleLine().TextColor(pal.TextMuted)
+	return ui.Box(c).Padding(2, 6).Radius(5).Background(pal.ControlBg).Border(1, pal.Border).Shrink(0).Children(func() {
+		ui.Text(c, text).FontSize(10).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
 	})
 }
 
@@ -267,19 +267,19 @@ func InfoTip(c *ui.Context, tip string, pal Palette) ui.Element {
 }
 
 func settingCardBody(c *ui.Context, pal Palette, body func()) {
-	card := ui.Column(c).Padding(12, 14).Gap(7).Radius(10).Background(pal.CardBg).
+	card := ui.Column(c).Padding(14, 16).Gap(9).Radius(10).Background(pal.CardBg).
 		Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
 	if !pal.Dark {
-		card.Shadow(0, 1, 3, 0, ui.RGBA(15, 23, 42, 0.04))
+		card.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
 	}
 	card.Children(body)
 }
 
 // SettingCard renders a titled card section with soft tonal elevation.
 func SettingCard(c *ui.Context, title, subtitle string, pal Palette, body func()) {
-	ui.Column(c).Gap(5).Children(func() {
+	ui.Column(c).Gap(6).Children(func() {
 		ui.Column(c).Gap(2).Padding(0, 2).Children(func() {
-			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(pal.Text)
+			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(pal.TextSecondary)
 			if subtitle != "" {
 				ui.Text(c, subtitle).FontSize(11).TextColor(pal.TextMuted)
 			}
@@ -290,9 +290,9 @@ func SettingCard(c *ui.Context, title, subtitle string, pal Palette, body func()
 
 // SettingCardTip renders a titled card section with an inline InfoTip hover tooltip.
 func SettingCardTip(c *ui.Context, title, tip string, pal Palette, body func()) {
-	ui.Column(c).Gap(5).Children(func() {
+	ui.Column(c).Gap(6).Children(func() {
 		ui.Row(c).Gap(5).Padding(0, 2).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(pal.Text).Shrink(1).MinWidth(0)
+			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(pal.TextSecondary).Shrink(1).MinWidth(0)
 			InfoTip(c, tip, pal)
 		})
 		settingCardBody(c, pal, body)

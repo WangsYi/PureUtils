@@ -1078,7 +1078,7 @@ func (l *launcherView) view(c *ui.Context) {
 	ui.Column(c).Fill().Radius(shellRadius).Background(shellBg).
 		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().Children(func() {
 		// Seamless command search header
-		ui.Row(c).Height(54).Padding(10, 14).Gap(10).AlignItems(ui.Center).
+		ui.Row(c).Height(54).Padding(10, 16).Gap(10).AlignItems(ui.Center).
 			Background(headerBg).DragWindow().Children(func() {
 			ui.Icon(c, pureui.IconSearch).Size(16, 16).TextColor(pal.TextMuted).Shrink(0)
 			field := ui.TextInputBase(c, &l.query).
@@ -1108,14 +1108,14 @@ func (l *launcherView) view(c *ui.Context) {
 				return
 			}
 			if l.query != "" {
-				if pureui.IconButton(c, pureui.IconXCircle, i18n.S("清空搜索", "Clear search"), i18n.S("清空搜索内容", "Clear search query"), false, false, pal).Size(26, 26).Radius(7).Clicked() {
+				if pureui.IconButton(c, pureui.IconXCircle, i18n.S("清空搜索", "Clear search"), i18n.S("清空搜索内容", "Clear search query"), false, false, pal).Size(24, 24).Radius(6).Clicked() {
 					l.query = ""
 					l.refresh()
 					l.search.Focus()
 					l.invalidate()
 				}
 			}
-			pureui.Keycap(c, "Esc", pal)
+			ui.Text(c, "Esc").FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextMuted).Shrink(0)
 		})
 
 		ui.Box(c).Height(1).FillWidth().Background(pal.Border)
@@ -1129,7 +1129,7 @@ func (l *launcherView) view(c *ui.Context) {
 		}
 
 		// Results list
-		ui.Column(c).Grow(1).Fill().Background(pal.Bg).Padding(8).Children(func() {
+		ui.Column(c).Grow(1).Fill().Background(pal.Bg).Padding(8, 10).Children(func() {
 			if len(l.items) == 0 {
 				pureui.EmptyState(c, pureui.IconSearch, i18n.S("未找到匹配功能", "No matching actions"), i18n.S("换个关键词试试，或按 Esc 关闭启动器", "Try a different keyword, or press Esc to close"), pal, nil)
 				return
@@ -1138,21 +1138,18 @@ func (l *launcherView) view(c *ui.Context) {
 			l.list.Label = func(i int) string { return l.items[i].Title }
 			l.list.Selected = &l.selected
 
-			selectedBg := pal.CardBg.Mix(pal.Accent, 0.08)
-			if pal.Dark {
-				selectedBg = pal.Bg.Mix(pal.Accent, 0.18)
-			}
-			if pal.Vibrant {
+			selectedBg := pal.CardHover
+			if pal.Dark || pal.Vibrant {
 				selectedBg = pal.CardActive
 			}
 			listTheme := *c.Theme()
 			listTheme.Accent = selectedBg
 			listTheme.AccentText = pal.Text
 			listTheme.SurfaceHover = pal.CardHover
-			listTheme.Radius = 9
+			listTheme.Radius = 8
 
 			ui.Themed(c, &listTheme).Fill().Background(ui.Transparent).Children(func() {
-				list := ui.List(c, &l.list, len(l.items)).Gap(3).Rows(func(row ui.ListRow) {
+				list := ui.List(c, &l.list, len(l.items)).Gap(2).Rows(func(row ui.ListRow) {
 					l.renderRow(row, pal, selectedBg)
 				}).Grow(1)
 				if len(l.items) > 0 && (l.selected < 0 || l.selected >= len(l.items)) {
@@ -1175,8 +1172,12 @@ func (l *launcherView) view(c *ui.Context) {
 		}
 
 		// Footer bar
+		footerBg := pal.SidebarBg
+		if pal.Vibrant {
+			footerBg = ui.Transparent
+		}
 		ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-		ui.Row(c).Height(32).Padding(0, 14).Gap(8).AlignItems(ui.Center).Background(pal.SidebarBg).Children(func() {
+		ui.Row(c).Height(30).Padding(0, 16).Gap(8).AlignItems(ui.Center).Background(footerBg).Children(func() {
 			hint := i18n.S("↑↓ 选择 · Enter 执行 · Ctrl+1–9 · Esc", "↑↓ Select · Enter Run · Ctrl+1–9 · Esc")
 			if l.menuOpen {
 				hint = i18n.S("↑↓ 选择 · Enter 执行 · Esc 返回", "↑↓ Select · Enter Run · Esc Back")
@@ -1185,7 +1186,8 @@ func (l *launcherView) view(c *ui.Context) {
 			}
 			ui.Text(c, hint).
 				FontSize(10.5).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0)
-			pureui.PillBadge(c, i18n.F("%d 项", "%d items", len(l.items)), pal.TextMuted, pal.ControlBg)
+			ui.Text(c, i18n.F("%d 项", "%d items", len(l.items))).
+				FontSize(10.5).SingleLine().TextColor(pal.TextMuted).Shrink(0)
 		})
 	})
 
@@ -1287,29 +1289,39 @@ func truncateLauncherMiddle(s string, maxRunes int) string {
 }
 
 func (l *launcherView) contextRibbon(c *ui.Context, pal pureui.Palette) {
-	ui.Row(c).Padding(6, 14).Gap(6).AlignItems(ui.Center).Background(pal.SidebarBg).Children(func() {
-		ui.Text(c, i18n.S("上下文", "Context")).FontSize(10.5).FontWeight(600).TextColor(pal.TextMuted).Shrink(0)
+	ctxChip := func(dot ui.Color, label string) {
+		ui.Row(c).Padding(2, 8).Gap(6).Radius(6).Background(pal.ControlBg).Border(1, pal.Border).
+			AlignItems(ui.Center).MinWidth(0).Shrink(1).Children(func() {
+			ui.Box(c).Size(5, 5).Radius(2.5).Background(dot).Shrink(0)
+			ui.Text(c, label).FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextSecondary).Shrink(1).MinWidth(0)
+		})
+	}
+	ribbonBg := pal.SidebarBg
+	if pal.Vibrant {
+		ribbonBg = ui.Transparent
+	}
+	ui.Row(c).Height(32).Padding(0, 16).Gap(6).AlignItems(ui.Center).Background(ribbonBg).Children(func() {
 		if len(l.ctx.SelectedFiles) > 0 {
-			name := truncateLauncherMiddle(filepath.Base(l.ctx.SelectedFiles[0]), 26)
+			name := truncateLauncherMiddle(filepath.Base(l.ctx.SelectedFiles[0]), 28)
 			label := i18n.S("已选中 · ", "Selected · ") + name
 			if len(l.ctx.SelectedFiles) > 1 {
 				label = i18n.F("已选中 %d 项 · %s", "%d selected · %s", len(l.ctx.SelectedFiles), name)
 			}
-			pureui.PillBadge(c, label, pal.KindFiles, pal.KindFilesSoft).MinWidth(0).Shrink(1)
+			ctxChip(pal.KindFiles, label)
 		}
 		if l.ctx.Clipboard != nil && !l.ctx.Clipboard.IsEmpty() {
 			switch l.ctx.Clipboard.PrimaryKind() {
 			case core.KindImage:
-				pureui.PillBadge(c, i18n.S("剪贴板图片", "Clipboard Image"), pal.KindImage, pal.KindImageSoft)
+				ctxChip(pal.KindImage, i18n.S("剪贴板图片", "Clipboard Image"))
 			case core.KindFiles:
-				pureui.PillBadge(c, i18n.S("剪贴板文件", "Clipboard Files"), pal.KindFiles, pal.KindFilesSoft)
+				ctxChip(pal.KindFiles, i18n.S("剪贴板文件", "Clipboard Files"))
 			default:
-				pureui.PillBadge(c, i18n.S("剪贴板文本", "Clipboard Text"), pal.KindText, pal.KindTextSoft)
+				ctxChip(pal.KindText, i18n.S("剪贴板文本", "Clipboard Text"))
 			}
 		}
 		ui.Spacer(c)
-		pureui.IconButton(c, pureui.IconXCircle, i18n.S("清除上下文", "Clear"), i18n.S("清除当前上下文", "Clear attached context"), false, false, pal).
-			Size(24, 24).Radius(6).Shrink(0).
+		pureui.IconButton(c, pureui.IconClose, i18n.S("清除上下文", "Clear"), i18n.S("清除当前上下文", "Clear attached context"), false, false, pal).
+			Size(22, 22).Radius(6).Shrink(0).
 			OnClick(func() { l.clearContext() })
 	})
 }
@@ -1320,7 +1332,7 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 	c := row.Context
 	selected := row.Selected()
 
-	r := ui.Row(c).Height(48).Padding(6, 10, 6, 7).Gap(10).Radius(9).AlignItems(ui.Center).Transition(pureui.HoverTransition)
+	r := ui.Row(c).Height(46).Padding(5, 10, 5, 7).Gap(10).Radius(8).AlignItems(ui.Center).Transition(pureui.HoverTransition)
 	bg := ui.Transparent
 	if selected {
 		bg = selectedBg
@@ -1343,9 +1355,9 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 	}
 	iconBg := pal.ControlBg
 	iconFg := pal.TextSecondary
-	if selected || item.IsMatch {
+	if selected {
 		iconBg = pal.AccentSoft
-		iconFg = pal.Accent
+		iconFg = pillCol
 	}
 	icon := item.Icon
 	if icon == nil {
@@ -1353,19 +1365,19 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 	}
 
 	r.Children(func() {
-		ui.Box(c).Size(3, 20).Shrink(0).Center().Children(func() {
+		ui.Box(c).Size(3, 18).Shrink(0).Center().Children(func() {
 			if selected {
-				ui.Box(c.Key("launcher-sel-pill")).Size(3, 20).Radius(1.5).Background(pillCol).
+				ui.Box(c.Key("launcher-sel-pill")).Size(3, 18).Radius(1.5).Background(pillCol).
 					Transition(ui.ElementTransition{Match: launcherSelPill{}, Animation: &pureui.NavPillSpring})
 			}
 		})
 		if item.IconBitmap != nil {
-			ui.Box(c).Size(30, 30).Radius(8).Background(ui.Transparent).Center().Shrink(0).Children(func() {
-				ui.Image(c, item.IconBitmap).Fit(ui.Contain).Size(24, 24)
+			ui.Box(c).Size(28, 28).Radius(7).Background(ui.Transparent).Center().Shrink(0).Children(func() {
+				ui.Image(c, item.IconBitmap).Fit(ui.Contain).Size(22, 22)
 			})
 		} else {
-			ui.Box(c).Size(30, 30).Radius(8).Background(iconBg).Center().Shrink(0).Children(func() {
-				ui.Icon(c, icon).Size(15, 15).TextColor(iconFg)
+			ui.Box(c).Size(28, 28).Radius(7).Background(iconBg).Center().Shrink(0).Children(func() {
+				ui.Icon(c, icon).Size(14, 14).TextColor(iconFg)
 			})
 		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
@@ -1378,18 +1390,15 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 				ui.Text(c, item.Subtitle).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
 			}
 		})
-		if item.Badge != "" {
-			if item.IsMatch {
-				pureui.PillBadge(c, item.Badge, pal.Accent, pal.AccentSoft)
-			} else {
-				pureui.PillBadge(c, item.Badge, pal.TextSecondary, pal.ControlBg)
-			}
-		}
 		if item.Shortcut != "" {
-			pureui.Keycap(c, item.Shortcut, pal)
+			ui.Text(c, item.Shortcut).FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextMuted).Shrink(0)
 		}
-		if idx < 9 {
-			pureui.Keycap(c, fmt.Sprintf("Ctrl+%d", idx+1), pal)
+		if item.Badge != "" {
+			badgeCol := pal.TextMuted
+			if selected {
+				badgeCol = pal.TextSecondary
+			}
+			ui.Text(c, item.Badge).FontSize(11).FontWeight(500).SingleLine().TextColor(badgeCol).Shrink(0)
 		}
 	})
 }

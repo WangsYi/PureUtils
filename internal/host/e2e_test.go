@@ -199,7 +199,7 @@ func TestE2ESettingsLanguageThemeAndModuleRestartPersistence(t *testing.T) {
 	if compiled.Zip && a1.PluginByID("purezip") != nil {
 		t.Fatal("expected purezip hot-unloaded after save")
 	}
-	if !tt.HasText("Advanced & Updates") || !tt.HasText("Save") {
+	if !tt.HasText("Advanced & Updates") || !tt.HasText("Settings saved") {
 		t.Fatalf("expected live EN switch in Settings UI, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("General"); err != nil {

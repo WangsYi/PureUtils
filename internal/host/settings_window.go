@@ -23,12 +23,63 @@ type settingsNavPill struct{}
 type settingsSection struct {
 	id         string
 	pluginID   string
+	brand      string
 	label      string
 	title      string
 	sub        string
 	icon       *ui.SVG
 	tab        *purekit.SettingsTab
 	pluginView purekit.SettingsTabView
+}
+
+func settingsSidebarLabel(id, fallback string) string {
+	switch id {
+	case "pureshot":
+		return i18n.S("截图贴图", "Capture")
+	case "purerecord":
+		return i18n.S("录屏", "Recorder")
+	case "pureclip":
+		return i18n.S("剪贴板", "Clipboard")
+	case "pureimage":
+		return i18n.S("看图", "Image")
+	case "purevideo":
+		return i18n.S("视频", "Video")
+	case "purezip":
+		return i18n.S("压缩", "Archive")
+	case "puremonitor":
+		return i18n.S("硬件监控", "Monitor")
+	case "purefind":
+		return i18n.S("文件搜索", "Search")
+	case "puretune":
+		return i18n.S("系统优化", "Optimizer")
+	default:
+		return fallback
+	}
+}
+
+func settingsPluginBrand(id string) string {
+	switch id {
+	case "pureshot":
+		return "PureShot"
+	case "purerecord":
+		return "PureRecord"
+	case "pureclip":
+		return "PureClip"
+	case "pureimage":
+		return "PureImage"
+	case "purevideo":
+		return "PureVideo"
+	case "purezip":
+		return "PureZip"
+	case "puremonitor":
+		return "PureMonitor"
+	case "purefind":
+		return "PureFind"
+	case "puretune":
+		return "PureTune"
+	default:
+		return ""
+	}
 }
 
 type hotkeyEntry struct {
@@ -195,11 +246,14 @@ func (h *settingsView) buildSections() {
 		},
 	}
 	for _, pt := range pluginTabs {
+		shortLabel := settingsSidebarLabel(pt.tab.ID, pt.tab.Title)
+		brand := settingsPluginBrand(pt.tab.ID)
 		secs = append(secs, settingsSection{
 			id:         pt.tab.ID,
 			pluginID:   pt.pluginID,
-			label:      pt.tab.Title,
-			title:      pt.tab.Title,
+			brand:      brand,
+			label:      shortLabel,
+			title:      shortLabel,
 			sub:        pt.tab.Subtitle,
 			icon:       pt.tab.Icon,
 			tab:        pt.tab,
@@ -321,15 +375,14 @@ func (h *settingsView) sidebar(c *ui.Context, pal pureui.Palette) {
 		hoverBg = pal.CardHover
 	}
 
-	ui.Column(c).Width(220).FillHeight().Background(sideBg).Children(func() {
+	ui.Column(c).Width(200).FillHeight().Background(sideBg).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Padding(4, 10, 10, 10).Gap(3).Children(func() {
-				ui.Text(c, i18n.S("设置分类", "Sections")).FontSize(10.5).FontWeight(600).Padding(4, 12, 4, 12).TextColor(pal.TextMuted)
+			ui.Column(c).Padding(8, 10, 10, 10).Gap(2).Children(func() {
 				for i, sec := range h.sections {
 					i := i
 					sec := sec
 					active := h.section == sec.id
-					btn := ui.ButtonBase(c.Key(sec.id)).FillWidth().Height(36).Padding(0, 12, 0, 8).Radius(7).
+					btn := ui.ButtonBase(c.Key(sec.id)).FillWidth().Height(34).Padding(0, 12, 0, 8).Radius(7).
 						Gap(10).AlignItems(ui.Center).Label(sec.label).Transition(pureui.HoverTransition)
 
 					bg := ui.Transparent
@@ -356,9 +409,9 @@ func (h *settingsView) sidebar(c *ui.Context, pal pureui.Palette) {
 					}
 					btn.Background(bg)
 					btn.Children(func() {
-						ui.Box(c).Size(3, 16).Shrink(0).Center().Children(func() {
+						ui.Box(c).Size(3, 15).Shrink(0).Center().Children(func() {
 							if active {
-								ui.Box(c.Key("nav-pill")).Size(3, 16).Radius(1.5).Background(pillCol).
+								ui.Box(c.Key("nav-pill")).Size(3, 15).Radius(1.5).Background(pillCol).
 									Transition(ui.ElementTransition{Match: settingsNavPill{}, Animation: &pureui.NavPillSpring})
 							}
 						})
@@ -374,10 +427,8 @@ func (h *settingsView) sidebar(c *ui.Context, pal pureui.Palette) {
 			})
 		})
 
-		ui.Column(c).Margin(6, 10, 12, 10).Padding(10, 12).Gap(4).Radius(10).
-			Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).Children(func() {
+		ui.Box(c).Padding(8, 16, 12, 18).Children(func() {
 			h.renderSidebarStatus(c, pal)
-			ui.Text(c, h.app.Paths().Home).FontSize(10).SingleLine().TextColor(pal.TextMuted)
 		})
 	})
 }
@@ -388,14 +439,14 @@ func (h *settingsView) renderSidebarStatus(c *ui.Context, pal pureui.Palette) {
 		for _, item := range p.TrayItems() {
 			if item.ID == "pureclip.monitoring" {
 				dot := pal.Success
-				monText := i18n.S("剪贴板监听中", "Clipboard Monitoring Active")
+				monText := i18n.S("剪贴板监听中", "Clipboard Active")
 				if !item.Checked {
 					dot = pal.Warning
-					monText = i18n.S("剪贴板监听已暂停", "Clipboard Monitoring Paused")
+					monText = i18n.S("剪贴板已暂停", "Clipboard Paused")
 				}
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(7, 7).Radius(3.5).Background(dot)
-					ui.Text(c, monText).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextSecondary)
+				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0)
+					ui.Text(c, monText).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
 				})
 				return
 			}
@@ -407,29 +458,31 @@ func (h *settingsView) renderSidebarStatus(c *ui.Context, pal pureui.Palette) {
 	}
 	summary := i18n.S("无启用插件", "No active plugins")
 	if len(names) > 0 {
-		summary = strings.Join(names, " · ")
+		summary = i18n.F("已启用 %d 个模块", "%d modules active", len(names))
 	}
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(7, 7).Radius(3.5).Background(pal.Accent)
-		ui.Text(c, summary).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextSecondary)
+	ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Size(6, 6).Radius(3).Background(pal.Accent).Shrink(0)
+		ui.Text(c, summary).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
 	})
 }
 
 func (h *settingsView) contentPane(c *ui.Context, pal pureui.Palette) {
 	sec := h.sections[clampInt(h.tab, 0, len(h.sections)-1)]
 	ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(pal.Bg).Children(func() {
-		ui.Column(c).Padding(6, 26, 10, 26).Gap(3).Children(func() {
-			ui.Text(c, sec.title).FontSize(24).FontWeight(600).TextColor(pal.Text).ContentTransition(ui.ContentTransition{})
+		ui.Column(c).Padding(10, 28, 12, 28).Gap(3).Children(func() {
+			ui.Row(c).Gap(10).AlignItems(ui.Baseline).Children(func() {
+				ui.Text(c, sec.title).FontSize(22).FontWeight(600).TextColor(pal.Text).ContentTransition(ui.ContentTransition{})
+				if sec.brand != "" {
+					ui.Text(c, sec.brand).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
+				}
+			})
 			if sec.sub != "" {
 				ui.Text(c, sec.sub).FontSize(12).TextColor(pal.TextMuted)
 			}
 		})
-		if !pal.Vibrant {
-			ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-		}
 
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c.Key(sec.id)).Padding(6, 26, 18, 26).Gap(14).Transition(pureui.PageEnterTransition).Children(func() {
+			ui.Column(c.Key(sec.id)).Padding(6, 28, 24, 28).Gap(18).Transition(pureui.PageEnterTransition).Children(func() {
 				switch sec.id {
 				case "general":
 					h.general(c, pal)
@@ -449,44 +502,65 @@ func (h *settingsView) contentPane(c *ui.Context, pal pureui.Palette) {
 
 func (h *settingsView) bottomSaveBar(c *ui.Context, pal pureui.Palette) {
 	dirty := h.isDirty()
-	ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-	ui.Row(c).Padding(10, 20).Gap(8).AlignItems(ui.Center).Background(pal.SidebarBg).Children(func() {
-		ui.Row(c).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
+	if !dirty && h.recordingID == "" && h.status == "" {
+		return
+	}
+	barBg := pal.BgSolid
+	if !pal.Vibrant {
+		barBg = pal.CardBg
+	}
+	shadowCol := ui.RGBA(0, 0, 0, 0.24)
+	if !pal.Dark {
+		shadowCol = ui.RGBA(24, 24, 27, 0.10)
+	}
+	ui.Row(c.Key("settings-save-bar")).Margin(4, 28, 14, 28).Padding(8, 12, 8, 14).Gap(8).
+		Radius(10).AlignItems(ui.Center).Background(barBg).
+		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).
+		Shadow(0, 8, 24, 0, shadowCol).Children(func() {
+		ui.Row(c).Grow(1).MinWidth(0).Gap(7).AlignItems(ui.Center).Children(func() {
 			switch {
 			case h.recordingID != "":
 				if h.recordingErr != "" {
-					ui.Box(c).Size(7, 7).Radius(3.5).Background(pal.Danger).Shrink(0)
-					ui.Text(c, h.recordingErr).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Danger).ContentTransition(ui.ContentTransition{})
+					ui.Box(c).Size(6, 6).Radius(3).Background(pal.Danger).Shrink(0)
+					ui.Text(c, h.recordingErr).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Danger).ContentTransition(ui.ContentTransition{})
 				} else {
-					ui.Box(c).Size(7, 7).Radius(3.5).Background(pal.Accent).Shrink(0)
-					ui.Text(c, i18n.S("录制中 · 按下组合键 · Esc 取消", "Recording · Press shortcut · Esc to cancel")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Accent).ContentTransition(ui.ContentTransition{})
+					ui.Box(c).Size(6, 6).Radius(3).Background(pal.Accent).Shrink(0)
+					ui.Text(c, i18n.S("录制中 · 按下组合键 · Esc 取消", "Recording · Press shortcut · Esc to cancel")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Accent).ContentTransition(ui.ContentTransition{})
 				}
 			case dirty:
 				if h.statusIsRecorded && h.status != "" {
-					ui.Box(c).Size(7, 7).Radius(3.5).Background(pal.Accent).Shrink(0)
-					ui.Text(c, h.status).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Accent).ContentTransition(ui.ContentTransition{})
+					ui.Box(c).Size(6, 6).Radius(3).Background(pal.Accent).Shrink(0)
+					ui.Text(c, h.status).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Accent).ContentTransition(ui.ContentTransition{})
 				} else {
-					ui.Box(c).Size(7, 7).Radius(3.5).Background(pal.Warning).Shrink(0)
-					ui.Text(c, i18n.S("有未保存的更改", "Unsaved changes")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Warning).ContentTransition(ui.ContentTransition{})
+					ui.Box(c).Size(6, 6).Radius(3).Background(pal.Warning).Shrink(0)
+					ui.Text(c, i18n.S("有未保存的更改", "Unsaved changes")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.TextSecondary).ContentTransition(ui.ContentTransition{})
 				}
 			case h.status != "":
-				ui.Text(c, h.status).FontSize(11).SingleLine().TextColor(pal.TextMuted).ContentTransition(ui.ContentTransition{})
+				ui.Box(c).Size(6, 6).Radius(3).Background(pal.Success).Shrink(0)
+				ui.Text(c, h.status).FontSize(11.5).SingleLine().TextColor(pal.TextSecondary).ContentTransition(ui.ContentTransition{})
 			}
 		})
-		ui.Button(c, i18n.S("放弃更改", "Discard")).Disabled(!dirty).Shrink(0).OnClick(func() {
-			h.stopRecorder()
-			h.loadFromHost()
-			for i := range h.sections {
-				if h.sections[i].tab != nil && h.sections[i].tab.NewView != nil {
-					h.sections[i].pluginView = h.sections[i].tab.NewView(h.app)
+		if dirty {
+			ui.Button(c, i18n.S("放弃更改", "Discard")).Shrink(0).OnClick(func() {
+				h.stopRecorder()
+				h.loadFromHost()
+				for i := range h.sections {
+					if h.sections[i].tab != nil && h.sections[i].tab.NewView != nil {
+						h.sections[i].pluginView = h.sections[i].tab.NewView(h.app)
+					}
 				}
-			}
-			h.statusIsRecorded = false
-			h.status = i18n.S("已放弃未保存的更改", "Unsaved changes discarded")
-			h.invalidate()
-		}).Border(0, ui.Transparent)
-		ui.Button(c, i18n.S("关闭", "Close")).Shrink(0).OnClick(func() { h.close() }).Border(0, ui.Transparent)
-		ui.PrimaryButton(c, i18n.S("保存", "Save")).Shrink(0).OnClick(func() { h.save(c) })
+				h.statusIsRecorded = false
+				h.status = ""
+				h.invalidate()
+			}).Border(0, ui.Transparent)
+			ui.PrimaryButton(c, i18n.S("保存", "Save")).Shrink(0).OnClick(func() { h.save(c) })
+		} else if h.status != "" && h.recordingID == "" {
+			pureui.IconButton(c, pureui.IconClose, i18n.S("关闭提示", "Dismiss"), i18n.S("关闭提示", "Dismiss"), false, false, pal).
+				Size(24, 24).Radius(6).Shrink(0).OnClick(func() {
+				h.status = ""
+				h.invalidate()
+			})
+		}
 	})
 }
 
@@ -551,47 +625,83 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 	spec := entry.spec
 	recording := h.recordingID == spec.ID
 	errMsg := h.hotkeyError(idx)
+	val := strings.TrimSpace(entry.draft)
+
+	recTip := i18n.S("点击录制快捷键", "Click to record shortcut")
+	if spec.DefaultGesture != "" {
+		recTip = i18n.F("默认 %s · 点击录制快捷键", "Default %s · Click to record", spec.DefaultGesture)
+	}
+	if recording {
+		recTip = i18n.S("按下组合键完成录制，或按 Esc 取消", "Press key combination to set, or Esc to cancel")
+	}
 
 	ui.Column(c).Gap(4).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, spec.Label).FontSize(13).FontWeight(500).SingleLine().TextColor(pal.Text)
-				if spec.DefaultGesture != "" {
-					ui.Text(c, i18n.F("默认 %s", "Default: %s", spec.DefaultGesture)).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(1, 0).Children(func() {
+			ui.Text(c, spec.Label).FontSize(13).FontWeight(500).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
+
+			if entry.draft != spec.DefaultGesture {
+				resetTooltip := i18n.F("恢复默认热键 (%s)", "Reset to default (%s)", spec.DefaultGesture)
+				if spec.DefaultGesture == "" {
+					resetTooltip = i18n.S("清空热键", "Clear shortcut")
+				}
+				pureui.IconButton(c, pureui.IconRotateCcw, i18n.S("恢复默认", "Reset ")+spec.Label, resetTooltip, false, false, pal).
+					Size(26, 26).Radius(6).Shrink(0).
+					OnClick(func() {
+						entry.draft = spec.DefaultGesture
+						h.invalidate()
+					})
+			}
+
+			recLabel := i18n.S("录制", "Record ") + spec.Label
+			if recording {
+				recLabel = i18n.S("停止", "Stop ") + spec.Label
+			}
+			chip := ui.ButtonBase(c.Key("hk-"+spec.ID)).MinWidth(96).Height(28).Padding(0, 12).Radius(6).Center().Shrink(0).
+				Label(recLabel).Tooltip(recTip).Transition(pureui.HoverTransition)
+
+			chipBg := ui.Transparent
+			chipBorder := pal.Border
+			chipFg := pal.TextMuted
+			chipText := i18n.S("点击设置", "Click to set")
+			chipWeight := 400
+			switch {
+			case recording:
+				chipBg = pal.AccentSoft
+				chipBorder = pal.Accent
+				chipFg = pal.Accent
+				chipText = i18n.S("按下组合键…", "Press keys…")
+				chipWeight = 500
+			case val != "":
+				chipBg = pal.ControlBg
+				chipBorder = pal.Border
+				chipFg = pal.Text
+				chipText = val
+				chipWeight = 500
+				if chip.Hovered() {
+					chipBg = pal.CardHover
+					chipBorder = pal.BorderStrong
+				}
+			default:
+				if chip.Hovered() {
+					chipBg = pal.ControlBg
+					chipBorder = pal.BorderStrong
+					chipFg = pal.TextSecondary
+				}
+			}
+			chip.Background(chipBg).Border(1, chipBorder)
+			chip.Children(func() {
+				ui.Text(c, chipText).FontSize(12).FontWeight(chipWeight).SingleLine().TextColor(chipFg)
+			})
+			chip.OnClick(func() {
+				if recording {
+					h.stopRecorder()
+					h.statusIsRecorded = false
+					h.status = ""
+					h.invalidate()
+				} else {
+					h.startRecording(spec.ID)
 				}
 			})
-			ui.TextInput(c, &entry.draft).Width(148).Label(i18n.S("快捷键：", "Shortcut: ")+spec.Label).Border(0, ui.Transparent).FocusRing(false)
-
-			recIcon := pureui.IconRecord
-			recLabel := i18n.S("录制", "Record ") + spec.Label
-			recTip := i18n.S("按下组合键录制热键", "Press key combination to record")
-			if recording {
-				recIcon = pureui.IconStop
-				recLabel = i18n.S("停止", "Stop ") + spec.Label
-				recTip = i18n.S("停止录制 (Esc)", "Stop recording (Esc)")
-			}
-			pureui.IconButton(c, recIcon, recLabel, recTip, recording, false, pal).
-				OnClick(func() {
-					if recording {
-						h.stopRecorder()
-						h.statusIsRecorded = false
-						h.status = i18n.S("已取消录制", "Recording canceled")
-						h.invalidate()
-					} else {
-						h.startRecording(spec.ID)
-					}
-				})
-
-			resetTooltip := i18n.F("恢复默认热键 (%s)", "Reset to default (%s)", spec.DefaultGesture)
-			if spec.DefaultGesture == "" {
-				resetTooltip = i18n.S("清空热键", "Clear shortcut")
-			}
-			pureui.IconButton(c, pureui.IconRotateCcw, i18n.S("恢复默认", "Reset ")+spec.Label, resetTooltip, false, false, pal).
-				Disabled(entry.draft == spec.DefaultGesture).
-				OnClick(func() {
-					entry.draft = spec.DefaultGesture
-					h.invalidate()
-				})
 		})
 		if errMsg != "" {
 			ui.Text(c, errMsg).FontSize(11).TextColor(pal.Danger)

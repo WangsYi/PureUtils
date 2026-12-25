@@ -875,15 +875,11 @@ func (h *historyView) filterRow(c *ui.Context, pal pureui.Palette) {
 			weight := 500
 			if active {
 				weight = 600
-				bg = pal.AccentSoft
-				fg = pal.Accent
-				if pal.Dark {
-					fg = pal.AccentHover
-				}
-				btn.Border(1, pal.AccentBorder)
+				bg = pal.CardActive
+				fg = pal.Text
 			} else if btn.Hovered() {
 				bg = pal.CardHover
-				fg = pal.Text
+				fg = pal.TextSecondary
 			}
 			btn.Background(bg)
 			btn.Children(func() {
@@ -964,8 +960,8 @@ func (h *historyView) listPane(c *ui.Context, pal pureui.Palette) {
 	h.list.Label = func(i int) string { return rowTitle(h.items[i]) }
 	h.list.Selected = &h.selected
 
-	selectedBg := pal.AccentSoft
-	if pal.Vibrant {
+	selectedBg := pal.CardHover
+	if pal.Dark || pal.Vibrant {
 		selectedBg = pal.CardActive
 	}
 	listTheme := *c.Theme()

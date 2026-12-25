@@ -77,60 +77,60 @@ func PaletteForSurface(dark, vibrant bool) Palette {
 		HudDivider   ui.Color
 		HudHighlight ui.Color
 	}{
-		HudTint:      ui.RGBA(14, 17, 24, 0.88),
-		HudBorder:    ui.RGBA(255, 255, 255, 0.16),
-		HudText:      ui.RGB(245, 247, 250),
-		HudMuted:     ui.RGB(168, 176, 192),
-		HudHover:     ui.RGBA(255, 255, 255, 0.12),
-		HudWell:      ui.RGBA(255, 255, 255, 0.055),
-		HudDivider:   ui.RGBA(255, 255, 255, 0.12),
-		HudHighlight: ui.RGBA(255, 255, 255, 0.14),
+		HudTint:      ui.RGBA(18, 18, 21, 0.88),
+		HudBorder:    ui.RGBA(255, 255, 255, 0.14),
+		HudText:      ui.RGB(244, 244, 246),
+		HudMuted:     ui.RGB(162, 162, 172),
+		HudHover:     ui.RGBA(255, 255, 255, 0.11),
+		HudWell:      ui.RGBA(255, 255, 255, 0.05),
+		HudDivider:   ui.RGBA(255, 255, 255, 0.10),
+		HudHighlight: ui.RGBA(255, 255, 255, 0.13),
 	}
 
 	var pal Palette
 	if dark {
 		pal = Palette{
 			Dark:          true,
-			Bg:            ui.Hex("#0E1015"),
-			BgSolid:       ui.Hex("#151821"),
-			SidebarBg:     ui.Hex("#12151C"),
-			BgElevated:    ui.Hex("#151821"),
-			BgInset:       ui.Hex("#0B0D12"),
-			CardBg:        ui.Hex("#171B24"),
-			ControlBg:     ui.Hex("#202533"),
-			CardHover:     ui.Hex("#262C3C"),
-			CardActive:    ui.Hex("#2E3548"),
-			Border:        ui.RGBA(255, 255, 255, 0.05),
-			BorderStrong:  ui.RGBA(255, 255, 255, 0.10),
-			Specular:      ui.RGBA(255, 255, 255, 0.06),
-			Text:          ui.Hex("#F3F4F6"),
-			TextSecondary: ui.Hex("#C4C9D4"),
-			TextMuted:     ui.Hex("#8B92A5"),
+			Bg:            ui.Hex("#141416"),
+			BgSolid:       ui.Hex("#1C1C1F"),
+			SidebarBg:     ui.Hex("#111113"),
+			BgElevated:    ui.Hex("#1B1B1E"),
+			BgInset:       ui.Hex("#0F0F11"),
+			CardBg:        ui.Hex("#1B1B1F"),
+			ControlBg:     ui.Hex("#242429"),
+			CardHover:     ui.Hex("#2A2A30"),
+			CardActive:    ui.Hex("#323239"),
+			Border:        ui.RGBA(255, 255, 255, 0.055),
+			BorderStrong:  ui.RGBA(255, 255, 255, 0.11),
+			Specular:      ui.RGBA(255, 255, 255, 0.055),
+			Text:          ui.Hex("#F4F4F5"),
+			TextSecondary: ui.Hex("#B4B4BC"),
+			TextMuted:     ui.Hex("#7E7E88"),
 
-			Accent:        ui.Hex("#3B82F6"),
-			AccentEnd:     ui.Hex("#2563EB"),
-			AccentHover:   ui.Hex("#60A5FA"),
-			AccentPressed: ui.Hex("#2563EB"),
+			Accent:        ui.Hex("#4F8FF7"),
+			AccentEnd:     ui.Hex("#3B79E5"),
+			AccentHover:   ui.Hex("#6CA4FA"),
+			AccentPressed: ui.Hex("#2F69D1"),
 			AccentText:    ui.Hex("#FFFFFF"),
-			AccentSoft:    ui.RGBA(59, 130, 246, 0.16),
-			AccentBorder:  ui.RGBA(96, 165, 250, 0.24),
+			AccentSoft:    ui.RGBA(79, 143, 247, 0.14),
+			AccentBorder:  ui.RGBA(108, 164, 250, 0.24),
 
-			Success:     ui.Hex("#22C55E"),
-			SuccessSoft: ui.RGBA(34, 197, 94, 0.16),
-			Warning:     ui.Hex("#F59E0B"),
-			WarningSoft: ui.RGBA(245, 158, 11, 0.16),
-			Danger:      ui.Hex("#EF4444"),
-			DangerSoft:  ui.RGBA(239, 68, 68, 0.16),
+			Success:     ui.Hex("#34C77B"),
+			SuccessSoft: ui.RGBA(52, 199, 123, 0.13),
+			Warning:     ui.Hex("#E8A23B"),
+			WarningSoft: ui.RGBA(232, 162, 59, 0.13),
+			Danger:      ui.Hex("#EE5D5D"),
+			DangerSoft:  ui.RGBA(238, 93, 93, 0.14),
 
-			KindText:      ui.Hex("#60A5FA"),
-			KindTextSoft:  ui.RGBA(59, 130, 246, 0.16),
-			KindRich:      ui.Hex("#C084FC"),
-			KindRichSoft:  ui.RGBA(168, 85, 247, 0.16),
-			KindImage:     ui.Hex("#34D399"),
-			KindImageSoft: ui.RGBA(16, 185, 129, 0.16),
-			KindFiles:     ui.Hex("#FBBF24"),
-			KindFilesSoft: ui.RGBA(245, 158, 11, 0.16),
-			Favorite:      ui.Hex("#FBBF24"),
+			KindText:      ui.Hex("#6CA4FA"),
+			KindTextSoft:  ui.RGBA(79, 143, 247, 0.14),
+			KindRich:      ui.Hex("#B98EFF"),
+			KindRichSoft:  ui.RGBA(185, 142, 255, 0.14),
+			KindImage:     ui.Hex("#4AD295"),
+			KindImageSoft: ui.RGBA(74, 210, 149, 0.14),
+			KindFiles:     ui.Hex("#EBB352"),
+			KindFilesSoft: ui.RGBA(235, 179, 82, 0.14),
+			Favorite:      ui.Hex("#EBB352"),
 
 			HudTint:      hud.HudTint,
 			HudBorder:    hud.HudBorder,
@@ -144,46 +144,46 @@ func PaletteForSurface(dark, vibrant bool) Palette {
 	} else {
 		pal = Palette{
 			Dark:          false,
-			Bg:            ui.Hex("#F3F5F9"),
+			Bg:            ui.Hex("#F5F5F7"),
 			BgSolid:       ui.Hex("#FFFFFF"),
-			SidebarBg:     ui.Hex("#ECEFF4"),
+			SidebarBg:     ui.Hex("#EFEFF2"),
 			BgElevated:    ui.Hex("#FFFFFF"),
-			BgInset:       ui.Hex("#E9EDF4"),
+			BgInset:       ui.Hex("#ECECF0"),
 			CardBg:        ui.Hex("#FFFFFF"),
-			ControlBg:     ui.Hex("#EEF1F6"),
-			CardHover:     ui.Hex("#E4E9F2"),
-			CardActive:    ui.Hex("#DAE1EE"),
-			Border:        ui.RGBA(15, 23, 42, 0.055),
-			BorderStrong:  ui.RGBA(15, 23, 42, 0.11),
+			ControlBg:     ui.Hex("#F0F0F3"),
+			CardHover:     ui.Hex("#E7E7EC"),
+			CardActive:    ui.Hex("#DDDDE4"),
+			Border:        ui.RGBA(24, 24, 27, 0.06),
+			BorderStrong:  ui.RGBA(24, 24, 27, 0.12),
 			Specular:      ui.RGBA(255, 255, 255, 0.85),
-			Text:          ui.Hex("#111827"),
-			TextSecondary: ui.Hex("#374151"),
-			TextMuted:     ui.Hex("#6B7280"),
+			Text:          ui.Hex("#18181B"),
+			TextSecondary: ui.Hex("#44444C"),
+			TextMuted:     ui.Hex("#71717A"),
 
 			Accent:        ui.Hex("#2563EB"),
-			AccentEnd:     ui.Hex("#1D4ED8"),
-			AccentHover:   ui.Hex("#1D4ED8"),
+			AccentEnd:     ui.Hex("#1D56D4"),
+			AccentHover:   ui.Hex("#1D56D4"),
 			AccentPressed: ui.Hex("#1E40AF"),
 			AccentText:    ui.Hex("#FFFFFF"),
-			AccentSoft:    ui.RGBA(37, 99, 235, 0.10),
-			AccentBorder:  ui.RGBA(37, 99, 235, 0.36),
+			AccentSoft:    ui.RGBA(37, 99, 235, 0.09),
+			AccentBorder:  ui.RGBA(37, 99, 235, 0.30),
 
 			Success:     ui.Hex("#16A34A"),
-			SuccessSoft: ui.RGBA(22, 163, 74, 0.12),
+			SuccessSoft: ui.RGBA(22, 163, 74, 0.11),
 			Warning:     ui.Hex("#D97706"),
-			WarningSoft: ui.RGBA(217, 119, 6, 0.12),
+			WarningSoft: ui.RGBA(217, 119, 6, 0.11),
 			Danger:      ui.Hex("#DC2626"),
-			DangerSoft:  ui.RGBA(220, 38, 38, 0.11),
+			DangerSoft:  ui.RGBA(220, 38, 38, 0.10),
 
 			KindText:      ui.Hex("#2563EB"),
-			KindTextSoft:  ui.RGBA(37, 99, 235, 0.11),
+			KindTextSoft:  ui.RGBA(37, 99, 235, 0.10),
 			KindRich:      ui.Hex("#9333EA"),
-			KindRichSoft:  ui.RGBA(147, 51, 234, 0.11),
+			KindRichSoft:  ui.RGBA(147, 51, 234, 0.10),
 			KindImage:     ui.Hex("#059669"),
-			KindImageSoft: ui.RGBA(5, 150, 105, 0.11),
+			KindImageSoft: ui.RGBA(5, 150, 105, 0.10),
 			KindFiles:     ui.Hex("#D97706"),
-			KindFilesSoft: ui.RGBA(217, 119, 6, 0.12),
-			Favorite:      ui.Hex("#F59E0B"),
+			KindFilesSoft: ui.RGBA(217, 119, 6, 0.11),
+			Favorite:      ui.Hex("#D97706"),
 
 			HudTint:      hud.HudTint,
 			HudBorder:    hud.HudBorder,
@@ -203,35 +203,35 @@ func PaletteForSurface(dark, vibrant bool) Palette {
 	pal.Vibrant = true
 	pal.Bg = ui.Transparent
 	if dark {
-		pal.BgSolid = ui.Hex("#1A1D24")
-		pal.SidebarBg = ui.RGBA(0, 0, 0, 0.12)
-		pal.BgElevated = ui.RGBA(255, 255, 255, 0.024)
-		pal.BgInset = ui.RGBA(0, 0, 0, 0.22)
-		pal.CardBg = ui.RGBA(255, 255, 255, 0.048)
-		pal.ControlBg = ui.RGBA(255, 255, 255, 0.060)
+		pal.BgSolid = ui.Hex("#1B1B1F")
+		pal.SidebarBg = ui.RGBA(0, 0, 0, 0.10)
+		pal.BgElevated = ui.RGBA(255, 255, 255, 0.022)
+		pal.BgInset = ui.RGBA(0, 0, 0, 0.20)
+		pal.CardBg = ui.RGBA(255, 255, 255, 0.042)
+		pal.ControlBg = ui.RGBA(255, 255, 255, 0.058)
 		pal.CardHover = ui.RGBA(255, 255, 255, 0.072)
 		pal.CardActive = ui.RGBA(255, 255, 255, 0.105)
-		pal.Border = ui.RGBA(255, 255, 255, 0.068)
-		pal.BorderStrong = ui.RGBA(255, 255, 255, 0.11)
-		pal.Specular = ui.RGBA(255, 255, 255, 0.07)
-		pal.Text = ui.Hex("#F8FAFC")
-		pal.TextSecondary = ui.RGBA(255, 255, 255, 0.78)
-		pal.TextMuted = ui.RGBA(255, 255, 255, 0.56)
+		pal.Border = ui.RGBA(255, 255, 255, 0.062)
+		pal.BorderStrong = ui.RGBA(255, 255, 255, 0.105)
+		pal.Specular = ui.RGBA(255, 255, 255, 0.06)
+		pal.Text = ui.Hex("#F5F5F7")
+		pal.TextSecondary = ui.RGBA(255, 255, 255, 0.74)
+		pal.TextMuted = ui.RGBA(255, 255, 255, 0.48)
 	} else {
-		pal.BgSolid = ui.Hex("#F6F7F9")
-		pal.SidebarBg = ui.RGBA(15, 23, 42, 0.032)
-		pal.BgElevated = ui.RGBA(255, 255, 255, 0.36)
-		pal.BgInset = ui.RGBA(15, 23, 42, 0.045)
-		pal.CardBg = ui.RGBA(255, 255, 255, 0.50)
-		pal.ControlBg = ui.RGBA(255, 255, 255, 0.62)
-		pal.CardHover = ui.RGBA(15, 23, 42, 0.045)
-		pal.CardActive = ui.RGBA(15, 23, 42, 0.075)
-		pal.Border = ui.RGBA(15, 23, 42, 0.068)
-		pal.BorderStrong = ui.RGBA(15, 23, 42, 0.12)
-		pal.Specular = ui.RGBA(255, 255, 255, 0.72)
-		pal.Text = ui.Hex("#111827")
-		pal.TextSecondary = ui.Hex("#374151")
-		pal.TextMuted = ui.Hex("#5B6475")
+		pal.BgSolid = ui.Hex("#F8F8FA")
+		pal.SidebarBg = ui.RGBA(24, 24, 27, 0.028)
+		pal.BgElevated = ui.RGBA(255, 255, 255, 0.40)
+		pal.BgInset = ui.RGBA(24, 24, 27, 0.040)
+		pal.CardBg = ui.RGBA(255, 255, 255, 0.52)
+		pal.ControlBg = ui.RGBA(255, 255, 255, 0.64)
+		pal.CardHover = ui.RGBA(24, 24, 27, 0.045)
+		pal.CardActive = ui.RGBA(24, 24, 27, 0.075)
+		pal.Border = ui.RGBA(24, 24, 27, 0.064)
+		pal.BorderStrong = ui.RGBA(24, 24, 27, 0.115)
+		pal.Specular = ui.RGBA(255, 255, 255, 0.78)
+		pal.Text = ui.Hex("#18181B")
+		pal.TextSecondary = ui.Hex("#44444C")
+		pal.TextMuted = ui.Hex("#6B6B74")
 	}
 	return pal
 }
@@ -277,13 +277,13 @@ func ApplyTheme(c *ui.Context) Palette {
 	t.Spacing = 4
 	t.ScrollbarWidth = 6
 	if dark {
-		t.Inverse = ui.Hex("#262C3C")
+		t.Inverse = ui.Hex("#27272C")
 		t.InverseText = pal.Text
-		t.Scrollbar = ui.RGBA(255, 255, 255, 0.25)
+		t.Scrollbar = ui.RGBA(255, 255, 255, 0.22)
 	} else {
-		t.Inverse = ui.Hex("#181A20")
+		t.Inverse = ui.Hex("#18181B")
 		t.InverseText = ui.Hex("#F9FAFB")
-		t.Scrollbar = ui.RGBA(17, 24, 39, 0.24)
+		t.Scrollbar = ui.RGBA(24, 24, 27, 0.22)
 	}
 	c.SetTheme(&t)
 	if vibrant {

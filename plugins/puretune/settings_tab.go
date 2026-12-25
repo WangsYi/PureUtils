@@ -391,14 +391,14 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 	totalCount := len(v.statuses)
 	appCount := v.appliedCount()
 
-	// Top optimizer card (concise header + presets + action buttons; details in tooltips).
-	topCard := ui.Column(c).FillWidth().Padding(12, 14).Gap(10).Radius(10).Background(pal.CardBg).
+	// Top optimizer card (concise header + unified preset strip + action row).
+	topCard := ui.Column(c).FillWidth().Padding(14, 16).Gap(12).Radius(10).Background(pal.CardBg).
 		Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
 	if !pal.Dark {
-		topCard.Shadow(0, 1, 3, 0, ui.RGBA(15, 23, 42, 0.04))
+		topCard.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
 	}
 	topCard.Children(func() {
-		// Header row: Category title + InfoTip on left, status pills on right.
+		// Header row: Category title + InfoTip on left, quiet metadata text on right.
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(4).Children(func() {
 				if cat.Title != nil {
@@ -408,29 +408,29 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			})
 
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-				appFG, appBG := pal.TextMuted, pal.ControlBg
-				if appCount > 0 {
-					appFG, appBG = pal.Success, pal.SuccessSoft
+				metaParts := []string{
+					i18n.F("已优化 %d/%d", "%d/%d Applied", appCount, totalCount),
 				}
-				pureui.PillBadge(c, i18n.F("已优化 %d/%d", "%d/%d Applied", appCount, totalCount), appFG, appBG)
-
 				if v.backupCount > 0 {
-					pureui.PillBadge(c, i18n.F("快照 %d", "%d Saved", v.backupCount), pal.TextSecondary, pal.ControlBg).
-						Tooltip(i18n.S("已记录修改前基线快照，可随时按项或全部精准还原", "Original registry baselines saved for per-item or full rollback"))
+					metaParts = append(metaParts, i18n.F("快照 %d", "%d Saved", v.backupCount))
 				}
-
 				if v.elevated {
-					pureui.PillBadge(c, i18n.S("管理员", "Admin"), pal.Success, pal.SuccessSoft).
-						Tooltip(i18n.S("当前进程已具备管理员权限，可直接写入系统策略", "Process already runs as administrator"))
+					metaParts = append(metaParts, i18n.S("管理员", "Admin"))
 				} else {
-					pureui.PillBadge(c, i18n.S("按需 UAC", "UAC"), pal.Accent, pal.AccentSoft).
-						Tooltip(i18n.S("日常浏览免管理员；仅应用或还原时按需请求一次 UAC，不重启主程序", "Non-elevated browsing; prompts UAC once only on apply or restore without restarting PureUtils"))
+					metaParts = append(metaParts, i18n.S("按需 UAC", "UAC"))
 				}
+				dotCol := pal.TextMuted
+				if appCount > 0 {
+					dotCol = pal.Success
+				}
+				ui.Box(c).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
+				ui.Text(c, strings.Join(metaParts, " · ")).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted).
+					Tooltip(i18n.S("修改前自动记录基线快照，按需申请一次 UAC 授权，可随时精准还原", "Baselines are saved before edits with one-time on-demand UAC for rollback"))
 			})
 		})
 
-		// Preset profile buttons (equal width row; full explanation in hover Tooltip).
-		ui.Row(c).FillWidth().Gap(8).Children(func() {
+		// Unified segmented preset selector bar (full explanation in hover Tooltip).
+		ui.Row(c).FillWidth().Padding(3).Gap(3).Radius(9).Background(pal.BgInset).Border(1, pal.Border).Children(func() {
 			for _, ps := range presets {
 				selected := v.selectedPreset == ps.ID
 				countInPreset := len(v.mgr.Catalog().Tweaks(v.activeCat))
@@ -482,17 +482,19 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			}
 
 			if pending > 0 {
-				pureui.PillBadge(c, i18n.F("待应用 %d 项", "%d pending", pending), pal.Accent, pal.AccentSoft)
+				ui.Text(c, i18n.F("待应用 %d 项", "%d pending", pending)).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.Accent)
 			}
 
 			restBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).Shrink(0).
 				Label(i18n.S("全部还原", "Restore All")).
-				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+				Background(ui.Transparent).Transition(pureui.HoverTransition)
 			restDisabled := v.busy || (appCount == 0 && v.backupCount == 0)
 			if restDisabled {
 				restBtn.Disabled(true)
+			} else if restBtn.Hovered() {
+				restBtn.Background(pal.CardHover)
 			}
-			restFg := pal.Text
+			restFg := pal.TextSecondary
 			if restDisabled {
 				restFg = pal.TextMuted
 			}
@@ -503,6 +505,8 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 			if restBtn.Clicked() {
 				v.confirmRestoreAll = true
 			}
+
+			ui.Spacer(c)
 
 			refBtn := pureui.IconButton(c, pureui.IconRefreshCw,
 				i18n.S("刷新", "Refresh"),
@@ -518,13 +522,16 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 				v.invalidate()
 			}
 
-			polBtn := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).Shrink(0).
+			polBtn := ui.ButtonBase(c).Height(26).Padding(0, 8).Radius(6).Gap(5).AlignItems(ui.Center).Shrink(0).
 				Label("edge://policy").
 				Tooltip(i18n.S("复制 edge://policy 到剪贴板，在 Edge 地址栏粘贴查看生效策略", "Copy edge://policy and paste in Edge address bar to inspect")).
-				Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+				Background(ui.Transparent).Transition(pureui.HoverTransition)
+			if polBtn.Hovered() {
+				polBtn.Background(pal.CardHover)
+			}
 			polBtn.Children(func() {
-				ui.Icon(c, pureui.IconCopy).Size(12, 12).TextColor(pal.TextSecondary)
-				ui.Text(c, "edge://policy").FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
+				ui.Icon(c, pureui.IconCopy).Size(12, 12).TextColor(pal.TextMuted)
+				ui.Text(c, "edge://policy").FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextSecondary)
 			})
 			polBtn.OnClick(func() {
 				v.copyPolicyURL(c)
@@ -574,26 +581,26 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 				grpDraftOn++
 			}
 		}
-		ui.Column(c.Key("grp-"+grpID)).FillWidth().Gap(5).Children(func() {
-			ui.Row(c).FillWidth().Padding(0, 2).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, grp.Title()).FontSize(13).FontWeight(600).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
-				pureui.PillBadge(c, i18n.F("%d / %d", "%d / %d", grpDraftOn, len(tweaks)), pal.TextSecondary, pal.ControlBg)
+		ui.Column(c.Key("grp-"+grpID)).FillWidth().Gap(6).Children(func() {
+			ui.Row(c).FillWidth().Padding(0, 2).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Text(c, grp.Title()).FontSize(12).FontWeight(600).SingleLine().TextColor(pal.TextSecondary).Grow(1).MinWidth(0)
+				ui.Text(c, i18n.F("%d / %d", "%d / %d", grpDraftOn, len(tweaks))).FontSize(11).SingleLine().TextColor(pal.TextMuted)
 				pureui.IconButton(c.Key("grp-all-"+grpID), pureui.IconCheck,
 					i18n.S("全选", "All"), i18n.S("全选本组", "Select all in group"),
-					false, false, pal).Size(24, 24).Radius(6).Shrink(0).OnClick(func() {
+					false, false, pal).Size(22, 22).Radius(6).Shrink(0).OnClick(func() {
 					v.setGroupSelection(grpID, true)
 				})
 				pureui.IconButton(c.Key("grp-none-"+grpID), pureui.IconXCircle,
 					i18n.S("清空", "None"), i18n.S("清空本组", "Clear group selection"),
-					false, false, pal).Size(24, 24).Radius(6).Shrink(0).OnClick(func() {
+					false, false, pal).Size(22, 22).Radius(6).Shrink(0).OnClick(func() {
 					v.setGroupSelection(grpID, false)
 				})
 			})
 
-			card := ui.Column(c).FillWidth().Padding(10, 14).Gap(6).Radius(10).Background(pal.CardBg).
+			card := ui.Column(c).FillWidth().Padding(12, 16).Gap(8).Radius(10).Background(pal.CardBg).
 				Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
 			if !pal.Dark {
-				card.Shadow(0, 1, 3, 0, ui.RGBA(15, 23, 42, 0.04))
+				card.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
 			}
 			card.Children(func() {
 				for idx, tw := range tweaks {
@@ -621,28 +628,31 @@ func (v *settingsTabView) Render(c *ui.Context, pal pureui.Palette) {
 }
 
 func (v *settingsTabView) renderPresetButton(c *ui.Context, pal pureui.Palette, title, sub, tooltip string, selected bool, onClick func()) {
-	b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(8, 9).Radius(8).
+	b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(7, 10).Radius(6).
 		Label(title).Transition(pureui.HoverTransition)
 	if tooltip != "" {
 		b.Tooltip(tooltip)
 	}
-	bg := pal.ControlBg
-	border := pal.Border
+	bg := ui.Transparent
 	if selected {
-		bg = pal.AccentSoft
-		border = pal.Accent
+		bg = pal.CardActive
+		if !pal.Dark {
+			bg = pal.CardBg
+		}
+		b.Border(1, pal.BorderStrong)
 	} else if b.Hovered() {
 		bg = pal.CardHover
-		border = pal.BorderStrong
 	}
-	b.Background(bg).Border(1, border)
+	b.Background(bg)
 	b.Children(func() {
 		ui.Column(c).FillWidth().Gap(2).Children(func() {
-			fg := pal.Text
+			fg := pal.TextSecondary
+			weight := 500
 			if selected {
-				fg = pal.Accent
+				fg = pal.Text
+				weight = 600
 			}
-			ui.Text(c, title).FontSize(11.5).FontWeight(600).SingleLine().TextColor(fg)
+			ui.Text(c, title).FontSize(12).FontWeight(weight).SingleLine().TextColor(fg)
 			ui.Text(c, sub).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
 		})
 	})
@@ -656,29 +666,23 @@ func (v *settingsTabView) renderTweakRow(c *ui.Context, pal pureui.Palette, tw e
 	live := st.State == engine.StateApplied
 	draftOn := v.tweakDraft[tw.ID]
 
-	var badgeText string
-	var badgeFG, badgeBG ui.Color
+	var statusText string
+	var statusCol ui.Color
 	switch {
 	case draftOn != live:
 		if draftOn {
-			badgeText = i18n.S("待优化", "Pending")
-			badgeFG, badgeBG = pal.Accent, pal.AccentSoft
+			statusText = i18n.S("待优化", "Pending")
+			statusCol = pal.Accent
 		} else {
-			badgeText = i18n.S("待还原", "Revert")
-			badgeFG, badgeBG = pal.Warning, pal.WarningSoft
+			statusText = i18n.S("待还原", "Revert")
+			statusCol = pal.Warning
 		}
-	case st.State == engine.StateApplied:
-		badgeText = i18n.S("已优化", "Applied")
-		badgeFG, badgeBG = pal.Success, pal.SuccessSoft
 	case st.State == engine.StateExternal:
-		badgeText = i18n.S("外部策略", "External")
-		badgeFG, badgeBG = pal.Warning, pal.WarningSoft
+		statusText = i18n.S("外部策略", "External")
+		statusCol = pal.Warning
 	case st.State == engine.StatePartial:
-		badgeText = i18n.S("部分生效", "Partial")
-		badgeFG, badgeBG = pal.Warning, pal.WarningSoft
-	default:
-		badgeText = i18n.S("默认", "Default")
-		badgeFG, badgeBG = pal.TextMuted, pal.ControlBg
+		statusText = i18n.S("部分生效", "Partial")
+		statusCol = pal.Warning
 	}
 
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(1, 0).Children(func() {
@@ -690,14 +694,16 @@ func (v *settingsTabView) renderTweakRow(c *ui.Context, pal pureui.Palette, tw e
 		})
 
 		ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-			pureui.PillBadge(c, badgeText, badgeFG, badgeBG)
+			if statusText != "" {
+				ui.Text(c, statusText).FontSize(10.5).FontWeight(500).SingleLine().TextColor(statusCol)
+			}
 			if st.HasBackup {
 				rb := pureui.IconButton(
 					c, pureui.IconRotateCcw,
 					i18n.S("还原此项", "Restore item"),
 					i18n.S("仅将此策略还原至修改前初始状态", "Restore only this policy to baseline"),
 					false, false, pal,
-				)
+				).Size(24, 24).Radius(6)
 				if v.busy {
 					rb.Disabled(true)
 				}

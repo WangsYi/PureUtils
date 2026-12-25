@@ -534,17 +534,21 @@ func (v *searchView) view(c *ui.Context) {
 	if v.plugin != nil {
 		st = v.plugin.Stats()
 	}
-	modeLabel, modeFG, modeBG := engineModeBadge(st)
+	modeLabel, modeFG, _ := engineModeBadge(st)
 
 	ui.Column(c).Fill().Background(rootBg).Children(func() {
 		pureui.WindowTitleBar(c, pal, pureui.IconSearch, pal.Accent, pal.AccentEnd,
 			"PureFind", "", 40, func() {
-				badgeBtn := ui.ButtonBase(c).Height(24).Padding(0, 10).Radius(12).Center().
-					Background(modeBG).Label(modeLabel).
+				badgeBtn := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(6).Gap(6).AlignItems(ui.Center).
+					Background(ui.Transparent).Label(modeLabel).
 					Tooltip(i18n.S("点击进入 PureFind 索引设置", "Click to open PureFind index settings")).
 					Transition(pureui.HoverTransition)
+				if badgeBtn.Hovered() {
+					badgeBtn.Background(pal.CardHover)
+				}
 				badgeBtn.Children(func() {
-					ui.Text(c, modeLabel).FontSize(11).FontWeight(600).SingleLine().TextColor(modeFG)
+					ui.Box(c).Size(6, 6).Radius(3).Background(modeFG).Shrink(0)
+					ui.Text(c, modeLabel).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextSecondary)
 				})
 				badgeBtn.OnClick(func() {
 					if v.plugin != nil && v.plugin.host != nil && !v.plugin.headless() {
@@ -553,9 +557,9 @@ func (v *searchView) view(c *ui.Context) {
 				})
 			})
 
-		// Top search field + metrics pill
-		ui.Row(c).Padding(6, 14, 8, 14).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-			ui.Row(c).Grow(1).MinWidth(160).Height(38).Padding(0, 10).Gap(8).Radius(10).
+		// Top search field + quiet inline stats
+		ui.Row(c).Padding(6, 16, 8, 16).Gap(10).AlignItems(ui.Center).FillWidth().Children(func() {
+			ui.Row(c).Grow(1).MinWidth(160).Height(40).Padding(0, 12).Gap(8).Radius(10).
 				Background(pal.ControlBg).Border(1, pal.BorderStrong).AlignItems(ui.Center).Children(func() {
 				field := ui.SearchField(c, &v.query).
 					Placeholder(i18n.S(
@@ -587,37 +591,35 @@ func (v *searchView) view(c *ui.Context) {
 						v.invalidate()
 					}
 				}
+				countText := formatStatsSummary(v.totalCount, v.elapsed, st)
+				ui.Text(c, countText).FontSize(11).SingleLine().TextColor(pal.TextMuted).Shrink(0)
 			})
-
-			countText := formatStatsSummary(v.totalCount, v.elapsed, st)
-			pureui.PillBadge(c, countText, pal.TextSecondary, pal.CardBg)
 		})
 
-		// Category filter pills + Sort selector
-		ui.Row(c).Padding(0, 14, 8, 14).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Gap(5).Wrap().AlignItems(ui.Center).Children(func() {
+		// Borderless category filter strip + Sort selector
+		ui.Row(c).Padding(0, 16, 8, 16).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
+			ui.Row(c).Grow(1).MinWidth(0).Gap(3).Wrap().AlignItems(ui.Center).Children(func() {
 				for _, tab := range searchCatTabs {
 					tab := tab
 					active := v.category == tab.cat
 					lbl := tab.label()
 					btn := ui.ButtonBase(c.Key(fmt.Sprintf("cat-%d", tab.cat))).
-						Height(26).Padding(0, 10).Radius(7).Center().Shrink(0).
+						Height(26).Padding(0, 10).Radius(6).Center().Shrink(0).
 						Label(lbl).Transition(pureui.HoverTransition)
-					bg := pal.ControlBg
-					fg := pal.TextSecondary
+					bg := ui.Transparent
+					fg := pal.TextMuted
 					weight := 500
 					switch {
 					case active:
-						bg = pal.AccentSoft
-						fg = pal.Accent
+						bg = pal.CardActive
+						fg = pal.Text
 						weight = 600
-						btn.Border(1, pal.Accent.Alpha(0.35))
 					case btn.Pressed():
 						bg = pal.CardActive
 						fg = pal.Text
 					case btn.Hovered():
 						bg = pal.CardHover
-						fg = pal.Text
+						fg = pal.TextSecondary
 					}
 					btn.Background(bg)
 					btn.Children(func() {
@@ -632,8 +634,9 @@ func (v *searchView) view(c *ui.Context) {
 			})
 
 			sortOpts := localizedSortLabels()
-			sel := ui.Select(c, &v.sortLabel, sortOpts).Width(116).Shrink(0).
+			sel := ui.Select(c, &v.sortLabel, sortOpts).Width(112).Shrink(0).
 				Label(i18n.S("排序", "Sort"))
+			sel.Border(0, ui.Transparent)
 			if sel.Changed() {
 				v.sortBy = sortFieldFromLabel(v.sortLabel)
 				if v.sortBy == engine.SortSize || v.sortBy == engine.SortModTime {
@@ -653,7 +656,7 @@ func (v *searchView) view(c *ui.Context) {
 		if !pal.Vibrant {
 			listShellBg = pal.BgElevated
 		}
-		ui.Box(c).Grow(1).MinHeight(0).Padding(0, 14, 0, 14).Children(func() {
+		ui.Box(c).Grow(1).MinHeight(0).Padding(0, 16, 0, 16).Children(func() {
 			ui.Column(c).Fill().Radius(10).Background(listShellBg).
 				Border(1, pal.Border).Clip().Children(func() {
 				if len(v.items) == 0 {
@@ -698,9 +701,9 @@ func (v *searchView) renderResultList(c *ui.Context, pal pureui.Palette) {
 	listTheme.SurfaceHover = pal.CardHover
 	listTheme.Radius = 8
 
-	selectedBg := pal.AccentSoft
-	if pal.Dark {
-		selectedBg = pal.Accent.Alpha(0.18)
+	selectedBg := pal.CardHover
+	if pal.Dark || pal.Vibrant {
+		selectedBg = pal.CardActive
 	}
 
 	ui.Themed(c, &listTheme).Fill().Background(ui.Transparent).Padding(4).Children(func() {
@@ -826,19 +829,14 @@ func (v *searchView) renderFooter(c *ui.Context, pal pureui.Palette) {
 	if v.plugin != nil {
 		hk = v.plugin.openFindShortcut()
 	}
+	rightHint := i18n.S("Enter 打开 · Ctrl+Enter 定位", "Enter Open · Ctrl+Enter Reveal")
+	if hk != "" {
+		rightHint += " · " + hk
+	}
 
-	ui.Row(c).Padding(7, 14, 8, 14).Gap(10).AlignItems(ui.Center).FillWidth().Children(func() {
-		ui.Text(c, hint).FontSize(11).SingleLine().Grow(1).MinWidth(0).Shrink(1).TextColor(pal.TextMuted)
-
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-			pureui.Keycap(c, "Enter", pal)
-			ui.Text(c, i18n.S("打开", "Open")).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
-			pureui.Keycap(c, "Ctrl+Enter", pal)
-			ui.Text(c, i18n.S("定位", "Reveal")).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
-			if hk != "" {
-				pureui.Keycap(c, hk, pal)
-			}
-		})
+	ui.Row(c).Padding(7, 16, 8, 16).Gap(10).AlignItems(ui.Center).FillWidth().Children(func() {
+		ui.Text(c, hint).FontSize(10.5).SingleLine().Grow(1).MinWidth(0).Shrink(1).TextColor(pal.TextMuted)
+		ui.Text(c, rightHint).FontSize(10.5).SingleLine().Shrink(0).TextColor(pal.TextMuted)
 	})
 }
 
