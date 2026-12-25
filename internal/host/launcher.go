@@ -1326,13 +1326,28 @@ func (l *launcherView) contextRibbon(c *ui.Context, pal pureui.Palette) {
 	})
 }
 
+func launcherInlineMeta(item LauncherItem) string {
+	if !item.IsMatch || item.Subtitle == "" {
+		return ""
+	}
+	switch {
+	case item.PluginID == "purefind", item.PluginID == "pureclip", item.ID == "pureshot.pin_clipboard":
+		return item.Subtitle
+	default:
+		return ""
+	}
+}
+
 func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg ui.Color) {
 	idx := row.Index
 	item := l.items[idx]
 	c := row.Context
 	selected := row.Selected()
 
-	r := ui.Row(c).Height(46).Padding(5, 10, 5, 7).Gap(10).Radius(8).AlignItems(ui.Center).Transition(pureui.HoverTransition)
+	r := ui.Row(c).Height(38).Padding(0, 10, 0, 7).Gap(9).Radius(8).AlignItems(ui.Center).Transition(pureui.HoverTransition)
+	if item.Subtitle != "" {
+		r.Tooltip(item.Subtitle)
+	}
 	bg := ui.Transparent
 	if selected {
 		bg = selectedBg
@@ -1363,31 +1378,35 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 	if icon == nil {
 		icon = pureui.IconSearch
 	}
+	inlineMeta := launcherInlineMeta(item)
 
 	r.Children(func() {
-		ui.Box(c).Size(3, 18).Shrink(0).Center().Children(func() {
+		ui.Box(c).Size(3, 16).Shrink(0).Center().Children(func() {
 			if selected {
-				ui.Box(c.Key("launcher-sel-pill")).Size(3, 18).Radius(1.5).Background(pillCol).
+				ui.Box(c.Key("launcher-sel-pill")).Size(3, 16).Radius(1.5).Background(pillCol).
 					Transition(ui.ElementTransition{Match: launcherSelPill{}, Animation: &pureui.NavPillSpring})
 			}
 		})
 		if item.IconBitmap != nil {
-			ui.Box(c).Size(28, 28).Radius(7).Background(ui.Transparent).Center().Shrink(0).Children(func() {
-				ui.Image(c, item.IconBitmap).Fit(ui.Contain).Size(22, 22)
+			ui.Box(c).Size(24, 24).Radius(6).Background(ui.Transparent).Center().Shrink(0).Children(func() {
+				ui.Image(c, item.IconBitmap).Fit(ui.Contain).Size(20, 20)
 			})
 		} else {
-			ui.Box(c).Size(28, 28).Radius(7).Background(iconBg).Center().Shrink(0).Children(func() {
-				ui.Icon(c, icon).Size(14, 14).TextColor(iconFg)
+			ui.Box(c).Size(24, 24).Radius(6).Background(iconBg).Center().Shrink(0).Children(func() {
+				ui.Icon(c, icon).Size(13, 13).TextColor(iconFg)
 			})
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+		ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Baseline).Children(func() {
 			weight := 500
 			if selected {
 				weight = 600
 			}
-			ui.Text(c, item.Title).FontSize(13).FontWeight(weight).SingleLine().TextColor(pal.Text)
-			if item.Subtitle != "" {
-				ui.Text(c, item.Subtitle).FontSize(10.5).SingleLine().TextColor(pal.TextMuted)
+			titleEl := ui.Text(c, item.Title).FontSize(13).FontWeight(weight).SingleLine().TextColor(pal.Text).MinWidth(0)
+			if inlineMeta != "" {
+				titleEl.Shrink(1)
+				ui.Text(c, inlineMeta).FontSize(11).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0).Shrink(2)
+			} else {
+				titleEl.Grow(1).Shrink(1)
 			}
 		})
 		if item.Shortcut != "" {

@@ -29,17 +29,18 @@ const (
 type catTab struct {
 	cat   engine.Category
 	label func() string
+	icon  *ui.SVG
 }
 
 var searchCatTabs = []catTab{
-	{engine.CatAll, func() string { return i18n.S("全部", "All") }},
-	{engine.CatApp, func() string { return i18n.S("应用", "Apps") }},
-	{engine.CatFolder, func() string { return i18n.S("文件夹", "Folders") }},
-	{engine.CatImage, func() string { return i18n.S("图片", "Images") }},
-	{engine.CatVideo, func() string { return i18n.S("视频", "Videos") }},
-	{engine.CatArchive, func() string { return i18n.S("压缩包", "Archives") }},
-	{engine.CatDoc, func() string { return i18n.S("文档", "Docs") }},
-	{engine.CatCode, func() string { return i18n.S("代码", "Code") }},
+	{engine.CatAll, func() string { return i18n.S("全部", "All") }, pureui.IconLayers},
+	{engine.CatApp, func() string { return i18n.S("应用", "Apps") }, pureui.IconAppWindow},
+	{engine.CatFolder, func() string { return i18n.S("文件夹", "Folders") }, pureui.IconFolder},
+	{engine.CatImage, func() string { return i18n.S("图片", "Images") }, pureui.IconImage},
+	{engine.CatVideo, func() string { return i18n.S("视频", "Videos") }, pureui.IconFilm},
+	{engine.CatArchive, func() string { return i18n.S("压缩包", "Archives") }, pureui.IconPackage},
+	{engine.CatDoc, func() string { return i18n.S("文档", "Docs") }, pureui.IconFileText},
+	{engine.CatCode, func() string { return i18n.S("代码", "Code") }, pureui.IconCode},
 }
 
 type findSelPill struct{}
@@ -48,19 +49,23 @@ type searchView struct {
 	plugin *Plugin
 	win    *mygo.Window
 
-	query       string
-	category    engine.Category
-	sortBy      engine.SortField
-	sortDesc    bool
-	sortLabel   string
-	items       []engine.SearchResult
-	totalCount  int
-	elapsed     time.Duration
-	selected    int
-	status      string
-	search      ui.Handle
-	list        ui.ListState
-	focusSearch bool
+	query          string
+	category       engine.Category
+	matchCase      bool
+	matchWholeWord bool
+	matchPath      bool
+	useRegex       bool
+	sortBy         engine.SortField
+	sortDesc       bool
+	items          []engine.SearchResult
+	totalCount     int
+	elapsed        time.Duration
+	queryErr       string
+	selected       int
+	status         string
+	search         ui.Handle
+	list           ui.ListState
+	focusSearch    bool
 
 	closed      bool
 	destroying  atomic.Bool
@@ -73,14 +78,13 @@ type searchView struct {
 }
 
 func newSearchView(p *Plugin, cfg config.PureFindConfig, initialQuery string) *searchView {
-	sortBy, sortLabel := parseSortConfig(cfg.SortBy)
+	sortBy := parseSortConfig(cfg.SortBy)
 	v := &searchView{
 		plugin:      p,
 		query:       strings.TrimSpace(initialQuery),
 		category:    engine.CatAll,
 		sortBy:      sortBy,
 		sortDesc:    cfg.SortDesc,
-		sortLabel:   sortLabel,
 		focusSearch: true,
 	}
 	v.list.Key = func(i int) any {
@@ -314,6 +318,32 @@ func (v *searchView) scheduleSearch(immediate bool) {
 	})
 }
 
+func (v *searchView) buildSearchRequest(cfg config.PureFindConfig) engine.SearchRequest {
+	return engine.SearchRequest{
+		Query:          v.query,
+		Category:       v.category,
+		ShowHidden:     cfg.ShowHidden,
+		MatchCase:      v.matchCase,
+		MatchWholeWord: v.matchWholeWord,
+		MatchPath:      v.matchPath,
+		UseRegex:       v.useRegex,
+		SortBy:         v.sortBy,
+		SortDesc:       v.sortDesc,
+		MaxResults:     20000,
+	}
+}
+
+func (v *searchView) toggleColumnSort(field engine.SortField, defaultDesc bool) {
+	if v.sortBy == field {
+		v.sortDesc = !v.sortDesc
+	} else {
+		v.sortBy = field
+		v.sortDesc = defaultDesc
+	}
+	v.scheduleSearch(true)
+	v.invalidate()
+}
+
 func (v *searchView) runSearchSync() {
 	if v.plugin == nil {
 		return
@@ -324,14 +354,7 @@ func (v *searchView) runSearchSync() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	v.cancelPrev = cancel
-	resp := v.plugin.Search(ctx, engine.SearchRequest{
-		Query:      v.query,
-		Category:   v.category,
-		ShowHidden: cfg.ShowHidden,
-		SortBy:     v.sortBy,
-		SortDesc:   v.sortDesc,
-		MaxResults: 20000,
-	})
+	resp := v.plugin.Search(ctx, v.buildSearchRequest(cfg))
 	v.applyResponse(resp)
 }
 
@@ -347,14 +370,7 @@ func (v *searchView) runSearchAsync(gen uint64) {
 		prevCancel()
 	}
 
-	req := engine.SearchRequest{
-		Query:      v.query,
-		Category:   v.category,
-		ShowHidden: cfg.ShowHidden,
-		SortBy:     v.sortBy,
-		SortDesc:   v.sortDesc,
-		MaxResults: 20000,
-	}
+	req := v.buildSearchRequest(cfg)
 	go func() {
 		resp := v.plugin.Search(ctx, req)
 		if ctx.Err() != nil || v.closed || v.searchGen.Load() != gen {
@@ -374,6 +390,7 @@ func (v *searchView) applyResponse(resp engine.SearchResponse) {
 	v.items = resp.Results
 	v.totalCount = resp.TotalMatches
 	v.elapsed = resp.Elapsed
+	v.queryErr = resp.QueryError
 	if len(v.items) == 0 {
 		v.selected = -1
 		return
@@ -439,6 +456,13 @@ func (v *searchView) executeAction(act, fullPath string) {
 		} else {
 			v.status = i18n.F("已复制路径: %s", "Copied path: %s", filepath.Base(fullPath))
 		}
+	case "copy-name":
+		name := filepath.Base(fullPath)
+		if err := v.plugin.CopyPathToClipboard(name); err != nil {
+			v.status = err.Error()
+		} else {
+			v.status = i18n.F("已复制名称: %s", "Copied name: %s", name)
+		}
 	case "copy-file":
 		if err := v.plugin.CopyFileToClipboard(fullPath); err != nil {
 			v.status = err.Error()
@@ -479,6 +503,61 @@ func (v *searchView) handleShortcuts(c *ui.Context) {
 		return
 	}
 
+	if c.Shortcut(ui.Cmd, ui.KeyF) || c.Shortcut(ui.Cmd, ui.KeyL) || c.Shortcut(ui.Alt, ui.KeyD) {
+		v.focusSearch = true
+		v.invalidate()
+		return
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyI) {
+		v.matchCase = !v.matchCase
+		v.scheduleSearch(true)
+		v.invalidate()
+		return
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyB) {
+		v.matchWholeWord = !v.matchWholeWord
+		v.scheduleSearch(true)
+		v.invalidate()
+		return
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyU) {
+		v.matchPath = !v.matchPath
+		v.scheduleSearch(true)
+		v.invalidate()
+		return
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyR) {
+		v.useRegex = !v.useRegex
+		v.scheduleSearch(true)
+		v.invalidate()
+		return
+	}
+	if c.Shortcut(0, ui.KeyF5) {
+		if v.plugin != nil {
+			v.plugin.Reindex()
+			v.status = i18n.S("正在刷新索引…", "Refreshing index…")
+			v.invalidate()
+		}
+		return
+	}
+	switch {
+	case c.Shortcut(ui.Cmd, ui.Key1):
+		v.toggleColumnSort(engine.SortName, false)
+		return
+	case c.Shortcut(ui.Cmd, ui.Key2):
+		v.toggleColumnSort(engine.SortPath, false)
+		return
+	case c.Shortcut(ui.Cmd, ui.Key3):
+		v.toggleColumnSort(engine.SortExt, false)
+		return
+	case c.Shortcut(ui.Cmd, ui.Key4):
+		v.toggleColumnSort(engine.SortSize, true)
+		return
+	case c.Shortcut(ui.Cmd, ui.Key5):
+		v.toggleColumnSort(engine.SortModTime, true)
+		return
+	}
+
 	if inSearch {
 		if c.Shortcut(0, ui.KeyUp) {
 			v.moveSelection(-1)
@@ -500,6 +579,9 @@ func (v *searchView) handleShortcuts(c *ui.Context) {
 	}
 
 	switch {
+	case c.Shortcut(ui.Alt, ui.KeyEnter):
+		v.pendingAction, v.pendingPath = "props", it.FullPath
+		v.invalidate()
 	case c.Shortcut(ui.Cmd, ui.KeyEnter):
 		v.pendingAction, v.pendingPath = "reveal", it.FullPath
 		v.invalidate()
@@ -557,15 +639,21 @@ func (v *searchView) view(c *ui.Context) {
 				})
 			})
 
-		// Top search field + quiet inline stats
+		// Top search field + inline Everything search option toggles + quiet stats
 		ui.Row(c).Padding(6, 16, 8, 16).Gap(10).AlignItems(ui.Center).FillWidth().Children(func() {
-			ui.Row(c).Grow(1).MinWidth(160).Height(40).Padding(0, 12).Gap(8).Radius(10).
-				Background(pal.ControlBg).Border(1, pal.BorderStrong).AlignItems(ui.Center).Children(func() {
-				field := ui.SearchField(c, &v.query).
+			borderCol := pal.BorderStrong
+			if v.queryErr != "" {
+				borderCol = pal.Danger
+			}
+			ui.Row(c).Grow(1).MinWidth(160).Height(38).Padding(0, 10, 0, 12).Gap(6).Radius(10).
+				Background(pal.ControlBg).Border(1, borderCol).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, pureui.IconSearch).Size(15, 15).TextColor(pal.TextMuted).Shrink(0)
+				field := ui.TextInputBase(c, &v.query).
 					Placeholder(i18n.S(
-						"搜索文件、应用或拼音…",
-						"Search files, apps, or Pinyin…",
+						"搜索文件、size:>10m、dm:today 或 | …",
+						"Search files, size:>10m, dm:today, or | …",
 					)).
+					Label(i18n.S("搜索", "Search")).
 					Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false).
 					Grow(1).MinWidth(80).Bind(&v.search)
 				if v.focusSearch {
@@ -583,37 +671,58 @@ func (v *searchView) view(c *ui.Context) {
 					}
 				}
 				if v.query != "" {
-					if pureui.IconButton(c, pureui.IconXCircle, i18n.S("清空", "Clear"), i18n.S("清空搜索词", "Clear search"), false, false, pal).
-						Size(24, 24).Radius(6).Clicked() {
+					if pureui.IconButton(c, pureui.IconXCircle, i18n.S("清空", "Clear"), i18n.S("清空搜索词 (Esc)", "Clear search (Esc)"), false, false, pal).
+						Size(22, 22).Radius(5).Clicked() {
 						v.query = ""
 						v.focusSearch = true
 						v.scheduleSearch(true)
 						v.invalidate()
 					}
 				}
+
+				v.renderSearchToggle(c, pal, "opt-case", "Aa", i18n.S("区分大小写", "Match Case"), i18n.S("区分大小写 (Ctrl+I)", "Match Case (Ctrl+I)"), v.matchCase, func() {
+					v.matchCase = !v.matchCase
+					v.scheduleSearch(true)
+					v.invalidate()
+				})
+				v.renderSearchToggle(c, pal, "opt-word", "W", i18n.S("全字匹配", "Match Whole Word"), i18n.S("全字匹配 (Ctrl+B)", "Match Whole Word (Ctrl+B)"), v.matchWholeWord, func() {
+					v.matchWholeWord = !v.matchWholeWord
+					v.scheduleSearch(true)
+					v.invalidate()
+				})
+				v.renderSearchToggle(c, pal, "opt-path", `\`, i18n.S("匹配路径", "Match Path"), i18n.S("匹配完整路径 (Ctrl+U)", "Match Full Path (Ctrl+U)"), v.matchPath, func() {
+					v.matchPath = !v.matchPath
+					v.scheduleSearch(true)
+					v.invalidate()
+				})
+				v.renderSearchToggle(c, pal, "opt-regex", ".*", i18n.S("正则表达式", "Regex"), i18n.S("正则表达式 (Ctrl+R)", "Regular Expressions (Ctrl+R)"), v.useRegex, func() {
+					v.useRegex = !v.useRegex
+					v.scheduleSearch(true)
+					v.invalidate()
+				})
+
+				ui.Box(c).Size(1, 14).Background(pal.Border).Margin(0, 2).Shrink(0)
 				countText := formatStatsSummary(v.totalCount, v.elapsed, st)
 				ui.Text(c, countText).FontSize(11).SingleLine().TextColor(pal.TextMuted).Shrink(0)
 			})
 		})
 
-		// Borderless category filter strip + Sort selector
+		// Icon-first category filter strip + Relevance reset & Reindex action
 		ui.Row(c).Padding(0, 16, 8, 16).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Gap(3).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Grow(1).MinWidth(0).Gap(4).Wrap().AlignItems(ui.Center).Children(func() {
 				for _, tab := range searchCatTabs {
 					tab := tab
 					active := v.category == tab.cat
 					lbl := tab.label()
 					btn := ui.ButtonBase(c.Key(fmt.Sprintf("cat-%d", tab.cat))).
-						Height(26).Padding(0, 10).Radius(6).Center().Shrink(0).
-						Label(lbl).Transition(pureui.HoverTransition)
+						Size(28, 26).Radius(6).Center().Shrink(0).
+						Label(lbl).Tooltip(lbl).Transition(pureui.HoverTransition)
 					bg := ui.Transparent
 					fg := pal.TextMuted
-					weight := 500
 					switch {
 					case active:
 						bg = pal.CardActive
 						fg = pal.Text
-						weight = 600
 					case btn.Pressed():
 						bg = pal.CardActive
 						fg = pal.Text
@@ -623,7 +732,7 @@ func (v *searchView) view(c *ui.Context) {
 					}
 					btn.Background(bg)
 					btn.Children(func() {
-						ui.Text(c, lbl).FontSize(11.5).FontWeight(weight).SingleLine().TextColor(fg)
+						ui.Icon(c, tab.icon).Size(14, 14).TextColor(fg)
 					})
 					btn.OnClick(func() {
 						v.category = tab.cat
@@ -633,25 +742,46 @@ func (v *searchView) view(c *ui.Context) {
 				}
 			})
 
-			sortOpts := localizedSortLabels()
-			sel := ui.Select(c, &v.sortLabel, sortOpts).Width(112).Shrink(0).
-				Label(i18n.S("排序", "Sort"))
-			sel.Border(0, ui.Transparent)
-			if sel.Changed() {
-				v.sortBy = sortFieldFromLabel(v.sortLabel)
-				if v.sortBy == engine.SortSize || v.sortBy == engine.SortModTime {
-					v.sortDesc = true
-				} else if v.sortBy == engine.SortName || v.sortBy == engine.SortPath {
-					v.sortDesc = false
-				} else {
-					v.sortDesc = false
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+				relActive := v.sortBy == engine.SortRelevance
+				relBtn := ui.ButtonBase(c.Key("sort-relevance")).Height(26).Padding(0, 8).Radius(6).Center().Shrink(0).
+					Label(i18n.S("相关度", "Relevance")).
+					Tooltip(i18n.S("按智能相关度排序", "Sort by smart relevance")).
+					Transition(pureui.HoverTransition)
+				relBg := ui.Transparent
+				relFg := pal.TextMuted
+				if relActive {
+					relBg = pal.CardActive
+					relFg = pal.Text
+				} else if relBtn.Hovered() {
+					relBg = pal.CardHover
+					relFg = pal.TextSecondary
 				}
-				v.scheduleSearch(true)
-				v.invalidate()
-			}
+				relBtn.Background(relBg)
+				relBtn.Children(func() {
+					ui.Text(c, i18n.S("相关度", "Relevance")).FontSize(11).FontWeight(500).SingleLine().TextColor(relFg)
+				})
+				relBtn.OnClick(func() {
+					v.sortBy = engine.SortRelevance
+					v.sortDesc = true
+					v.scheduleSearch(true)
+					v.invalidate()
+				})
+
+				pureui.IconButton(c, pureui.IconRefreshCw,
+					i18n.S("刷新索引", "Refresh Index"),
+					i18n.S("重新扫描文件索引 (F5)", "Refresh file index (F5)"),
+					st.Indexing, false, pal).Size(26, 26).Radius(6).Shrink(0).OnClick(func() {
+					if v.plugin != nil {
+						v.plugin.Reindex()
+						v.status = i18n.S("正在刷新索引…", "Refreshing index…")
+						v.invalidate()
+					}
+				})
+			})
 		})
 
-		// Virtualized results card
+		// Virtualized Everything-style sortable table card
 		listShellBg := pal.CardBg
 		if !pal.Vibrant {
 			listShellBg = pal.BgElevated
@@ -659,6 +789,8 @@ func (v *searchView) view(c *ui.Context) {
 		ui.Box(c).Grow(1).MinHeight(0).Padding(0, 16, 0, 16).Children(func() {
 			ui.Column(c).Fill().Radius(10).Background(listShellBg).
 				Border(1, pal.Border).Clip().Children(func() {
+				v.renderTableHeader(c, pal)
+				ui.Box(c).Height(1).FillWidth().Background(pal.Border)
 				if len(v.items) == 0 {
 					v.renderEmpty(c, pal, st)
 					return
@@ -669,6 +801,98 @@ func (v *searchView) view(c *ui.Context) {
 
 		// Footer hint bar
 		v.renderFooter(c, pal)
+	})
+}
+
+func (v *searchView) renderSearchToggle(c *ui.Context, pal pureui.Palette, key, glyph, label, tooltip string, active bool, onClick func()) {
+	b := ui.ButtonBase(c.Key(key)).Height(22).MinWidth(24).Padding(0, 5).Radius(5).Center().Shrink(0).
+		Label(label).Tooltip(tooltip).Transition(pureui.HoverTransition)
+	bg := ui.Transparent
+	fg := pal.TextMuted
+	weight := 500
+	switch {
+	case active:
+		bg = pal.AccentSoft
+		fg = pal.Accent
+		if pal.Dark {
+			fg = pal.AccentHover
+		}
+		weight = 600
+	case b.Hovered():
+		bg = pal.CardHover
+		fg = pal.TextSecondary
+	}
+	b.Background(bg)
+	b.Children(func() {
+		ui.Text(c, glyph).FontSize(10.5).FontWeight(weight).SingleLine().TextColor(fg)
+	})
+	b.OnClick(onClick)
+}
+
+func (v *searchView) renderTableHeader(c *ui.Context, pal pureui.Palette) {
+	hdrBg := pal.SidebarBg
+	if pal.Vibrant {
+		hdrBg = ui.RGBA(255, 255, 255, 0.02)
+		if !pal.Dark {
+			hdrBg = ui.RGBA(24, 24, 27, 0.02)
+		}
+	}
+	renderCol := func(key, title, tip string, field engine.SortField, defaultDesc bool, width float32, grow float32, minW float32, alignEnd bool) {
+		active := v.sortBy == field
+		b := ui.ButtonBase(c.Key(key)).Height(26).Padding(0, 4).Radius(5).AlignItems(ui.Center).Gap(3).
+			Label(title).Tooltip(tip).Transition(pureui.HoverTransition)
+		if width > 0 {
+			b.Width(width).Shrink(0)
+		} else {
+			b.Grow(grow).MinWidth(minW).Shrink(1)
+		}
+		if alignEnd {
+			b.Justify(ui.End)
+		} else {
+			b.Justify(ui.Start)
+		}
+		bg := ui.Transparent
+		fg := pal.TextMuted
+		weight := 500
+		if active {
+			fg = pal.Text
+			weight = 600
+		}
+		if b.Hovered() {
+			bg = pal.CardHover
+			fg = pal.Text
+		}
+		b.Background(bg)
+		b.Children(func() {
+			if alignEnd && active {
+				ic := pureui.IconChevronUp
+				if v.sortDesc {
+					ic = pureui.IconChevronDown
+				}
+				ui.Icon(c, ic).Size(11, 11).TextColor(pal.Accent).Shrink(0)
+			}
+			ui.Text(c, title).FontSize(11).FontWeight(weight).SingleLine().TextColor(fg)
+			if !alignEnd && active {
+				ic := pureui.IconChevronUp
+				if v.sortDesc {
+					ic = pureui.IconChevronDown
+				}
+				ui.Icon(c, ic).Size(11, 11).TextColor(pal.Accent).Shrink(0)
+			}
+		})
+		b.OnClick(func() {
+			v.toggleColumnSort(field, defaultDesc)
+		})
+	}
+
+	ui.Row(c).Height(28).Padding(0, 14, 0, 10).Gap(8).AlignItems(ui.Center).Background(hdrBg).FillWidth().Children(func() {
+		// Align with row's leading 3px indicator + 20px icon box
+		ui.Box(c).Width(29).Shrink(0)
+		renderCol("col-name", i18n.S("名称", "Name"), i18n.S("按名称排序 (Ctrl+1)", "Sort by Name (Ctrl+1)"), engine.SortName, false, 0, 1, 140, false)
+		renderCol("col-path", i18n.S("路径", "Path"), i18n.S("按路径排序 (Ctrl+2)", "Sort by Path (Ctrl+2)"), engine.SortPath, false, 0, 1, 120, false)
+		renderCol("col-ext", i18n.S("类型", "Ext"), i18n.S("按扩展名排序 (Ctrl+3)", "Sort by Extension (Ctrl+3)"), engine.SortExt, false, 52, 0, 0, false)
+		renderCol("col-size", i18n.S("大小", "Size"), i18n.S("按大小排序 (Ctrl+4)", "Sort by Size (Ctrl+4)"), engine.SortSize, true, 68, 0, 0, true)
+		renderCol("col-mtime", i18n.S("修改时间", "Modified"), i18n.S("按修改时间排序 (Ctrl+5)", "Sort by Date Modified (Ctrl+5)"), engine.SortModTime, true, 110, 0, 0, true)
 	})
 }
 
@@ -724,9 +948,11 @@ func (v *searchView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg ui
 	c := row.Context
 	selected := row.Selected()
 
-	var sizeText, timeText string
+	var sizeText, timeText, extText string
 	if it.IsDir {
-		sizeText = i18n.S("文件夹", "Folder")
+		extText = i18n.S("文件夹", "Dir")
+	} else {
+		extText = strings.ToUpper(strings.TrimPrefix(filepath.Ext(it.Name), "."))
 	}
 	meta := engine.FileMeta{Size: it.Size, ModTime: it.ModTime, IsDir: it.IsDir, OK: it.MetaLoaded}
 	if !meta.OK && v.plugin != nil {
@@ -743,8 +969,8 @@ func (v *searchView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg ui
 		}
 	}
 
-	r := ui.Row(c).Padding(5, 10, 5, 6).Gap(8).Radius(8).AlignItems(ui.Center).
-		Transition(pureui.HoverTransition)
+	r := ui.Row(c).Height(30).Padding(0, 10, 0, 6).Gap(8).Radius(6).AlignItems(ui.Center).
+		Tooltip(it.FullPath).Transition(pureui.HoverTransition)
 	bg := ui.Transparent
 	if selected {
 		bg = selectedBg
@@ -770,6 +996,9 @@ func (v *searchView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg ui
 		if m.Item(i18n.S("复制完整路径", "Copy Full Path")).Chosen() {
 			v.pendingAction, v.pendingPath = "copy-path", it.FullPath
 		}
+		if m.Item(i18n.S("复制文件名", "Copy Name")).Chosen() {
+			v.pendingAction, v.pendingPath = "copy-name", it.FullPath
+		}
 		if m.Item(i18n.S("复制文件", "Copy File")).Chosen() {
 			v.pendingAction, v.pendingPath = "copy-file", it.FullPath
 		}
@@ -791,51 +1020,49 @@ func (v *searchView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg ui
 	}
 
 	r.Children(func() {
-		ui.Box(c).Size(3, 18).Shrink(0).Center().Children(func() {
+		ui.Box(c).Size(3, 14).Shrink(0).Center().Children(func() {
 			if selected {
-				ui.Box(c.Key("find-sel-pill")).Size(3, 18).Radius(1.5).Background(pal.Accent).
+				ui.Box(c.Key("find-sel-pill")).Size(3, 14).Radius(1.5).Background(pal.Accent).
 					Transition(ui.ElementTransition{Match: findSelPill{}, Animation: &pureui.NavPillSpring})
 			}
 		})
 
-		ui.Box(c).Size(24, 24).Radius(6).Background(pal.ControlBg).Center().Shrink(0).Children(func() {
-			ui.Icon(c, categoryIcon(it.Category)).Size(14, 14).TextColor(categoryTint(it.Category, pal))
+		ui.Box(c).Size(20, 20).Radius(5).Background(pal.ControlBg).Center().Shrink(0).Children(func() {
+			ui.Icon(c, categoryIcon(it.Category)).Size(12, 12).TextColor(categoryTint(it.Category, pal))
 		})
 
 		nameWeight := 500
 		if selected {
 			nameWeight = 600
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, it.Name).FontSize(12.5).FontWeight(nameWeight).SingleLine().Shrink(1).MinWidth(0).TextColor(pal.Text)
-			ui.Text(c, it.Dir).FontSize(10.5).SingleLine().Shrink(1).MinWidth(0).TextColor(pal.TextMuted)
-		})
-
-		if sizeText != "" {
-			ui.Text(c, sizeText).FontSize(11).SingleLine().Width(68).Shrink(0).TextAlign(ui.End).TextColor(pal.TextSecondary)
-		}
-		if timeText != "" {
-			ui.Text(c, timeText).FontSize(11).SingleLine().Width(106).Shrink(0).TextAlign(ui.End).TextColor(pal.TextMuted)
-		}
+		ui.Text(c, it.Name).FontSize(12.5).FontWeight(nameWeight).SingleLine().Grow(1).MinWidth(140).Shrink(1).TextColor(pal.Text)
+		ui.Text(c, it.Dir).FontSize(11).SingleLine().Grow(1).MinWidth(120).Shrink(1).TextColor(pal.TextMuted)
+		ui.Text(c, extText).FontSize(10.5).SingleLine().Width(52).Shrink(0).TextColor(pal.TextMuted)
+		ui.Text(c, sizeText).FontSize(11).SingleLine().Width(68).Shrink(0).TextAlign(ui.End).TextColor(pal.TextSecondary)
+		ui.Text(c, timeText).FontSize(11).SingleLine().Width(110).Shrink(0).TextAlign(ui.End).TextColor(pal.TextMuted)
 	})
 }
 
 func (v *searchView) renderFooter(c *ui.Context, pal pureui.Palette) {
 	hint := v.status
-	if hint == "" {
-		hint = i18n.S("语法: ext:pdf · folder: · !排除 · 双击打开", "Syntax: ext:pdf · folder: · !exclude · Double-click to open")
+	hintCol := pal.TextMuted
+	if v.queryErr != "" {
+		hint = v.queryErr
+		hintCol = pal.Danger
+	} else if hint == "" {
+		if it, ok := v.selectedItem(); ok {
+			hint = it.FullPath
+		} else {
+			hint = i18n.S("语法: ext: · size:>10m · dm:today · a|b · !排除", "Syntax: ext: · size:>10m · dm:today · a|b · !exclude")
+		}
 	}
-	hk := "Alt+F"
-	if v.plugin != nil {
-		hk = v.plugin.openFindShortcut()
-	}
-	rightHint := i18n.S("Enter 打开 · Ctrl+Enter 定位", "Enter Open · Ctrl+Enter Reveal")
-	if hk != "" {
-		rightHint += " · " + hk
-	}
+	rightHint := i18n.S("Enter 打开 · Ctrl+Enter 定位 · Alt+Enter 属性", "Enter Open · Ctrl+Enter Reveal · Alt+Enter Props")
 
 	ui.Row(c).Padding(7, 16, 8, 16).Gap(10).AlignItems(ui.Center).FillWidth().Children(func() {
-		ui.Text(c, hint).FontSize(10.5).SingleLine().Grow(1).MinWidth(0).Shrink(1).TextColor(pal.TextMuted)
+		if v.queryErr != "" {
+			ui.Box(c).Size(6, 6).Radius(3).Background(pal.Danger).Shrink(0)
+		}
+		ui.Text(c, hint).FontSize(10.5).SingleLine().Grow(1).MinWidth(0).Shrink(1).TextColor(hintCol)
 		ui.Text(c, rightHint).FontSize(10.5).SingleLine().Shrink(0).TextColor(pal.TextMuted)
 	})
 }
@@ -864,40 +1091,17 @@ func formatStatsSummary(hits int, elapsed time.Duration, st engine.Stats) string
 	return i18n.F("%d 条结果 · %d ms", "%d hits · %d ms", hits, ms)
 }
 
-func localizedSortLabels() []string {
-	return []string{
-		i18n.S("相关度", "Relevance"),
-		i18n.S("名称", "Name"),
-		i18n.S("路径", "Path"),
-		i18n.S("大小", "Size"),
-		i18n.S("修改时间", "Modified"),
-	}
-}
-
-func parseSortConfig(s string) (engine.SortField, string) {
+func parseSortConfig(s string) engine.SortField {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "name":
-		return engine.SortName, i18n.S("名称", "Name")
-	case "path":
-		return engine.SortPath, i18n.S("路径", "Path")
-	case "size":
-		return engine.SortSize, i18n.S("大小", "Size")
-	case "mtime":
-		return engine.SortModTime, i18n.S("修改时间", "Modified")
-	default:
-		return engine.SortRelevance, i18n.S("相关度", "Relevance")
-	}
-}
-
-func sortFieldFromLabel(lbl string) engine.SortField {
-	switch lbl {
-	case "名称", "Name":
 		return engine.SortName
-	case "路径", "Path":
+	case "path":
 		return engine.SortPath
-	case "大小", "Size":
+	case "ext":
+		return engine.SortExt
+	case "size":
 		return engine.SortSize
-	case "修改时间", "Modified":
+	case "mtime":
 		return engine.SortModTime
 	default:
 		return engine.SortRelevance

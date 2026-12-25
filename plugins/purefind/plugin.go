@@ -909,8 +909,10 @@ func categoryIcon(cat engine.Category) *ui.SVG {
 		return pureui.IconFilm
 	case engine.CatArchive:
 		return pureui.IconPackage
-	case engine.CatDoc, engine.CatCode:
+	case engine.CatDoc:
 		return pureui.IconFileText
+	case engine.CatCode:
+		return pureui.IconCode
 	default:
 		return pureui.IconFiles
 	}

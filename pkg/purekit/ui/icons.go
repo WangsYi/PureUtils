@@ -102,4 +102,5 @@ var (
 	IconWrapText       = SVGStroke(`<line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/>`)
 	IconTextBg         = SVGStroke(`<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 8h8"/><path d="M12 8v8"/>`)
 	IconEyeOff         = SVGStroke(`<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/>`)
+	IconCode           = SVGStroke(`<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>`)
 )

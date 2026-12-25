@@ -663,7 +663,14 @@ func (h *historyView) view(c *ui.Context) {
 	}
 
 	if !h.confirmClear && c.Shortcut(0, ui.KeyEscape) {
-		h.closeWindow()
+		if h.query != "" {
+			h.query = ""
+			h.focusSearch = true
+			h.applyFilter(false)
+			h.invalidate()
+		} else {
+			h.closeWindow()
+		}
 	}
 }
 
@@ -761,12 +768,11 @@ func (h *historyView) searchHeader(c *ui.Context, pal pureui.Palette) {
 	if pal.Vibrant {
 		headerBg = ui.Transparent
 	}
-	ui.Row(c).Height(height).Padding(8, 12).Gap(7).AlignItems(ui.Center).Background(headerBg).DragWindow().Children(func() {
-		field := ui.SearchField(c, &h.query).Placeholder(placeholder).Grow(1).MinWidth(120).Bind(&h.search).
-			Background(pal.ControlBg).Border(0, ui.Transparent).FocusRing(false)
-		if pal.Vibrant {
-			field.Border(1, pal.Border)
-		}
+	ui.Row(c).Height(height).Padding(8, 14).Gap(8).AlignItems(ui.Center).Background(headerBg).DragWindow().Children(func() {
+		ui.Icon(c, pureui.IconSearch).Size(15, 15).TextColor(pal.TextMuted).Shrink(0)
+		field := ui.TextInputBase(c, &h.query).Placeholder(placeholder).Label(i18n.S("搜索", "Search")).
+			Grow(1).MinWidth(100).Bind(&h.search).
+			Background(ui.Transparent).Border(0, ui.Transparent).FocusRing(false)
 		if h.focusSearch {
 			h.search.Focus()
 			h.focusSearch = false
@@ -855,35 +861,39 @@ func (h *historyView) searchHeader(c *ui.Context, pal pureui.Palette) {
 }
 
 func (h *historyView) filterRow(c *ui.Context, pal pureui.Palette) {
-	filters := [...]string{
-		i18n.S("全部", "All"),
-		i18n.S("文本", "Text"),
-		i18n.S("图片", "Image"),
-		i18n.S("文件", "Files"),
-		i18n.S("收藏", "Starred"),
-	}
-	pillPadX := float32(9)
-	if h.compact {
-		pillPadX = 7
+	filters := [...]struct {
+		label      string
+		icon       *ui.SVG
+		activeIcon *ui.SVG
+		star       bool
+	}{
+		{i18n.S("全部", "All"), pureui.IconLayers, pureui.IconLayers, false},
+		{i18n.S("文本", "Text"), pureui.IconFileText, pureui.IconFileText, false},
+		{i18n.S("图片", "Image"), pureui.IconImage, pureui.IconImage, false},
+		{i18n.S("文件", "Files"), pureui.IconFolder, pureui.IconFolder, false},
+		{i18n.S("收藏", "Starred"), pureui.IconStar, pureui.IconStarFilled, true},
 	}
 	ui.Row(c).Height(34).Padding(0, 12).Gap(4).AlignItems(ui.Center).Background(pal.Bg).Children(func() {
-		for i, label := range filters {
+		for i, f := range filters {
 			active := h.filter == i
-			btn := ui.ButtonBase(c.Key(i)).Padding(3, pillPadX).Radius(7).Center().Label(label).Transition(pureui.HoverTransition)
+			btn := ui.ButtonBase(c.Key(i)).Size(28, 24).Radius(6).Center().Label(f.label).Tooltip(f.label).Transition(pureui.HoverTransition)
 			fg := pal.TextMuted
 			bg := ui.Transparent
-			weight := 500
+			ic := f.icon
 			if active {
-				weight = 600
 				bg = pal.CardActive
 				fg = pal.Text
+				ic = f.activeIcon
+				if f.star {
+					fg = pal.Favorite
+				}
 			} else if btn.Hovered() {
 				bg = pal.CardHover
 				fg = pal.TextSecondary
 			}
 			btn.Background(bg)
 			btn.Children(func() {
-				ui.Text(c, label).FontSize(11).FontWeight(weight).SingleLine().TextColor(fg)
+				ui.Icon(c, ic).Size(14, 14).TextColor(fg)
 			})
 			if btn.Clicked() {
 				h.filter = i
@@ -1617,8 +1627,12 @@ func (h *historyView) moveSelection(delta int) {
 }
 
 func (h *historyView) footer(c *ui.Context, pal pureui.Palette) {
+	footerBg := pal.SidebarBg
+	if pal.Vibrant {
+		footerBg = ui.Transparent
+	}
 	ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-	ui.Row(c).Height(26).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(pal.SidebarBg).Children(func() {
+	ui.Row(c).Height(26).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(footerBg).Children(func() {
 		if h.statusAlert > 0 && h.status != "" {
 			dotCol := pal.Warning
 			if h.statusAlert >= 2 {

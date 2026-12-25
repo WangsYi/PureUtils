@@ -37,6 +37,7 @@ const (
 	SortRelevance SortField = iota
 	SortName
 	SortPath
+	SortExt
 	SortSize
 	SortModTime
 )
@@ -107,12 +108,16 @@ func encodeCategoryFlags(cat Category) uint16 {
 
 // SearchRequest describes one query against the Flat Arena index.
 type SearchRequest struct {
-	Query      string
-	Category   Category
-	ShowHidden bool
-	SortBy     SortField
-	SortDesc   bool
-	MaxResults int // 0 uses default cap
+	Query          string
+	Category       Category
+	ShowHidden     bool
+	MatchCase      bool
+	MatchWholeWord bool
+	MatchPath      bool
+	UseRegex       bool
+	SortBy         SortField
+	SortDesc       bool
+	MaxResults     int // 0 uses default cap
 }
 
 // SearchResult describes one ranked or sorted file/folder hit returned by Search.
@@ -136,6 +141,7 @@ type SearchResponse struct {
 	Results      []SearchResult
 	TotalMatches int
 	Elapsed      time.Duration
+	QueryError   string
 }
 
 // VolumeStats summarizes one indexed volume or fallback root directory.

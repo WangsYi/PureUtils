@@ -330,7 +330,13 @@ func (m *Manager) Search(ctx context.Context, req SearchRequest) SearchResponse 
 
 	var lookup func(string) FileMeta
 	if m.meta != nil {
-		if req.SortBy == SortSize || req.SortBy == SortModTime {
+		pq := ParseQueryWithOptions(req.Query, QueryOptions{
+			MatchCase:      req.MatchCase,
+			MatchWholeWord: req.MatchWholeWord,
+			MatchPath:      req.MatchPath,
+			UseRegex:       req.UseRegex,
+		})
+		if req.SortBy == SortSize || req.SortBy == SortModTime || pq.NeedsMeta() {
 			lookup = m.meta.LookupSync
 		} else {
 			lookup = func(p string) FileMeta {

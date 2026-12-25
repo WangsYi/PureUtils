@@ -1338,7 +1338,15 @@ func (h *candidateMinHeap) Pop() any {
 // and releases before disk metaLookup and sorting.
 func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin bool, metaLookup func(string) FileMeta) SearchResponse {
 	start := time.Now()
-	pq := ParseQuery(req.Query)
+	pq := ParseQueryWithOptions(req.Query, QueryOptions{
+		MatchCase:      req.MatchCase,
+		MatchWholeWord: req.MatchWholeWord,
+		MatchPath:      req.MatchPath,
+		UseRegex:       req.UseRegex,
+	})
+	if pq.Err != "" {
+		return SearchResponse{Elapsed: time.Since(start), QueryError: pq.Err}
+	}
 	limit := req.MaxResults
 	if limit <= 0 {
 		limit = defaultSearchLimit
@@ -1473,19 +1481,28 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 						return
 					}
 
-					lowerName := lowerToBuf(sliceBytes(nArena, nd.NameOff, nd.NameLen()), &lowerBuf)
+					nameBytes := sliceBytes(nArena, nd.NameOff, nd.NameLen())
+					lowerName := lowerToBuf(nameBytes, &lowerBuf)
+					rawName := lowerName
+					if pq.NeedRawCase {
+						rawName = bytesToStringView(nameBytes)
+					}
 					var pyCombined string
 					if enablePinyin && flags&flagHasPinyin != 0 {
 						pyCombined = bytesToStringView(sliceBytes(pArena, nd.PinyinOff, nd.PinyinLen()))
 					}
 
-					score, ok := pq.MatchNameTerms(lowerName, pyCombined, enablePinyin)
+					score, ok := pq.MatchNameTermsWithRaw(rawName, lowerName, pyCombined, enablePinyin)
 					if !ok {
 						return
 					}
 					if pq.NeedFullPath {
 						lPath := vi.buildLowerPath(globalIdx, rootLower, &scratch, &pathBuf)
-						ps, pok := pq.MatchPathTerms(lPath)
+						rPath := lPath
+						if pq.NeedRawCase {
+							rPath = vi.BuildPath(globalIdx)
+						}
+						ps, pok := pq.MatchPathTermsWithRaw(rPath, lPath, rawName, lowerName, pyCombined, enablePinyin)
 						if !pok {
 							return
 						}
@@ -1638,14 +1655,75 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 	}
 	ix.mu.RUnlock()
 
-	if metaLookup != nil {
-		for i := range results {
-			if m := metaLookup(results[i].FullPath); m.OK {
-				results[i].Size = m.Size
-				results[i].ModTime = m.ModTime
-				results[i].MetaLoaded = true
+	if metaLookup != nil && len(results) > 0 {
+		if len(results) <= 64 {
+			for i := range results {
+				if ctx != nil && ctx.Err() != nil {
+					break
+				}
+				if m := metaLookup(results[i].FullPath); m.OK {
+					results[i].Size = m.Size
+					results[i].ModTime = m.ModTime
+					results[i].MetaLoaded = true
+				}
+			}
+		} else {
+			metaWorkers := runtime.GOMAXPROCS(0)
+			if metaWorkers > 8 {
+				metaWorkers = 8
+			}
+			if metaWorkers < 2 {
+				metaWorkers = 2
+			}
+			var metaMu sync.Mutex
+			nextIdx := 0
+			var mwg sync.WaitGroup
+			for w := 0; w < metaWorkers; w++ {
+				mwg.Add(1)
+				go func() {
+					defer mwg.Done()
+					for {
+						if ctx != nil && ctx.Err() != nil {
+							return
+						}
+						metaMu.Lock()
+						startIdx := nextIdx
+						endIdx := startIdx + 32
+						if endIdx > len(results) {
+							endIdx = len(results)
+						}
+						nextIdx = endIdx
+						metaMu.Unlock()
+						if startIdx >= endIdx {
+							return
+						}
+						for i := startIdx; i < endIdx; i++ {
+							if ctx != nil && ctx.Err() != nil {
+								return
+							}
+							if m := metaLookup(results[i].FullPath); m.OK {
+								results[i].Size = m.Size
+								results[i].ModTime = m.ModTime
+								results[i].MetaLoaded = true
+							}
+						}
+					}
+				}()
+			}
+			mwg.Wait()
+		}
+	}
+
+	if pq.NeedsMeta() {
+		filtered := results[:0]
+		for _, r := range results {
+			m := FileMeta{Size: r.Size, ModTime: r.ModTime, IsDir: r.IsDir, OK: r.MetaLoaded}
+			if pq.MatchMeta(m, r.IsDir) {
+				filtered = append(filtered, r)
 			}
 		}
+		results = filtered
+		totalMatches = len(results)
 	}
 
 	sortResults(results, req.SortBy, req.SortDesc)
@@ -1661,17 +1739,60 @@ func sortResults(results []SearchResult, by SortField, desc bool) {
 		var c int
 		switch by {
 		case SortName:
-			c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			if a.IsDir != b.IsDir {
+				if a.IsDir {
+					c = -1
+				} else {
+					c = 1
+				}
+			} else {
+				c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			}
 			if desc {
 				c = -c
 			}
 		case SortPath:
-			c = strings.Compare(strings.ToLower(a.FullPath), strings.ToLower(b.FullPath))
+			c = strings.Compare(strings.ToLower(a.Dir), strings.ToLower(b.Dir))
+			if c == 0 {
+				c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			}
+			if desc {
+				c = -c
+			}
+		case SortExt:
+			extA, extB := "", ""
+			if !a.IsDir {
+				extA = strings.ToLower(strings.TrimPrefix(filepath.Ext(a.Name), "."))
+			}
+			if !b.IsDir {
+				extB = strings.ToLower(strings.TrimPrefix(filepath.Ext(b.Name), "."))
+			}
+			if a.IsDir != b.IsDir {
+				if a.IsDir {
+					c = -1
+				} else {
+					c = 1
+				}
+			} else {
+				c = strings.Compare(extA, extB)
+				if c == 0 {
+					c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+				}
+			}
 			if desc {
 				c = -c
 			}
 		case SortSize:
-			c = cmp.Compare(a.Size, b.Size)
+			if a.IsDir != b.IsDir {
+				// Keep folders after files when sorting largest-first, and before files when smallest-first.
+				if a.IsDir {
+					c = -1
+				} else {
+					c = 1
+				}
+			} else {
+				c = cmp.Compare(a.Size, b.Size)
+			}
 			if desc {
 				c = -c
 			}

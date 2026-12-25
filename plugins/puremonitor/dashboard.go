@@ -141,11 +141,12 @@ func (d *Dashboard) View(c *ui.Context) {
 	tabs := []struct {
 		id    string
 		label string
+		icon  *ui.SVG
 	}{
-		{"overview", i18n.S("实时概览", "Overview")},
-		{"hardware", i18n.S("硬件配置", "Hardware")},
-		{"sensors", i18n.S("传感器", "Sensors")},
-		{"games", i18n.S("进程与游戏", "Processes & FPS")},
+		{"overview", i18n.S("实时概览", "Overview"), pureui.IconActivity},
+		{"hardware", i18n.S("硬件配置", "Hardware"), pureui.IconCpu},
+		{"sensors", i18n.S("传感器", "Sensors"), pureui.IconThermometer},
+		{"games", i18n.S("进程与游戏", "Processes & FPS"), pureui.IconGamepad},
 	}
 	activeIdx := d.tabIdx
 	if activeIdx < 0 || activeIdx >= len(tabs) {
@@ -162,7 +163,7 @@ func (d *Dashboard) View(c *ui.Context) {
 		pureui.WindowTitleBar(c, pal, pureui.IconActivity, pal.Accent, pal.AccentEnd,
 			i18n.S("PureMonitor — 硬件监控", "PureMonitor — Hardware Monitor"), "", 40, nil)
 
-		// Translucent Mica header & Fluent 2 animated tab navigation row
+		// Translucent Mica header & icon-first Fluent 2 animated tab navigation row
 		ui.Row(c).Padding(4, 18, 10, 18).Gap(12).AlignItems(ui.Center).FillWidth().Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Text(c, activeTab.label).FontSize(20).FontWeight(600).SingleLine().TextColor(pal.Text).ContentTransition(ui.ContentTransition{})
@@ -176,17 +177,15 @@ func (d *Dashboard) View(c *ui.Context) {
 						i := i
 						t := t
 						active := activeIdx == i
-						btn := ui.ButtonBase(c.Key(t.id)).Height(30).Padding(0, 11).Radius(7).Center().
-							Label(t.label).Shrink(0).Transition(pureui.HoverTransition)
+						btn := ui.ButtonBase(c.Key(t.id)).Size(36, 30).Radius(7).Center().
+							Label(t.label).Tooltip(t.label).Shrink(0).Transition(pureui.HoverTransition)
 
 						bg := ui.Transparent
-						fg := pal.TextSecondary
-						weight := 500
+						fg := pal.TextMuted
 						switch {
 						case active:
 							bg = pal.CardHover
 							fg = pal.Text
-							weight = 600
 							if btn.Pressed() {
 								bg = pal.CardActive
 							}
@@ -195,15 +194,15 @@ func (d *Dashboard) View(c *ui.Context) {
 							fg = pal.Text
 						case btn.Hovered():
 							bg = pal.CardBg
-							fg = pal.Text
+							fg = pal.TextSecondary
 						}
 						btn.Background(bg)
 						btn.Children(func() {
 							ui.Column(c).Center().Gap(2).Children(func() {
-								ui.Text(c, t.label).FontSize(12).FontWeight(weight).SingleLine().TextColor(fg)
-								ui.Box(c).Size(16, 2.5).Center().Children(func() {
+								ui.Icon(c, t.icon).Size(15, 15).TextColor(fg)
+								ui.Box(c).Size(12, 2).Center().Children(func() {
 									if active {
-										ui.Box(c.Key("monitor-tab-pill")).Size(16, 2.5).Radius(1.25).Background(pillCol).
+										ui.Box(c.Key("monitor-tab-pill")).Size(12, 2).Radius(1).Background(pillCol).
 											Transition(ui.ElementTransition{Match: monitorTabPill{}, Animation: &pureui.NavPillSpring})
 									}
 								})

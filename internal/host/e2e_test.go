@@ -286,7 +286,7 @@ func TestE2ELauncherContextAcrossAllPluginsBilingual(t *testing.T) {
 		vidTitle := "用 PureVideo 播放"
 		clipViewerTitle := "查看剪贴板图片"
 		clipPinTitle := "将剪贴板内容贴到桌面"
-		ctxHeading := "上下文"
+		ctxHeading := "剪贴板图片"
 		clearBtn := "清除上下文"
 		if lang == i18n.LangEN {
 			zipTitle = "Open with PureZip:"
@@ -294,7 +294,7 @@ func TestE2ELauncherContextAcrossAllPluginsBilingual(t *testing.T) {
 			vidTitle = "Play with PureVideo:"
 			clipViewerTitle = "View Clipboard Image in PureImage"
 			clipPinTitle = "Pin Clipboard Content to Screen"
-			ctxHeading = "Context"
+			ctxHeading = "Clipboard Image"
 			clearBtn = "Clear"
 		}
 

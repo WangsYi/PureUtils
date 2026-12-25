@@ -32,8 +32,8 @@ func TestQueryParserAndGlobSyntax(t *testing.T) {
 	if len(pq.Negatives) != 1 || pq.Negatives[0].value != "tmp" {
 		t.Fatalf("unexpected Negatives: %+v", pq.Negatives)
 	}
-	if len(pq.Tokens) != 3 {
-		t.Fatalf("expected 3 positive tokens, got %+v", pq.Tokens)
+	if len(pq.Clauses) != 3 {
+		t.Fatalf("expected 3 positive clauses, got %+v", pq.Clauses)
 	}
 
 	pqPath := ParseQuery(`D:\Work\report`)
