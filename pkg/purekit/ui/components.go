@@ -373,7 +373,7 @@ func InfoTip(c *ui.Context, tip string, pal Palette) ui.Element {
 }
 
 func settingCardBody(c *ui.Context, pal Palette, body func()) {
-	ui.Column(c).Padding(14, 16).Gap(9).Radius(6).Background(pal.CardBg).
+	ui.Column(c).Padding(14, 18).Gap(12).Radius(6).Background(pal.CardBg).
 		Border(1, pal.CardBorder).Children(body)
 }
 

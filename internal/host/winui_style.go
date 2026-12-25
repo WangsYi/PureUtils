@@ -139,7 +139,7 @@ func winUISearchBorder(pal pureui.Palette, focused bool) ui.Color {
 
 // winUISectionLabel renders a clean WinUI 3 Settings subsection label (like "更多选项").
 func winUISectionLabel(c *ui.Context, title, tip string, pal pureui.Palette) {
-	ui.Row(c).FillWidth().Padding(10, 2, 4, 2).Gap(5).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Padding(6, 2, 0, 2).Gap(5).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(pal.Text).Shrink(1).MinWidth(0)
 		if tip != "" {
 			pureui.InfoTip(c, tip, pal)
@@ -154,7 +154,7 @@ func winUISettingsCard(c *ui.Context, key string, pal pureui.Palette, icon *ui.S
 	if key != "" {
 		cardCtx = c.Key(key)
 	}
-	ui.Row(cardCtx).FillWidth().MinHeight(56).Padding(11, 16).Gap(14).AlignItems(ui.Center).
+	ui.Row(cardCtx).FillWidth().MinHeight(58).Padding(12, 18).Gap(14).AlignItems(ui.Center).
 		Radius(6).Background(winUICardBg(pal)).Border(1, winUICardBorder(pal)).Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).Size(16, 16).TextColor(pal.TextSecondary).Shrink(0)
@@ -193,7 +193,7 @@ func winUISettingsExpander(
 	isOpen := expanded != nil && *expanded
 	ui.Column(c.Key(key)).FillWidth().Radius(6).Background(winUICardBg(pal)).
 		Border(1, winUICardBorder(pal)).Clip().Children(func() {
-		hdr := ui.ButtonBase(c.Key(key+"-hdr")).FillWidth().MinHeight(56).Padding(11, 16).Gap(14).
+		hdr := ui.ButtonBase(c.Key(key+"-hdr")).FillWidth().MinHeight(58).Padding(12, 18).Gap(14).
 			AlignItems(ui.Center).Label(title).FocusRing(false).Transition(hostHoverTransition)
 		hdrBg := ui.Transparent
 		if hdr.Pressed() {
@@ -250,7 +250,7 @@ func winUIExpanderDivider(c *ui.Context, pal pureui.Palette) {
 // winUIExpanderRow renders one row inside a WinUI 3 SettingsExpander with a top hairline divider.
 func winUIExpanderRow(c *ui.Context, pal pureui.Palette, title, desc, tip string, control func()) {
 	winUIExpanderDivider(c, pal)
-	ui.Row(c).FillWidth().MinHeight(46).Padding(10, 16, 10, 46).Gap(12).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().MinHeight(48).Padding(11, 18, 11, 48).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(pal.Text).Shrink(1).MinWidth(0)

@@ -899,7 +899,7 @@ func (h *settingsView) contentPane(c *ui.Context, pal pureui.Palette) {
 		})
 
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c.Key(sec.id)).Padding(4, 28, 24, 28).Gap(12).Transition(hostPageEnterTransition).Children(func() {
+			ui.Column(c.Key(sec.id)).Padding(4, 28, 24, 28).Gap(16).Transition(hostPageEnterTransition).Children(func() {
 				switch sec.id {
 				case "general":
 					h.general(c, pal)
@@ -987,8 +987,8 @@ func (h *settingsView) bottomSaveBar(c *ui.Context, pal pureui.Palette) {
 }
 
 func (h *settingsView) general(c *ui.Context, pal pureui.Palette) {
-	// Appearance standalone WinUI 3 SettingsCards (4px vertical gap).
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
+	// Appearance standalone WinUI 3 SettingsCards (8px vertical gap).
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		winUISettingsCard(c, "card-theme", pal, iconWinUIPalette, i18n.S("主题模式", "Theme"), "", "", func() {
 			seg := ui.Segmented(c, &h.themeIdx, i18n.S("跟随系统", "System"), i18n.S("浅色", "Light"), i18n.S("深色", "Dark")).Label(i18n.S("主题", "Theme"))
 			seg.Border(0, ui.Transparent)
@@ -1031,7 +1031,7 @@ func (h *settingsView) general(c *ui.Context, pal pureui.Palette) {
 			}
 			for i := range h.hotkeys {
 				winUIExpanderDivider(c, pal)
-				ui.Box(c).FillWidth().Padding(9, 16, 9, 46).Children(func() {
+				ui.Box(c).FillWidth().Padding(10, 18, 10, 48).Children(func() {
 					h.hotkeyRow(c, i, pal)
 				})
 			}
@@ -1049,7 +1049,7 @@ func (h *settingsView) general(c *ui.Context, pal pureui.Palette) {
 	)
 
 	// Quick Launcher section with standalone WinUI 3 SettingsCards.
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		winUISectionLabel(c, i18n.S("快捷启动器", "Quick Launcher"), quickLauncherCardTip(h.app.HostConfig().Launcher.Shortcut), pal)
 		winUISettingsCard(c, "card-launcher-enable", pal, pureui.IconSearch, i18n.S("启用快捷启动器", "Enable Quick Launcher"), "", "", func() {
 			ui.Switch(c, &h.hostDraft.Launcher.Enabled).Label(i18n.S("开关：启用快捷启动器", "Toggle: Enable Quick Launcher"))
@@ -1192,8 +1192,8 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 	// Top WinUI 3 Update Hero Header (borderless, matching Windows 11 Update hero) + collapsible Update Expander.
 	h.renderUpdateSection(c, pal)
 
-	// "More options" standalone WinUI 3 SettingsCards (4px vertical gap).
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
+	// "More options" standalone WinUI 3 SettingsCards (8px vertical gap).
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		winUISectionLabel(c, i18n.S("更多选项", "More options"), "", pal)
 
 		winUISettingsCard(c, "card-startup", pal, iconWinUIPower, i18n.S("开机自动启动", "Launch on Startup"), "", "", func() {
