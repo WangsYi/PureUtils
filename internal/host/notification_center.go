@@ -1,6 +1,7 @@
 package host
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -52,11 +53,14 @@ type toastItem struct {
 	dipW            int
 	dipH            int
 
-	mu       sync.Mutex
-	hovered  bool
-	closed   bool
-	timer    *time.Timer
-	duration time.Duration
+	mu           sync.Mutex
+	hovered      bool
+	dismissing   bool
+	closed       bool
+	timer        *time.Timer
+	duration     time.Duration
+	playEnter    bool
+	enterStarted bool
 }
 
 func newNotificationCenter(app *App) *notificationCenter {
@@ -281,6 +285,7 @@ func (c *notificationCenter) resolveNotification(n purekit.Notification) (
 }
 
 func (c *notificationCenter) createToastWindow(item *toastItem) {
+	item.playEnter = true
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:             item.notif.Title,
 		Width:             item.dipW,
@@ -373,10 +378,34 @@ func (c *notificationCenter) dismiss(item *toastItem) {
 		return
 	}
 	c.removeItem(item)
-	item.closeWindow()
 	if c.app != nil && !c.app.headless {
 		c.repositionAll()
 	}
+	if c.app == nil || c.app.headless || item.win == nil || item.win.IsDestroyed() {
+		item.closeWindow()
+		return
+	}
+	item.mu.Lock()
+	if item.closed || item.dismissing {
+		item.mu.Unlock()
+		return
+	}
+	item.dismissing = true
+	if item.timer != nil {
+		item.timer.Stop()
+		item.timer = nil
+	}
+	win := item.win
+	item.mu.Unlock()
+
+	if win != nil && !win.IsDestroyed() {
+		win.Invalidate()
+	}
+	time.AfterFunc(190*time.Millisecond, func() {
+		mygo.RunOnMain(func() {
+			item.closeWindow()
+		})
+	})
 }
 
 func (c *notificationCenter) removeItem(item *toastItem) {
@@ -549,6 +578,7 @@ func (t *toastItem) triggerAction(act purekit.NotificationAction) {
 func (t *toastItem) view(c *ui.Context) {
 	t.mu.Lock()
 	closed := t.closed
+	dismissing := t.dismissing
 	t.mu.Unlock()
 	if closed {
 		return
@@ -562,93 +592,106 @@ func (t *toastItem) view(c *ui.Context) {
 	accentFg, accentBg, icon := toastStyle(t.notif.Kind, t.notif.Icon, pal)
 
 	anyHovered := false
-	ui.Row(c).Fill().Radius(8).Background(bg).Border(1, pal.BorderStrong).
-		InsetShadow(0, 1, 0, 0, pal.Specular).Clip().Children(func() {
-		// Kind accent indicator bar along the left edge.
-		ui.Box(c).Width(3).FillHeight().Background(accentFg).Shrink(0)
+	ui.Box(c).Fill().Background(ui.Transparent).Children(func() {
+		if dismissing {
+			return
+		}
+		card := ui.Row(c.Key(fmt.Sprintf("toast-card-%d", t.id))).Fill().Radius(8).Background(bg).
+			Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().
+			Transition(hostToastExitTransition)
+		if p := hostEnterProgress(card, t.playEnter, hostToastSpring, &t.enterStarted); p < 0.999 {
+			scale := 0.97 + 0.03*p
+			card.Opacity(p).Translate(26*(1-p), 0).Scale(scale, scale)
+		}
+		card.Children(func() {
+			// Sleek floating Fluent 2 accent pill along the left edge.
+			ui.Box(c).Width(3).FillHeight().Margin(10, 0, 10, 8).Radius(1.5).
+				Background(accentFg).Shadow(0, 0, 8, 0, accentFg.Alpha(0.35)).Shrink(0)
 
-		ui.Column(c).Grow(1).MinWidth(0).Padding(10, 12, 10, 11).Gap(6).Children(func() {
-			// Header row: icon badge + title + dismiss button (separate from clickable body).
-			ui.Row(c).AlignItems(ui.Center).Gap(8).FillWidth().Children(func() {
-				ui.Box(c).Size(24, 24).Radius(6).Background(accentBg).Center().Shrink(0).Children(func() {
-					ui.Icon(c, icon).Size(13, 13).TextColor(accentFg)
-				})
-				ui.Text(c, t.notif.Title).FontSize(13).FontWeight(600).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
-				closeBtn := pureui.IconButton(c.Key("toast-close"), pureui.IconClose, i18n.S("关闭通知", "Dismiss"), "", false, false, pal).Shrink(0)
-				if closeBtn.Hovered() {
-					anyHovered = true
-				}
-				closeBtn.OnClick(func() {
-					t.center.dismiss(t)
-				})
-			})
-
-			if len(t.bodyLines) > 0 || t.pathHint != "" {
-				renderBody := func() {
-					for _, line := range t.bodyLines {
-						ui.Text(c, line).FontSize(11.5).LineHeight(1.38).TextColor(pal.TextSecondary)
-					}
-					if t.pathHint != "" {
-						ui.Text(c, t.pathHint).FontSize(10.5).SingleLine().TextColor(pal.TextMuted).MinWidth(0)
-					}
-				}
-				if t.bodyClick != nil {
-					bodyBtn := ui.ButtonBase(c.Key("toast-body")).FillWidth().Padding(4, 6).Radius(6).
-						Gap(2).Label(t.notif.Title)
-					if bodyBtn.Hovered() {
+			ui.Column(c).Grow(1).MinWidth(0).Padding(10, 12, 10, 10).Gap(6).Children(func() {
+				// Header row: icon badge + title + dismiss button (separate from clickable body).
+				ui.Row(c).AlignItems(ui.Center).Gap(8).FillWidth().Children(func() {
+					ui.Box(c).Size(24, 24).Radius(7).Background(accentBg).
+						InsetShadow(0, 1, 0, 0, pal.Specular).Center().Shrink(0).Children(func() {
+						ui.Icon(c, icon).Size(13, 13).TextColor(accentFg)
+					})
+					ui.Text(c, t.notif.Title).FontSize(13).FontWeight(600).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
+					closeBtn := pureui.IconButton(c.Key("toast-close"), pureui.IconClose, i18n.S("关闭通知", "Dismiss"), "", false, false, pal).Shrink(0)
+					if closeBtn.Hovered() {
 						anyHovered = true
 					}
-					switch {
-					case bodyBtn.Pressed():
-						bodyBtn.Background(pal.CardActive)
-					case bodyBtn.Hovered():
-						bodyBtn.Background(pal.CardHover)
-					default:
-						bodyBtn.Background(ui.Transparent)
-					}
-					bodyBtn.Children(func() {
-						ui.Column(c).FillWidth().Gap(2).Children(renderBody)
+					closeBtn.OnClick(func() {
+						t.center.dismiss(t)
 					})
-					bodyBtn.OnClick(func() {
-						t.triggerBody()
-					})
-				} else {
-					ui.Column(c).FillWidth().Padding(0, 4).Gap(2).Children(renderBody)
-				}
-			}
+				})
 
-			if len(t.resolvedActions) > 0 {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).FillWidth().Children(func() {
-					for _, act := range t.resolvedActions {
-						act := act
-						if act.Primary {
-							b := ui.PrimaryButton(c.Key(act.ID), act.Label).Height(26).Padding(0, 10)
-							if b.Hovered() {
-								anyHovered = true
-							}
-							b.OnClick(func() {
-								t.triggerAction(act)
-							})
-						} else if act.ID == "show_folder" {
-							b := pureui.IconButton(c.Key(act.ID), pureui.IconFolder, act.Label, act.Label, false, false, pal).Size(26, 26).Radius(6)
-							if b.Hovered() {
-								anyHovered = true
-							}
-							b.OnClick(func() {
-								t.triggerAction(act)
-							})
-						} else {
-							b := ui.Button(c.Key(act.ID), act.Label).Height(26).Padding(0, 10).Border(0, ui.Transparent)
-							if b.Hovered() {
-								anyHovered = true
-							}
-							b.OnClick(func() {
-								t.triggerAction(act)
-							})
+				if len(t.bodyLines) > 0 || t.pathHint != "" {
+					renderBody := func() {
+						for _, line := range t.bodyLines {
+							ui.Text(c, line).FontSize(11.5).LineHeight(1.38).TextColor(pal.TextSecondary)
+						}
+						if t.pathHint != "" {
+							ui.Text(c, t.pathHint).FontSize(10.5).SingleLine().TextColor(pal.TextMuted).MinWidth(0)
 						}
 					}
-				})
-			}
+					if t.bodyClick != nil {
+						bodyBtn := ui.ButtonBase(c.Key("toast-body")).FillWidth().Padding(4, 6).Radius(7).
+							Gap(2).Label(t.notif.Title).FocusRing(false).Transition(hostHoverTransition)
+						if bodyBtn.Hovered() {
+							anyHovered = true
+						}
+						switch {
+						case bodyBtn.Pressed():
+							bodyBtn.Background(pal.CardActive)
+						case bodyBtn.Hovered():
+							bodyBtn.Background(pal.CardHover)
+						default:
+							bodyBtn.Background(ui.Transparent)
+						}
+						bodyBtn.Children(func() {
+							ui.Column(c).FillWidth().Gap(2).Children(renderBody)
+						})
+						bodyBtn.OnClick(func() {
+							t.triggerBody()
+						})
+					} else {
+						ui.Column(c).FillWidth().Padding(0, 4).Gap(2).Children(renderBody)
+					}
+				}
+
+				if len(t.resolvedActions) > 0 {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).FillWidth().Children(func() {
+						for _, act := range t.resolvedActions {
+							act := act
+							if act.Primary {
+								b := ui.PrimaryButton(c.Key(act.ID), act.Label).Height(26).Padding(0, 10)
+								if b.Hovered() {
+									anyHovered = true
+								}
+								b.OnClick(func() {
+									t.triggerAction(act)
+								})
+							} else if act.ID == "show_folder" {
+								b := pureui.IconButton(c.Key(act.ID), pureui.IconFolder, act.Label, act.Label, false, false, pal).Size(26, 26).Radius(6)
+								if b.Hovered() {
+									anyHovered = true
+								}
+								b.OnClick(func() {
+									t.triggerAction(act)
+								})
+							} else {
+								b := ui.Button(c.Key(act.ID), act.Label).Height(26).Padding(0, 10).Border(0, ui.Transparent)
+								if b.Hovered() {
+									anyHovered = true
+								}
+								b.OnClick(func() {
+									t.triggerAction(act)
+								})
+							}
+						}
+					})
+				}
+			})
 		})
 	})
 

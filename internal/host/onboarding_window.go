@@ -24,6 +24,8 @@ import (
 	pureui "pureutils/pkg/purekit/ui"
 )
 
+type onboardingStepBg struct{}
+
 type onboardingStep struct {
 	id       string
 	label    string
@@ -668,7 +670,7 @@ func (v *onboardingView) view(c *ui.Context) {
 
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(16, 24, 20, 24).Children(func() {
-				ui.Column(c.Key(cur.id)).Width(stageW).Gap(14).Transition(pureui.PageEnterTransition).Children(func() {
+				ui.Column(c.Key(cur.id)).Width(stageW).Gap(14).Transition(hostPageEnterTransition).Children(func() {
 					switch cur.id {
 					case "welcome":
 						v.renderWelcomeHero(c, pal, cur)
@@ -715,11 +717,13 @@ func (v *onboardingView) topStepperBar(c *ui.Context, pal pureui.Palette, steps 
 				if i <= stepIdx {
 					lineCol = pal.Accent.Alpha(0.65)
 				}
-				ui.Box(c.Key("step-conn-"+st.id)).Width(connW).Height(2).Radius(1).Background(lineCol).Shrink(0)
+				ui.Box(c.Key("step-conn-"+st.id)).Width(connW).Height(2).Radius(1).Background(lineCol).
+					Transition(hostHoverTransition).Shrink(0)
 			}
 
 			btn := ui.ButtonBase(c.Key("step-"+st.id)).Height(30).Padding(0, pillPadX).Radius(15).
-				Gap(pillGap).AlignItems(ui.Center).Label(st.label).Transition(pureui.HoverTransition).Shrink(0)
+				Gap(pillGap).AlignItems(ui.Center).Label(st.label).FocusRing(false).
+				Transition(hostHoverTransition).Shrink(0)
 
 			bg := ui.Transparent
 			labelFg := pal.TextMuted
@@ -739,7 +743,7 @@ func (v *onboardingView) topStepperBar(c *ui.Context, pal pureui.Palette, steps 
 				}
 			case active:
 				bg = pal.AccentSoft
-				btn.Border(1, pal.AccentBorder)
+				btn.InsetShadow(0, 1, 0, 0, pal.Specular)
 				badgeBg = pal.Accent
 				badgeFg = pal.AccentText
 				labelFg = pal.Text
@@ -758,7 +762,8 @@ func (v *onboardingView) topStepperBar(c *ui.Context, pal pureui.Palette, steps 
 			}
 			btn.Background(bg)
 			btn.Children(func() {
-				ui.Box(c).Size(18, 18).Radius(9).Background(badgeBg).Center().Shrink(0).Children(func() {
+				ui.Box(c).Size(18, 18).Radius(9).Background(badgeBg).Center().Shrink(0).
+					Transition(hostHoverTransition).Children(func() {
 					if done {
 						ui.Icon(c, pureui.IconCheck).Size(10, 10).TextColor(badgeFg)
 					} else {
@@ -766,6 +771,15 @@ func (v *onboardingView) topStepperBar(c *ui.Context, pal pureui.Palette, steps 
 					}
 				})
 				ui.Text(c, st.label).FontSize(12).FontWeight(labelWeight).SingleLine().TextColor(labelFg)
+				if active {
+					pillCol := pal.Accent
+					if pal.Dark {
+						pillCol = pal.AccentHover
+					}
+					ui.Box(c.Key("step-active-bar")).Absolute().Left(14).Right(14).Bottom(0).Height(2).
+						Radius(1).Background(pillCol).Shadow(0, 0, 6, 0, pillCol.Alpha(0.35)).PassThrough().
+						Transition(ui.ElementTransition{Match: onboardingStepBg{}, Animation: &hostSelectionSpring})
+				}
 			})
 			btn.OnClick(func() {
 				v.setStep(i)
@@ -848,21 +862,26 @@ func (v *onboardingView) renderWelcomeHero(c *ui.Context, pal pureui.Palette, cu
 
 		ui.Row(c).FillWidth().Gap(12).Children(func() {
 			for idx, pl := range pillars {
-				ui.Column(c.Key(fmt.Sprintf("pillar-%d", idx))).Grow(1).MinWidth(0).
+				card := ui.Column(c.Key(fmt.Sprintf("pillar-%d", idx))).Grow(1).MinWidth(0).
 					Padding(14, 14).Gap(8).Radius(12).
 					Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
-					Children(func() {
-						ui.Box(c).Size(32, 32).Radius(9).Background(pl.accent.Alpha(0.16)).Center().Children(func() {
-							ui.Icon(c, pl.icon).Size(16, 16).TextColor(pl.accent)
-						})
-						ui.Text(c, pl.title).FontSize(13.5).FontWeight(600).SingleLine().TextColor(pal.Text)
-						ui.Text(c, pl.desc).FontSize(11.5).LineHeight(1.4).TextColor(pal.TextMuted)
+					Transition(hostStaggerCardTransition(idx))
+				if !pal.Dark && !pal.Vibrant {
+					card.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
+				}
+				card.Children(func() {
+					ui.Box(c).Size(32, 32).Radius(9).Background(pl.accent.Alpha(0.16)).Center().Children(func() {
+						ui.Icon(c, pl.icon).Size(16, 16).TextColor(pl.accent)
 					})
+					ui.Text(c, pl.title).FontSize(13.5).FontWeight(600).SingleLine().TextColor(pal.Text)
+					ui.Text(c, pl.desc).FontSize(11.5).LineHeight(1.4).TextColor(pal.TextMuted)
+				})
 			}
 		})
 
-		ui.Row(c).FillWidth().Padding(10, 16).Gap(16).Wrap().AlignItems(ui.Center).Justify(ui.Center).
+		ui.Row(c.Key("welcome-prefs")).FillWidth().Padding(10, 16).Gap(16).Wrap().AlignItems(ui.Center).Justify(ui.Center).
 			Radius(12).Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+			Transition(hostStaggerCardTransition(3)).
 			Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, i18n.S("外观", "Theme")).FontSize(12.5).FontWeight(500).SingleLine().TextColor(pal.TextSecondary)
@@ -1030,9 +1049,9 @@ func (v *onboardingView) renderFeaturesShowcase(c *ui.Context, pal pureui.Palett
 			right = &cards[i+1]
 		}
 		ui.Row(c.Key(fmt.Sprintf("feat-row-%d", i))).FillWidth().Gap(10).Children(func() {
-			v.renderFeatureCard(c, pal, left)
+			v.renderFeatureCard(c, pal, left, i/2)
 			if right != nil {
-				v.renderFeatureCard(c, pal, *right)
+				v.renderFeatureCard(c, pal, *right, i/2)
 			} else {
 				ui.Box(c).Grow(1).MinWidth(0)
 			}
@@ -1040,7 +1059,8 @@ func (v *onboardingView) renderFeaturesShowcase(c *ui.Context, pal pureui.Palett
 	}
 
 	ui.Row(c.Key("launcher-banner")).FillWidth().Padding(11, 16).Gap(10).AlignItems(ui.Center).
-		Radius(12).Background(pal.AccentSoft).Border(1, pal.AccentBorder).Children(func() {
+		Radius(12).Background(pal.AccentSoft).Border(1, pal.AccentBorder).
+		InsetShadow(0, 1, 0, 0, pal.Specular).Transition(hostStaggerCardTransition((len(cards) + 1) / 2)).Children(func() {
 		ui.Box(c).Size(28, 28).Radius(8).Gradient(pal.Accent, pal.AccentEnd, 135).
 			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.25)).Center().Shrink(0).Children(func() {
 			ui.Icon(c, pureui.IconCompass).Size(14, 14).TextColor(pal.AccentText)
@@ -1052,25 +1072,29 @@ func (v *onboardingView) renderFeaturesShowcase(c *ui.Context, pal pureui.Palett
 	})
 }
 
-func (v *onboardingView) renderFeatureCard(c *ui.Context, pal pureui.Palette, fc featureCardSpec) {
-	ui.Row(c.Key("feat-"+fc.id)).Grow(1).MinWidth(0).Padding(12, 14).Gap(11).AlignItems(ui.Start).
+func (v *onboardingView) renderFeatureCard(c *ui.Context, pal pureui.Palette, fc featureCardSpec, rowIdx int) {
+	card := ui.Row(c.Key("feat-"+fc.id)).Grow(1).MinWidth(0).Padding(12, 14).Gap(11).AlignItems(ui.Start).
 		Radius(12).Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
-		Children(func() {
-			ui.Box(c).Size(36, 36).Radius(10).Background(fc.accent.Alpha(0.16)).Center().Shrink(0).Children(func() {
-				ui.Icon(c, fc.icon).Size(17, 17).TextColor(fc.accent)
-			})
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, fc.title).FontSize(13).FontWeight(600).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
-					if fc.hotkey != "" {
-						pureui.Keycap(c, fc.hotkey, pal)
-					} else if fc.tag != "" {
-						pureui.PillBadge(c, fc.tag, fc.accent, fc.accent.Alpha(0.14))
-					}
-				})
-				ui.Text(c, fc.desc).FontSize(11.5).LineHeight(1.4).TextColor(pal.TextMuted)
-			})
+		Transition(hostStaggerCardTransition(rowIdx))
+	if !pal.Dark && !pal.Vibrant {
+		card.Shadow(0, 1, 3, 0, ui.RGBA(24, 24, 27, 0.04))
+	}
+	card.Children(func() {
+		ui.Box(c).Size(36, 36).Radius(10).Background(fc.accent.Alpha(0.16)).Center().Shrink(0).Children(func() {
+			ui.Icon(c, fc.icon).Size(17, 17).TextColor(fc.accent)
 		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, fc.title).FontSize(13).FontWeight(600).SingleLine().TextColor(pal.Text).Grow(1).MinWidth(0)
+				if fc.hotkey != "" {
+					pureui.Keycap(c, fc.hotkey, pal)
+				} else if fc.tag != "" {
+					pureui.PillBadge(c, fc.tag, fc.accent, fc.accent.Alpha(0.14))
+				}
+			})
+			ui.Text(c, fc.desc).FontSize(11.5).LineHeight(1.4).TextColor(pal.TextMuted)
+		})
+	})
 }
 
 func (v *onboardingView) renderPathsStep(
@@ -1153,9 +1177,9 @@ func (v *onboardingView) renderCategoryList(
 		)
 		return
 	}
-	for _, item := range filtered {
+	for idx, item := range filtered {
 		item := item
-		v.renderGuideItem(c, pal, item, actionErrs[item.ID])
+		v.renderGuideItem(c, pal, item, actionErrs[item.ID], idx)
 	}
 }
 
@@ -1198,9 +1222,9 @@ func (v *onboardingView) renderIntegrationStep(
 				ui.Text(c, title).FontSize(12.5).FontWeight(600).SingleLine().TextColor(pal.TextSecondary).Grow(1).MinWidth(0)
 				pureui.PillBadge(c, i18n.F("已就绪 %d / %d", "%d / %d ready", ready, total), pal.TextSecondary, pal.ControlBg)
 			})
-			for _, item := range groupItems {
+			for idx, item := range groupItems {
 				item := item
-				v.renderGuideItem(c, pal, item, actionErrs[item.ID])
+				v.renderGuideItem(c, pal, item, actionErrs[item.ID], idx)
 			}
 		})
 	}
@@ -1322,10 +1346,11 @@ func (v *onboardingView) renderPathItemRow(c *ui.Context, pal pureui.Palette, it
 	})
 }
 
-func (v *onboardingView) renderGuideItem(c *ui.Context, pal pureui.Palette, item purekit.SetupGuideItem, actionErr string) {
+func (v *onboardingView) renderGuideItem(c *ui.Context, pal pureui.Palette, item purekit.SetupGuideItem, actionErr string, idx int) {
 	card := ui.Column(c.Key(item.ID)).Padding(13, 16).Gap(7).Radius(12).
-		Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular)
-	if !pal.Dark {
+		Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+		Transition(hostStaggerCardTransition(idx))
+	if !pal.Dark && !pal.Vibrant {
 		card.Shadow(0, 1, 3, 0, ui.RGBA(15, 23, 42, 0.04))
 	}
 	card.Children(func() {
@@ -1347,7 +1372,8 @@ func (v *onboardingView) renderGuideItem(c *ui.Context, pal pureui.Palette, item
 				iconBg = pal.AccentSoft
 				iconFg = pal.Accent
 			}
-			ui.Box(c).Size(34, 34).Radius(9).Background(iconBg).Center().Shrink(0).Children(func() {
+			ui.Box(c).Size(34, 34).Radius(9).Background(iconBg).Center().Shrink(0).
+				Transition(hostHoverTransition).Children(func() {
 				ui.Icon(c, icon).Size(16, 16).TextColor(iconFg)
 			})
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
@@ -1367,7 +1393,11 @@ func (v *onboardingView) renderGuideItem(c *ui.Context, pal pureui.Palette, item
 					statusText = defaultSetupStateLabel(item.State)
 				}
 				fg, bg := setupStateColors(item.State, pal)
-				pureui.PillBadge(c, statusText, fg, bg)
+				ui.Row(c).Padding(2, 8).Radius(999).Background(bg).AlignItems(ui.Center).Shrink(0).
+					Transition(hostHoverTransition).Children(func() {
+					ui.Text(c, statusText).FontSize(10).FontWeight(600).SingleLine().TextColor(fg).
+						ContentTransition(ui.ContentTransition{})
+				})
 				for _, act := range item.Actions {
 					act := act
 					btnCtx := c.Key(act.ID)
@@ -1404,7 +1434,7 @@ func (v *onboardingView) renderGuideItem(c *ui.Context, pal pureui.Palette, item
 			} else if pct > 1 {
 				pct = 1
 			}
-			ui.Column(c).Gap(4).FillWidth().Children(func() {
+			ui.Column(c.Key(item.ID+"-progress")).Gap(4).FillWidth().Transition(hostCardTransition).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 					label := item.ProgressText
 					if label == "" {
@@ -1424,14 +1454,20 @@ func (v *onboardingView) renderGuideItem(c *ui.Context, pal pureui.Palette, item
 			errText = strings.TrimSpace(actionErr)
 		}
 		if errText != "" {
-			ui.Text(c, errText).FontSize(11).LineHeight(1.35).TextColor(pal.Danger)
+			ui.Box(c.Key(item.ID+"-err")).Transition(hostCardTransition).Children(func() {
+				ui.Text(c, errText).FontSize(11).LineHeight(1.35).TextColor(pal.Danger)
+			})
 		}
 	})
 }
 
 func (v *onboardingView) footerBar(c *ui.Context, pal pureui.Palette, stepIdx, stepCount int, items []purekit.SetupGuideItem, status string) {
+	footerBg := pal.SidebarBg
+	if pal.Vibrant {
+		footerBg = ui.Transparent
+	}
 	ui.Box(c).Height(1).FillWidth().Background(pal.Border)
-	ui.Row(c).Padding(12, 24).Gap(8).AlignItems(ui.Center).Background(pal.SidebarBg).Children(func() {
+	ui.Row(c).Padding(12, 24).Gap(8).AlignItems(ui.Center).Background(footerBg).Children(func() {
 		readyCount, totalCount := countItemReadiness(items, "")
 		ui.Row(c).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
 			if status != "" {

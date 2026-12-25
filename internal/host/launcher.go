@@ -146,6 +146,7 @@ func (a *App) ShowLauncher() {
 	}
 
 	lv := newLauncherView(a, ctx)
+	lv.playEnter = true
 	a.launcherView = lv
 	if a.apps != nil && !isIsolatedTestInstance() {
 		a.apps.EnsureFresh()
@@ -641,13 +642,20 @@ type launcherView struct {
 	list      ui.ListState
 	needFocus bool
 
+	playEnter    bool
+	enterStarted bool
+
 	asyncGen         atomic.Uint64
 	asyncTimer       *time.Timer
 	asyncCancel      context.CancelFunc
 	lastAsyncResults []purekit.MatchResult
 }
 
-type launcherSelPill struct{}
+type (
+	launcherSelPill   struct{}
+	launcherSelBg     struct{}
+	launcherMenuSelBg struct{}
+)
 
 func newLauncherView(a *App, ctx purekit.MatchContext) *launcherView {
 	l := &launcherView{
@@ -1075,8 +1083,13 @@ func (l *launcherView) view(c *ui.Context) {
 		headerBg = ui.Transparent
 	}
 
-	ui.Column(c).Fill().Radius(shellRadius).Background(shellBg).
-		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip().Children(func() {
+	shell := ui.Column(c.Key("launcher-shell")).Fill().Radius(shellRadius).Background(shellBg).
+		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Clip()
+	if p := hostEnterProgress(shell, l.playEnter, hostPanelSpring, &l.enterStarted); p < 0.999 {
+		scale := 0.982 + 0.018*p
+		shell.Opacity(p).Translate(0, -10*(1-p)).Scale(scale, scale)
+	}
+	shell.Children(func() {
 		// Seamless command search header
 		ui.Row(c).Height(54).Padding(10, 16).Gap(10).AlignItems(ui.Center).
 			Background(headerBg).DragWindow().Children(func() {
@@ -1108,7 +1121,8 @@ func (l *launcherView) view(c *ui.Context) {
 				return
 			}
 			if l.query != "" {
-				if pureui.IconButton(c, pureui.IconXCircle, i18n.S("清空搜索", "Clear search"), i18n.S("清空搜索内容", "Clear search query"), false, false, pal).Size(24, 24).Radius(6).Clicked() {
+				if pureui.IconButton(c.Key("launcher-clear-query"), pureui.IconXCircle, i18n.S("清空搜索", "Clear search"), i18n.S("清空搜索内容", "Clear search query"), false, false, pal).
+					Size(24, 24).Radius(6).Transition(hostInlineFadeTransition).Clicked() {
 					l.query = ""
 					l.refresh()
 					l.search.Focus()
@@ -1122,7 +1136,7 @@ func (l *launcherView) view(c *ui.Context) {
 
 		// Contextual ribbon when Explorer files or clipboard items are attached
 		if l.hasContext() {
-			ui.Column(c.Key("launcher-ctx")).Transition(pureui.RibbonTransition).Children(func() {
+			ui.Column(c.Key("launcher-ctx")).Transition(hostRibbonTransition).Children(func() {
 				l.contextRibbon(c, pal)
 				ui.Box(c).Height(1).FillWidth().Background(pal.Border)
 			})
@@ -1142,10 +1156,13 @@ func (l *launcherView) view(c *ui.Context) {
 			if pal.Dark || pal.Vibrant {
 				selectedBg = pal.CardActive
 			}
+			if pal.Vibrant && !pal.Dark {
+				selectedBg = pal.ControlBg
+			}
 			listTheme := *c.Theme()
-			listTheme.Accent = selectedBg
+			listTheme.Accent = ui.Transparent
 			listTheme.AccentText = pal.Text
-			listTheme.SurfaceHover = pal.CardHover
+			listTheme.SurfaceHover = ui.Transparent
 			listTheme.Radius = 8
 
 			ui.Themed(c, &listTheme).Fill().Background(ui.Transparent).Children(func() {
@@ -1185,81 +1202,99 @@ func (l *launcherView) view(c *ui.Context) {
 				hint = i18n.S("↑↓ 选择 · Enter 打开 · Alt+Enter 操作 · Ctrl+Enter 定位 · Esc", "↑↓ Select · Enter Open · Alt+Enter Actions · Ctrl+Enter Reveal · Esc")
 			}
 			ui.Text(c, hint).
-				FontSize(10.5).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0)
+				FontSize(10.5).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0).
+				ContentTransition(ui.ContentTransition{})
 			ui.Text(c, i18n.F("%d 项", "%d items", len(l.items))).
-				FontSize(10.5).SingleLine().TextColor(pal.TextMuted).Shrink(0)
+				FontSize(10.5).SingleLine().TextColor(pal.TextMuted).Shrink(0).
+				ContentTransition(ui.ContentTransition{})
 		})
 	})
 
-	if l.menuOpen {
-		l.renderActionMenu(c, pal)
-	}
+	l.renderActionMenu(c, pal)
 }
 
 func (l *launcherView) renderActionMenu(c *ui.Context, pal pureui.Palette) {
-	if l.selected < 0 || l.selected >= len(l.items) {
-		l.menuOpen = false
-		return
-	}
-	item := l.items[l.selected]
-	actions := item.Actions
-	if firstSelectableAction(actions) < 0 {
-		l.menuOpen = false
-		return
+	var item LauncherItem
+	var actions []purekit.MatchAction
+	open := l.menuOpen
+	if open {
+		if l.selected < 0 || l.selected >= len(l.items) {
+			l.menuOpen = false
+			open = false
+		} else {
+			item = l.items[l.selected]
+			actions = item.Actions
+			if firstSelectableAction(actions) < 0 {
+				l.menuOpen = false
+				open = false
+			}
+		}
 	}
 	shadowCol := ui.RGBA(0, 0, 0, 0.36)
+	backdropDim := ui.RGBA(0, 0, 0, 0.14)
 	if !pal.Dark {
 		shadowCol = ui.RGBA(15, 23, 42, 0.16)
+		backdropDim = ui.RGBA(15, 23, 42, 0.05)
 	}
 	ui.Overlay(c, func() {
-		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Children(func() {
-			// Full-window backdrop captures outside clicks to dismiss the action menu.
-			ui.ButtonBase(c.Key("launcher-menu-backdrop")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-				Background(ui.Transparent).FocusRing(false).Label(i18n.S("关闭操作菜单", "Close actions menu")).
-				OnClick(func() {
-					l.closeActionMenu()
-				})
+		if !open {
+			return
+		}
+		// Full-window translucent backdrop captures outside clicks to dismiss the action menu.
+		ui.ButtonBase(c.Key("launcher-menu-backdrop")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+			Background(backdropDim).FocusRing(false).Label(i18n.S("关闭操作菜单", "Close actions menu")).
+			Transition(hostBackdropTransition).
+			OnClick(func() {
+				l.closeActionMenu()
+			})
 
-			ui.Column(c.Key("launcher-action-menu")).Absolute().Right(12).Bottom(40).Width(256).
-				Padding(5).Gap(2).Radius(10).Background(pal.BgSolid).
-				Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).
-				Shadow(0, 12, 32, 0, shadowCol).Children(func() {
-				ui.Row(c).Padding(4, 9, 5, 9).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, truncateLauncherMiddle(item.Title, 28)).
-						FontSize(10.5).FontWeight(600).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0)
-				})
-				ui.Box(c).Height(1).FillWidth().Background(pal.Border).Margin(0, 4, 2, 4)
+		ui.Column(c.Key("launcher-action-menu")).Absolute().Right(12).Bottom(40).Width(256).
+			Padding(5).Gap(2).Radius(11).Background(pal.BgSolid).
+			Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).
+			Shadow(0, 14, 34, 0, shadowCol).Transition(hostPopoverTransition).Children(func() {
+			ui.Row(c).Padding(4, 9, 5, 9).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, truncateLauncherMiddle(item.Title, 28)).
+					FontSize(10.5).FontWeight(600).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0)
+			})
+			ui.Box(c).Height(1).FillWidth().Background(pal.Border).Margin(0, 4, 2, 4)
 
-				for i, act := range actions {
-					i := i
-					act := act
-					if act.Separator {
-						ui.Box(c.Key(fmt.Sprintf("act-sep-%d", i))).Height(1).FillWidth().
-							Background(pal.Border).Margin(3, 6)
-						continue
+			for i, act := range actions {
+				i := i
+				act := act
+				if act.Separator {
+					ui.Box(c.Key(fmt.Sprintf("act-sep-%d", i))).Height(1).FillWidth().
+						Background(pal.Border).Margin(3, 6)
+					continue
+				}
+				if act.Execute == nil {
+					continue
+				}
+				active := i == l.menuSelected
+				row := ui.ButtonBase(c.Key(fmt.Sprintf("act-%d", i))).FillWidth().Height(31).
+					Radius(7).Label(act.Label).FocusRing(false).Transition(hostHoverTransition)
+				if !active && row.Hovered() {
+					l.menuSelected = i
+					active = true
+				}
+				row.Background(ui.Transparent)
+
+				fg := pal.Text
+				iconFg := pal.TextSecondary
+				if active {
+					iconFg = pal.Accent
+					if pal.Dark {
+						iconFg = pal.AccentHover
 					}
-					if act.Execute == nil {
-						continue
-					}
-					active := i == l.menuSelected
-					row := ui.ButtonBase(c.Key(fmt.Sprintf("act-%d", i))).FillWidth().Height(30).
-						Padding(0, 9).Gap(8).Radius(6).AlignItems(ui.Center).Label(act.Label).
-						FocusRing(false).Transition(pureui.HoverTransition)
-					bg := ui.Transparent
-					fg := pal.Text
-					iconFg := pal.TextSecondary
+				}
+				row.Children(func() {
 					if active {
-						bg = pal.CardActive
-						iconFg = pal.Accent
-						if pal.Dark {
-							iconFg = pal.AccentHover
-						}
-					} else if row.Hovered() {
-						bg = pal.CardActive
-						l.menuSelected = i
+						ui.Box(c.Key("launcher-menu-sel-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+							Radius(7).Background(pal.CardActive).Border(1, pal.Border).
+							InsetShadow(0, 1, 0, 0, pal.Specular).PassThrough().
+							Transition(ui.ElementTransition{Match: launcherMenuSelBg{}, Animation: &hostSelectionSpring})
 					}
-					row.Background(bg)
-					row.Children(func() {
+					ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+						Padding(0, 9).Gap(8).AlignItems(ui.Center).PassThrough().Children(func() {
 						if act.Icon != nil {
 							ui.Icon(c, act.Icon).Size(14, 14).TextColor(iconFg).Shrink(0)
 						} else {
@@ -1270,11 +1305,11 @@ func (l *launcherView) renderActionMenu(c *ui.Context, pal pureui.Palette) {
 							ui.Text(c, act.Shortcut).FontSize(10).SingleLine().TextColor(pal.TextMuted).Shrink(0)
 						}
 					})
-					row.OnClick(func() {
-						l.executeActionMenu(i)
-					})
-				}
-			})
+				})
+				row.OnClick(func() {
+					l.executeActionMenu(i)
+				})
+			}
 		})
 	})
 }
@@ -1344,17 +1379,15 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 	c := row.Context
 	selected := row.Selected()
 
-	r := ui.Row(c).Height(38).Padding(0, 10, 0, 7).Gap(9).Radius(8).AlignItems(ui.Center).Transition(pureui.HoverTransition)
+	r := ui.Box(c).Height(40).FillWidth().Radius(8).Transition(hostHoverTransition)
 	if item.Subtitle != "" {
 		r.Tooltip(item.Subtitle)
 	}
-	bg := ui.Transparent
-	if selected {
-		bg = selectedBg
-	} else if r.Hovered() {
-		bg = pal.CardHover
+	if !selected && r.Hovered() {
+		r.Background(pal.CardHover)
+	} else {
+		r.Background(ui.Transparent)
 	}
-	r.Background(bg)
 	if r.RightClicked() && len(item.Actions) > 0 {
 		l.selected = idx
 		l.openActionMenu(idx)
@@ -1381,43 +1414,54 @@ func (l *launcherView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg 
 	inlineMeta := launcherInlineMeta(item)
 
 	r.Children(func() {
-		ui.Box(c).Size(3, 16).Shrink(0).Center().Children(func() {
-			if selected {
-				ui.Box(c.Key("launcher-sel-pill")).Size(3, 16).Radius(1.5).Background(pillCol).
-					Transition(ui.ElementTransition{Match: launcherSelPill{}, Animation: &pureui.NavPillSpring})
-			}
-		})
-		if item.IconBitmap != nil {
-			ui.Box(c).Size(24, 24).Radius(6).Background(ui.Transparent).Center().Shrink(0).Children(func() {
-				ui.Image(c, item.IconBitmap).Fit(ui.Contain).Size(20, 20)
-			})
-		} else {
-			ui.Box(c).Size(24, 24).Radius(6).Background(iconBg).Center().Shrink(0).Children(func() {
-				ui.Icon(c, icon).Size(13, 13).TextColor(iconFg)
-			})
+		if selected {
+			ui.Box(c.Key("launcher-sel-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+				Radius(8).Background(selectedBg).Border(1, pal.Border).
+				InsetShadow(0, 1, 0, 0, pal.Specular).PassThrough().
+				Transition(ui.ElementTransition{Match: launcherSelBg{}, Animation: &hostSelectionSpring})
 		}
-		ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Baseline).Children(func() {
-			weight := 500
-			if selected {
-				weight = 600
-			}
-			titleEl := ui.Text(c, item.Title).FontSize(13).FontWeight(weight).SingleLine().TextColor(pal.Text).MinWidth(0)
-			if inlineMeta != "" {
-				titleEl.Shrink(1)
-				ui.Text(c, inlineMeta).FontSize(11).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0).Shrink(2)
+		ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+			Padding(0, 10, 0, 7).Gap(9).AlignItems(ui.Center).PassThrough().Children(func() {
+			ui.Box(c).Size(3, 16).Shrink(0).Center().Children(func() {
+				if selected {
+					ui.Box(c.Key("launcher-sel-pill")).Size(3, 16).Radius(1.5).Background(pillCol).
+						Shadow(0, 0, 8, 0, pillCol.Alpha(0.35)).
+						Transition(ui.ElementTransition{Match: launcherSelPill{}, Animation: &hostSelectionSpring})
+				}
+			})
+			if item.IconBitmap != nil {
+				ui.Box(c).Size(24, 24).Radius(6).Background(ui.Transparent).Center().Shrink(0).Children(func() {
+					ui.Image(c, item.IconBitmap).Fit(ui.Contain).Size(20, 20)
+				})
 			} else {
-				titleEl.Grow(1).Shrink(1)
+				ui.Box(c).Size(24, 24).Radius(6).Background(iconBg).Center().Shrink(0).
+					Transition(hostHoverTransition).Children(func() {
+					ui.Icon(c, icon).Size(13, 13).TextColor(iconFg)
+				})
+			}
+			ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Baseline).Children(func() {
+				weight := 500
+				if selected {
+					weight = 600
+				}
+				titleEl := ui.Text(c, item.Title).FontSize(13).FontWeight(weight).SingleLine().TextColor(pal.Text).MinWidth(0)
+				if inlineMeta != "" {
+					titleEl.Shrink(1)
+					ui.Text(c, inlineMeta).FontSize(11).SingleLine().TextColor(pal.TextMuted).Grow(1).MinWidth(0).Shrink(2)
+				} else {
+					titleEl.Grow(1).Shrink(1)
+				}
+			})
+			if item.Shortcut != "" {
+				ui.Text(c, item.Shortcut).FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextMuted).Shrink(0)
+			}
+			if item.Badge != "" {
+				badgeCol := pal.TextMuted
+				if selected {
+					badgeCol = pal.TextSecondary
+				}
+				ui.Text(c, item.Badge).FontSize(11).FontWeight(500).SingleLine().TextColor(badgeCol).Shrink(0)
 			}
 		})
-		if item.Shortcut != "" {
-			ui.Text(c, item.Shortcut).FontSize(10.5).FontWeight(500).SingleLine().TextColor(pal.TextMuted).Shrink(0)
-		}
-		if item.Badge != "" {
-			badgeCol := pal.TextMuted
-			if selected {
-				badgeCol = pal.TextSecondary
-			}
-			ui.Text(c, item.Badge).FontSize(11).FontWeight(500).SingleLine().TextColor(badgeCol).Shrink(0)
-		}
 	})
 }

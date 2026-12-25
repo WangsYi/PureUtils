@@ -18,7 +18,10 @@ import (
 	pureui "pureutils/pkg/purekit/ui"
 )
 
-type settingsNavPill struct{}
+type (
+	settingsNavPill struct{}
+	settingsNavBg   struct{}
+)
 
 type settingsSection struct {
 	id         string
@@ -370,20 +373,28 @@ func (h *settingsView) sidebar(c *ui.Context, pal pureui.Palette) {
 	if pal.Dark {
 		pillCol = pal.AccentHover
 	}
+	activeBg := pal.CardHover
+	activeBorder := pal.Border
+	if pal.Vibrant {
+		activeBg = pal.CardBg
+		if !pal.Dark {
+			activeBg = pal.ControlBg
+		}
+	}
 	hoverBg := pal.CardBg
 	if !pal.Dark && !pal.Vibrant {
 		hoverBg = pal.CardHover
 	}
 
-	ui.Column(c).Width(200).FillHeight().Background(sideBg).Children(func() {
+	ui.Column(c).Width(204).FillHeight().Background(sideBg).Children(func() {
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Padding(8, 10, 10, 10).Gap(2).Children(func() {
+			ui.Column(c).Padding(8, 10, 10, 10).Gap(3).Children(func() {
 				for i, sec := range h.sections {
 					i := i
 					sec := sec
 					active := h.section == sec.id
-					btn := ui.ButtonBase(c.Key(sec.id)).FillWidth().Height(34).Padding(0, 12, 0, 8).Radius(7).
-						Gap(10).AlignItems(ui.Center).Label(sec.label).Transition(pureui.HoverTransition)
+					btn := ui.ButtonBase(c.Key(sec.id)).FillWidth().Height(36).Radius(8).
+						Label(sec.label).FocusRing(false).Transition(hostHoverTransition)
 
 					bg := ui.Transparent
 					fg := pal.TextSecondary
@@ -391,13 +402,9 @@ func (h *settingsView) sidebar(c *ui.Context, pal pureui.Palette) {
 					weight := 500
 					switch {
 					case active:
-						bg = pal.CardHover
 						fg = pal.Text
 						iconFg = pillCol
 						weight = 600
-						if btn.Pressed() {
-							bg = pal.CardActive
-						}
 					case btn.Pressed():
 						bg = pal.CardActive
 						fg = pal.Text
@@ -409,14 +416,28 @@ func (h *settingsView) sidebar(c *ui.Context, pal pureui.Palette) {
 					}
 					btn.Background(bg)
 					btn.Children(func() {
-						ui.Box(c).Size(3, 15).Shrink(0).Center().Children(func() {
-							if active {
-								ui.Box(c.Key("nav-pill")).Size(3, 15).Radius(1.5).Background(pillCol).
-									Transition(ui.ElementTransition{Match: settingsNavPill{}, Animation: &pureui.NavPillSpring})
+						if active {
+							selBg := activeBg
+							if btn.Pressed() {
+								selBg = pal.CardActive
 							}
+							ui.Box(c.Key("nav-active-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+								Radius(8).Background(selBg).Border(1, activeBorder).
+								InsetShadow(0, 1, 0, 0, pal.Specular).PassThrough().
+								Transition(ui.ElementTransition{Match: settingsNavBg{}, Animation: &hostSelectionSpring})
+						}
+						ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+							Padding(0, 12, 0, 9).Gap(10).AlignItems(ui.Center).PassThrough().Children(func() {
+							ui.Box(c).Size(3, 16).Shrink(0).Center().Children(func() {
+								if active {
+									ui.Box(c.Key("nav-pill")).Size(3, 16).Radius(1.5).Background(pillCol).
+										Shadow(0, 0, 8, 0, pillCol.Alpha(0.35)).
+										Transition(ui.ElementTransition{Match: settingsNavPill{}, Animation: &hostSelectionSpring})
+								}
+							})
+							ui.Icon(c, sec.icon).Size(15, 15).TextColor(iconFg).Shrink(0)
+							ui.Text(c, sec.label).FontSize(13).FontWeight(weight).SingleLine().TextColor(fg).Grow(1).MinWidth(0)
 						})
-						ui.Icon(c, sec.icon).Size(15, 15).TextColor(iconFg).Shrink(0)
-						ui.Text(c, sec.label).FontSize(13).FontWeight(weight).SingleLine().TextColor(fg).Grow(1).MinWidth(0)
 					})
 					btn.OnClick(func() {
 						h.section = sec.id
@@ -427,62 +448,69 @@ func (h *settingsView) sidebar(c *ui.Context, pal pureui.Palette) {
 			})
 		})
 
-		ui.Box(c).Padding(8, 16, 12, 18).Children(func() {
+		ui.Box(c).Padding(8, 12, 12, 12).Children(func() {
 			h.renderSidebarStatus(c, pal)
 		})
 	})
 }
 
 func (h *settingsView) renderSidebarStatus(c *ui.Context, pal pureui.Palette) {
+	dot := pal.Accent
+	summary := i18n.S("无启用插件", "No active plugins")
+
 	plugins := h.app.snapshotPlugins()
+	foundClip := false
 	for _, p := range plugins {
 		for _, item := range p.TrayItems() {
 			if item.ID == "pureclip.monitoring" {
-				dot := pal.Success
-				monText := i18n.S("剪贴板监听中", "Clipboard Active")
-				if !item.Checked {
+				foundClip = true
+				if item.Checked {
+					dot = pal.Success
+					summary = i18n.S("剪贴板监听中", "Clipboard Active")
+				} else {
 					dot = pal.Warning
-					monText = i18n.S("剪贴板已暂停", "Clipboard Paused")
+					summary = i18n.S("剪贴板已暂停", "Clipboard Paused")
 				}
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(dot).Shrink(0)
-					ui.Text(c, monText).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
-				})
-				return
+				break
 			}
 		}
+		if foundClip {
+			break
+		}
 	}
-	var names []string
-	for _, p := range plugins {
-		names = append(names, p.Info().Name)
+	if !foundClip && len(plugins) > 0 {
+		summary = i18n.F("已启用 %d 个模块", "%d modules active", len(plugins))
 	}
-	summary := i18n.S("无启用插件", "No active plugins")
-	if len(names) > 0 {
-		summary = i18n.F("已启用 %d 个模块", "%d modules active", len(names))
-	}
-	ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Size(6, 6).Radius(3).Background(pal.Accent).Shrink(0)
-		ui.Text(c, summary).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
+
+	ui.Row(c).FillWidth().Padding(7, 10).Gap(8).Radius(8).AlignItems(ui.Center).
+		Background(pal.CardBg).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+		Transition(hostHoverTransition).Children(func() {
+		ui.Box(c).Size(10, 10).Radius(5).Background(dot.Alpha(0.22)).Center().Shrink(0).Children(func() {
+			ui.Box(c).Size(5, 5).Radius(2.5).Background(dot)
+		})
+		ui.Text(c, summary).FontSize(11).FontWeight(500).SingleLine().TextColor(pal.TextMuted).
+			Grow(1).MinWidth(0).ContentTransition(ui.ContentTransition{})
 	})
 }
 
 func (h *settingsView) contentPane(c *ui.Context, pal pureui.Palette) {
 	sec := h.sections[clampInt(h.tab, 0, len(h.sections)-1)]
 	ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(pal.Bg).Children(func() {
-		ui.Column(c).Padding(10, 28, 12, 28).Gap(3).Children(func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Baseline).Children(func() {
-				ui.Text(c, sec.title).FontSize(22).FontWeight(600).TextColor(pal.Text).ContentTransition(ui.ContentTransition{})
+		ui.Column(c).Padding(12, 28, 12, 28).Gap(4).Children(func() {
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, sec.title).FontSize(23).FontWeight(600).TextColor(pal.Text).
+					ContentTransition(ui.ContentTransition{})
 				if sec.brand != "" {
-					ui.Text(c, sec.brand).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.TextMuted)
+					pureui.PillBadge(c, sec.brand, pal.TextMuted, pal.ControlBg)
 				}
 			})
 			if sec.sub != "" {
-				ui.Text(c, sec.sub).FontSize(12).TextColor(pal.TextMuted)
+				ui.Text(c, sec.sub).FontSize(12).TextColor(pal.TextMuted).ContentTransition(ui.ContentTransition{})
 			}
 		})
 
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c.Key(sec.id)).Padding(6, 28, 24, 28).Gap(18).Transition(pureui.PageEnterTransition).Children(func() {
+			ui.Column(c.Key(sec.id)).Padding(6, 28, 24, 28).Gap(18).Transition(hostPageEnterTransition).Children(func() {
 				switch sec.id {
 				case "general":
 					h.general(c, pal)
@@ -509,34 +537,39 @@ func (h *settingsView) bottomSaveBar(c *ui.Context, pal pureui.Palette) {
 	if !pal.Vibrant {
 		barBg = pal.CardBg
 	}
-	shadowCol := ui.RGBA(0, 0, 0, 0.24)
+	shadowCol := ui.RGBA(0, 0, 0, 0.28)
 	if !pal.Dark {
-		shadowCol = ui.RGBA(24, 24, 27, 0.10)
+		shadowCol = ui.RGBA(24, 24, 27, 0.11)
+	}
+	renderStatusDot := func(col ui.Color) {
+		ui.Box(c).Size(10, 10).Radius(5).Background(col.Alpha(0.24)).Center().Shrink(0).Children(func() {
+			ui.Box(c).Size(5, 5).Radius(2.5).Background(col)
+		})
 	}
 	ui.Row(c.Key("settings-save-bar")).Margin(4, 28, 14, 28).Padding(8, 12, 8, 14).Gap(8).
-		Radius(10).AlignItems(ui.Center).Background(barBg).
+		Radius(11).AlignItems(ui.Center).Background(barBg).
 		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).
-		Shadow(0, 8, 24, 0, shadowCol).Children(func() {
-		ui.Row(c).Grow(1).MinWidth(0).Gap(7).AlignItems(ui.Center).Children(func() {
+		Shadow(0, 10, 28, 0, shadowCol).Transition(hostSaveBarTransition).Children(func() {
+		ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
 			switch {
 			case h.recordingID != "":
 				if h.recordingErr != "" {
-					ui.Box(c).Size(6, 6).Radius(3).Background(pal.Danger).Shrink(0)
+					renderStatusDot(pal.Danger)
 					ui.Text(c, h.recordingErr).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Danger).ContentTransition(ui.ContentTransition{})
 				} else {
-					ui.Box(c).Size(6, 6).Radius(3).Background(pal.Accent).Shrink(0)
+					renderStatusDot(pal.Accent)
 					ui.Text(c, i18n.S("录制中 · 按下组合键 · Esc 取消", "Recording · Press shortcut · Esc to cancel")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Accent).ContentTransition(ui.ContentTransition{})
 				}
 			case dirty:
 				if h.statusIsRecorded && h.status != "" {
-					ui.Box(c).Size(6, 6).Radius(3).Background(pal.Accent).Shrink(0)
+					renderStatusDot(pal.Accent)
 					ui.Text(c, h.status).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Accent).ContentTransition(ui.ContentTransition{})
 				} else {
-					ui.Box(c).Size(6, 6).Radius(3).Background(pal.Warning).Shrink(0)
+					renderStatusDot(pal.Warning)
 					ui.Text(c, i18n.S("有未保存的更改", "Unsaved changes")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.TextSecondary).ContentTransition(ui.ContentTransition{})
 				}
 			case h.status != "":
-				ui.Box(c).Size(6, 6).Radius(3).Background(pal.Success).Shrink(0)
+				renderStatusDot(pal.Success)
 				ui.Text(c, h.status).FontSize(11.5).SingleLine().TextColor(pal.TextSecondary).ContentTransition(ui.ContentTransition{})
 			}
 		})
@@ -644,8 +677,8 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 				if spec.DefaultGesture == "" {
 					resetTooltip = i18n.S("清空热键", "Clear shortcut")
 				}
-				pureui.IconButton(c, pureui.IconRotateCcw, i18n.S("恢复默认", "Reset ")+spec.Label, resetTooltip, false, false, pal).
-					Size(26, 26).Radius(6).Shrink(0).
+				pureui.IconButton(c.Key("hk-reset-"+spec.ID), pureui.IconRotateCcw, i18n.S("恢复默认", "Reset ")+spec.Label, resetTooltip, false, false, pal).
+					Size(26, 26).Radius(6).Shrink(0).Transition(hostInlineFadeTransition).
 					OnClick(func() {
 						entry.draft = spec.DefaultGesture
 						h.invalidate()
@@ -656,8 +689,8 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 			if recording {
 				recLabel = i18n.S("停止", "Stop ") + spec.Label
 			}
-			chip := ui.ButtonBase(c.Key("hk-"+spec.ID)).MinWidth(96).Height(28).Padding(0, 12).Radius(6).Center().Shrink(0).
-				Label(recLabel).Tooltip(recTip).Transition(pureui.HoverTransition)
+			chip := ui.ButtonBase(c.Key("hk-"+spec.ID)).MinWidth(98).Height(28).Padding(0, 12).Gap(6).Radius(7).Center().Shrink(0).
+				Label(recLabel).Tooltip(recTip).Transition(hostHoverTransition)
 
 			chipBg := ui.Transparent
 			chipBorder := pal.Border
@@ -670,19 +703,28 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 				chipBorder = pal.Accent
 				chipFg = pal.Accent
 				chipText = i18n.S("按下组合键…", "Press keys…")
-				chipWeight = 500
+				chipWeight = 600
+				chip.Shadow(0, 0, 12, 0, pal.Accent.Alpha(0.28))
 			case val != "":
 				chipBg = pal.ControlBg
 				chipBorder = pal.Border
 				chipFg = pal.Text
 				chipText = val
 				chipWeight = 500
-				if chip.Hovered() {
+				chip.InsetShadow(0, 1, 0, 0, pal.Specular)
+				if chip.Pressed() {
+					chipBg = pal.CardActive
+					chipBorder = pal.BorderStrong
+				} else if chip.Hovered() {
 					chipBg = pal.CardHover
 					chipBorder = pal.BorderStrong
 				}
 			default:
-				if chip.Hovered() {
+				if chip.Pressed() {
+					chipBg = pal.CardActive
+					chipBorder = pal.BorderStrong
+					chipFg = pal.Text
+				} else if chip.Hovered() {
 					chipBg = pal.ControlBg
 					chipBorder = pal.BorderStrong
 					chipFg = pal.TextSecondary
@@ -690,7 +732,11 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 			}
 			chip.Background(chipBg).Border(1, chipBorder)
 			chip.Children(func() {
-				ui.Text(c, chipText).FontSize(12).FontWeight(chipWeight).SingleLine().TextColor(chipFg)
+				if recording {
+					ui.Box(c).Size(6, 6).Radius(3).Background(pal.Accent).Shrink(0)
+				}
+				ui.Text(c, chipText).FontSize(12).FontWeight(chipWeight).SingleLine().TextColor(chipFg).
+					ContentTransition(ui.ContentTransition{})
 			})
 			chip.OnClick(func() {
 				if recording {
@@ -704,7 +750,9 @@ func (h *settingsView) hotkeyRow(c *ui.Context, idx int, pal pureui.Palette) {
 			})
 		})
 		if errMsg != "" {
-			ui.Text(c, errMsg).FontSize(11).TextColor(pal.Danger)
+			ui.Box(c.Key("hk-err-"+spec.ID)).Transition(hostCardTransition).Children(func() {
+				ui.Text(c, errMsg).FontSize(11).TextColor(pal.Danger)
+			})
 		}
 	})
 }
@@ -763,10 +811,20 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 				} else {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						pureui.PillBadge(c, i18n.S("普通权限", "Standard User"), pal.TextMuted, pal.ControlBg)
-						elevBtn := ui.ButtonBase(c).Height(26).Padding(0, 9).Radius(6).Gap(5).AlignItems(ui.Center).
+						elevBtn := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(7).Gap(5).AlignItems(ui.Center).
 							Label(i18n.S("以管理员身份重启", "Restart as Admin")).
 							Tooltip(i18n.S("以管理员身份重启 PureUtils", "Restart PureUtils with administrator privileges")).
-							Background(pal.ControlBg).Border(1, pal.Border).Transition(pureui.HoverTransition)
+							InsetShadow(0, 1, 0, 0, pal.Specular).Transition(hostHoverTransition)
+						elevBg := pal.ControlBg
+						elevBorder := pal.Border
+						if elevBtn.Pressed() {
+							elevBg = pal.CardActive
+							elevBorder = pal.BorderStrong
+						} else if elevBtn.Hovered() {
+							elevBg = pal.CardHover
+							elevBorder = pal.BorderStrong
+						}
+						elevBtn.Background(elevBg).Border(1, elevBorder)
 						elevBtn.Children(func() {
 							ui.Icon(c, pureui.IconShield).Size(12, 12).TextColor(pal.TextSecondary)
 							ui.Text(c, i18n.S("提权重启", "Elevate")).FontSize(11.5).FontWeight(500).SingleLine().TextColor(pal.Text)
@@ -850,15 +908,15 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 			pureui.SettingRowTip(c, b.title, b.desc, pal, func() {
 				switch {
 				case !b.compiled:
-					pureui.PillBadge(c, i18n.S("精简构建未包含", "Not in Core build"), pal.TextMuted, pal.Bg)
+					pureui.PillBadge(c, i18n.S("精简构建未包含", "Not in Core build"), pal.TextMuted, pal.ControlBg)
 				case h.app.custom:
 					if active {
 						pureui.PillBadge(c, i18n.S("已启用", "Enabled"), pal.Success, pal.SuccessSoft)
 					} else {
-						pureui.PillBadge(c, i18n.S("未启用", "Disabled"), pal.TextMuted, pal.Bg)
+						pureui.PillBadge(c, i18n.S("未启用", "Disabled"), pal.TextMuted, pal.ControlBg)
 					}
 				case !installed.Enabled(b.mod):
-					pureui.PillBadge(c, i18n.S("未安装", "Not Installed"), pal.TextMuted, pal.Bg)
+					pureui.PillBadge(c, i18n.S("未安装", "Not Installed"), pal.TextMuted, pal.ControlBg)
 				default:
 					ui.Switch(c, b.draftPtr).Label(i18n.S("开关：启用 ", "Toggle: Enable ") + b.shortName)
 				}
@@ -902,7 +960,7 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 
 	pureui.SettingCard(c, i18n.S("软件更新", "Software Updates"), sub, pal, func() {
 		badgeLabel := i18n.S("未检查", "Not Checked")
-		badgeFg, badgeBg := pal.TextMuted, pal.Bg
+		badgeFg, badgeBg := pal.TextMuted, pal.ControlBg
 		statusTitle := i18n.S("版本状态", "Version Status")
 		statusDesc := ""
 		switch snap.Status {
@@ -958,16 +1016,27 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 			}
 		}
 
-		pureui.SettingRow(c, statusTitle, statusDesc, pal, func() {
-			pureui.PillBadge(c, badgeLabel, badgeFg, badgeBg)
+		ui.Row(c).AlignItems(ui.Center).Gap(12).Padding(1, 0).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, statusTitle).FontSize(13).FontWeight(500).TextColor(pal.Text).ContentTransition(ui.ContentTransition{})
+				if statusDesc != "" {
+					ui.Text(c, statusDesc).FontSize(11).TextColor(pal.TextMuted).ContentTransition(ui.ContentTransition{})
+				}
+			})
+			ui.Row(c).Padding(2, 8).Radius(999).Background(badgeBg).AlignItems(ui.Center).Shrink(0).
+				Transition(hostHoverTransition).Children(func() {
+				ui.Text(c, badgeLabel).FontSize(10).FontWeight(600).SingleLine().TextColor(badgeFg).
+					ContentTransition(ui.ContentTransition{})
+			})
 		})
 
 		if snap.Release != nil && strings.TrimSpace(snap.Release.Body) != "" &&
 			(snap.Status == UpdateAvailable || snap.Status == UpdateDownloading || snap.Status == UpdateReady) {
 			highlights, totalHighlights := summarizeUpdateNotes(snap.Release.Body, i18n.Current() == i18n.LangEN, 3)
 			if len(highlights) > 0 {
-				ui.Column(c).FillWidth().Padding(10, 12).Gap(5).Radius(8).
-					Background(pal.BgInset).Border(1, pal.Border).Children(func() {
+				ui.Column(c.Key("update-notes-card")).FillWidth().Padding(10, 12).Gap(5).Radius(9).
+					Background(pal.BgInset).Border(1, pal.Border).InsetShadow(0, 1, 0, 0, pal.Specular).
+					Transition(hostCardTransition).Children(func() {
 					for _, item := range highlights {
 						ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Start).Children(func() {
 							ui.Box(c).Size(4, 4).Radius(2).Margin(6, 0, 0, 0).Background(pal.Accent).Shrink(0)
@@ -991,9 +1060,10 @@ func (h *settingsView) renderUpdateCard(c *ui.Context, pal pureui.Palette) {
 					pct = 1
 				}
 			}
-			ui.Column(c).Gap(6).FillWidth().Children(func() {
+			ui.Column(c.Key("update-progress-block")).Gap(6).FillWidth().Transition(hostCardTransition).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, snap.Stage).FontSize(11.5).FontWeight(500).TextColor(pal.Text).Grow(1).MinWidth(0)
+					ui.Text(c, snap.Stage).FontSize(11.5).FontWeight(500).TextColor(pal.Text).Grow(1).MinWidth(0).
+						ContentTransition(ui.ContentTransition{})
 					if snap.TotalBytes > 0 {
 						ui.Text(c, fmt.Sprintf("%.1f MB / %.1f MB",
 							float64(snap.DoneBytes)/(1024*1024),

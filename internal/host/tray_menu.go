@@ -171,6 +171,7 @@ func (a *App) showTrayMenu() {
 	physBounds, clampedDipH, scrollable := computeTrayMenuPhysicalBounds(curPos, mon.Work, mon.Scale, dipW, dipH)
 
 	view := newTrayMenuView(a, entries, scrollable)
+	view.playEnter = true
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:             i18n.S("PureUtils 托盘菜单", "PureUtils Tray Menu"),
 		Width:             dipW,
@@ -310,14 +311,18 @@ func computeTrayMenuPhysicalBounds(cursor core.Point, work core.RectI, scale flo
 	return core.RectI{X: x, Y: y, W: physW, H: physH}, clampedDipH, scrollable
 }
 
+type trayMenuSelBg struct{}
+
 type trayMenuView struct {
-	app        *App
-	win        *mygo.Window
-	entries    []trayMenuEntry
-	scrollable bool
-	selected   int
-	closed     bool
-	executing  bool
+	app          *App
+	win          *mygo.Window
+	entries      []trayMenuEntry
+	scrollable   bool
+	selected     int
+	closed       bool
+	executing    bool
+	playEnter    bool
+	enterStarted bool
 }
 
 func newTrayMenuView(app *App, entries []trayMenuEntry, scrollable bool) *trayMenuView {
@@ -433,9 +438,14 @@ func (v *trayMenuView) view(c *ui.Context) {
 		shellBg = ui.Transparent
 	}
 
-	ui.Column(c).Fill().Radius(8).Background(shellBg).
+	shell := ui.Column(c.Key("tray-menu-shell")).Fill().Radius(8).Background(shellBg).
 		Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).
-		Padding(trayMenuPadding).Clip().Children(func() {
+		Padding(trayMenuPadding).Clip()
+	if p := hostEnterProgress(shell, v.playEnter, hostPopoverSpring, &v.enterStarted); p < 0.999 {
+		scale := 0.975 + 0.025*p
+		shell.Opacity(p).Translate(0, 6*(1-p)).Scale(scale, scale)
+	}
+	shell.Children(func() {
 		renderRows := func() {
 			for i, entry := range v.entries {
 				v.renderEntry(c, pal, i, entry)
@@ -460,22 +470,25 @@ func (v *trayMenuView) renderEntry(c *ui.Context, pal pureui.Palette, idx int, e
 		return
 	}
 
-	row := ui.Row(c.Key(fmt.Sprintf("tray-row-%d", idx))).Height(trayMenuRowHeight).FillWidth().
-		Padding(0, 8).Gap(8).Radius(6).AlignItems(ui.Center).Transition(pureui.HoverTransition)
+	row := ui.Box(c.Key(fmt.Sprintf("tray-row-%d", idx))).Height(trayMenuRowHeight).FillWidth().
+		Radius(6).Transition(hostHoverTransition)
 
-	bg := ui.Transparent
-	if !entry.Disabled && (row.Hovered() || v.selected == idx) {
-		if entry.Accent {
-			bg = pal.AccentSoft
-		} else {
-			bg = pal.CardHover
-		}
+	if !entry.Disabled && row.Hovered() {
+		v.selected = idx
 	}
-	row.Background(bg)
+	active := !entry.Disabled && v.selected == idx
+	row.Background(ui.Transparent)
 
 	if !entry.Disabled && row.Clicked() {
 		v.activate(idx)
 		return
+	}
+
+	selBg := pal.CardHover
+	if entry.Accent {
+		selBg = pal.AccentSoft
+	} else if pal.Vibrant && !pal.Dark {
+		selBg = pal.ControlBg
 	}
 
 	labelCol := pal.Text
@@ -493,18 +506,28 @@ func (v *trayMenuView) renderEntry(c *ui.Context, pal pureui.Palette, idx int, e
 	}
 
 	row.Children(func() {
-		ui.Box(c).Size(16, 16).Center().Shrink(0).Children(func() {
-			if entry.Checkbox && entry.Checked {
-				ui.Icon(c, pureui.IconCheck).Size(13, 13).TextColor(checkCol)
-			} else if entry.Accent && !entry.Disabled {
-				ui.Box(c).Size(6, 6).Radius(3).Background(pal.Accent)
+		if active {
+			ui.Box(c.Key("tray-sel-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+				Radius(6).Background(selBg).Border(1, pal.Border).
+				InsetShadow(0, 1, 0, 0, pal.Specular).PassThrough().
+				Transition(ui.ElementTransition{Match: trayMenuSelBg{}, Animation: &hostSelectionSpring})
+		}
+		ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+			Padding(0, 8).Gap(8).AlignItems(ui.Center).PassThrough().Children(func() {
+			ui.Box(c).Size(16, 16).Center().Shrink(0).Children(func() {
+				if entry.Checkbox && entry.Checked {
+					ui.Icon(c, pureui.IconCheck).Size(13, 13).TextColor(checkCol)
+				} else if entry.Accent && !entry.Disabled {
+					ui.Box(c).Size(6, 6).Radius(3).Background(pal.Accent).
+						Shadow(0, 0, 6, 0, pal.Accent.Alpha(0.35))
+				}
+			})
+			ui.Text(c, entry.Label).FontSize(12.5).FontWeight(weight).SingleLine().
+				TextColor(labelCol).Grow(1).MinWidth(0)
+			if entry.Accelerator != "" {
+				ui.Text(c, entry.Accelerator).FontSize(11).SingleLine().
+					TextColor(pal.TextMuted).Shrink(0)
 			}
 		})
-		ui.Text(c, entry.Label).FontSize(12.5).FontWeight(weight).SingleLine().
-			TextColor(labelCol).Grow(1).MinWidth(0)
-		if entry.Accelerator != "" {
-			ui.Text(c, entry.Accelerator).FontSize(11).SingleLine().
-				TextColor(pal.TextMuted).Shrink(0)
-		}
 	})
 }
