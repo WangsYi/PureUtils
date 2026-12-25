@@ -114,6 +114,11 @@ var texts = map[string]map[string]string{
 		"animNextFrame":     "下一帧",
 		"startSlideshow":    "开始幻灯片",
 		"stopSlideshow":     "停止幻灯片",
+		"openWith":          "打开方式",
+		"filmstrip":         "胶片缩略图",
+		"zoomSlider":        "缩放滑块",
+		"more":              "更多",
+		"exitFullscreen":    "退出全屏",
 	},
 	"en-US": {
 		"open":              "Open image",
@@ -226,6 +231,11 @@ var texts = map[string]map[string]string{
 		"animNextFrame":     "Next frame",
 		"startSlideshow":    "Start slideshow",
 		"stopSlideshow":     "Stop slideshow",
+		"openWith":          "Open with",
+		"filmstrip":         "Filmstrip",
+		"zoomSlider":        "Zoom slider",
+		"more":              "More",
+		"exitFullscreen":    "Exit fullscreen",
 	},
 }
 

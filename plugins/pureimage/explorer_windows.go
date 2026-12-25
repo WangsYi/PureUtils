@@ -19,6 +19,7 @@ import (
 	"github.com/go-ole/go-ole/oleutil"
 
 	"pureutils/pkg/purekit/i18n"
+	pureui "pureutils/pkg/purekit/ui"
 )
 
 const (
@@ -604,17 +605,20 @@ func (m *spaceHookManager) showWindow() {
 	x, y := spacePreviewPosition(w, h)
 	if m.win == nil || m.win.IsDestroyed() {
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:        i18n.S("PureImage 预览", "PureImage Preview"),
-			Width:        w,
-			Height:       h,
-			X:            x,
-			Y:            y,
-			Hidden:       true,
-			Frameless:    true,
-			AlwaysOnTop:  true,
-			SkipTaskbar:  true,
-			CornerRadius: 10,
-			Content:      ui.View(m.view),
+			Title:           i18n.S("PureImage 预览", "PureImage Preview"),
+			Width:           w,
+			Height:          h,
+			X:               x,
+			Y:               y,
+			Hidden:          true,
+			Frameless:       true,
+			Transparent:     true,
+			Vibrancy:        mygo.VibrancyMica,
+			BackgroundColor: "#00000000",
+			AlwaysOnTop:     true,
+			SkipTaskbar:     true,
+			CornerRadius:    8,
+			Content:         ui.View(m.view),
 		})
 		_ = win.SetIcon(viewerIconPNG)
 		win.OnClosed(func() {
@@ -643,34 +647,39 @@ func (m *spaceHookManager) showWindow() {
 }
 
 func (m *spaceHookManager) view(c *ui.Context) {
-	c.SetTheme(ui.DarkTheme())
+	pal := pureui.ApplyTheme(c)
 	if c.Shortcut(0, ui.KeyEscape) {
 		m.Hide()
 		return
 	}
-	ui.Box(c).Fill().Background(ui.Hex("#16181D")).Border(1, ui.RGBA(255, 255, 255, 0.14)).Radius(10).Clip().Children(func() {
+	shellBg := pal.BgElevated
+	if pal.Vibrant {
+		shellBg = ui.Transparent
+	}
+	ui.Box(c).Fill().Background(shellBg).Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Radius(8).Clip().Children(func() {
 		if m.bmp != nil {
 			ui.Image(c, m.bmp).Fit(ui.Contain).Fill()
 		} else if m.loading {
 			ui.Column(c).Fill().Center().Children(func() {
-				ui.Text(c, i18n.S("加载中...", "Loading...")).FontSize(13).TextColor(ui.RGB(156, 163, 175))
+				ui.Text(c, i18n.S("加载中...", "Loading...")).FontSize(13).TextColor(pal.TextMuted)
 			})
 		}
 	})
 	if m.curPath != "" {
+		cc := chromeColorsFor(pal)
 		ui.Overlay(c, func() {
 			ui.Box(c).
 				Absolute().Left(12).Top(12).
 				Padding(6, 10).
-				Background(ui.RGBA(18, 20, 26, 0.84)).
-				Border(1, ui.RGBA(255, 255, 255, 0.14)).
+				Material(pureui.HudGlass(cc.menuBg)).
+				Border(1, cc.menuBorder).
 				Radius(6).
 				Children(func() {
 					label := filepath.Base(m.curPath)
 					if m.srcW > 0 && m.srcH > 0 {
 						label = fmt.Sprintf("%s · %d×%d", label, m.srcW, m.srcH)
 					}
-					ui.Text(c, label).FontSize(12).TextColor(ui.RGB(243, 244, 246))
+					ui.Text(c, label).FontSize(12).TextColor(cc.text)
 				})
 		})
 	}

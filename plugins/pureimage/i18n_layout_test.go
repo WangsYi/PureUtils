@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo/ui"
@@ -114,38 +115,61 @@ func TestEnglishPureImageLayout(t *testing.T) {
 
 	const winW, winH = 1000, 680
 	tt := ui.NewTester(v.View, winW, winH)
-	tt.SetDark(true)
-	tt.Frame()
-	checkEnglishImageView(t, tt, winW, "pureimage_empty")
-	tt.SetDark(false)
-	tt.Frame()
-	checkEnglishImageView(t, tt, winW, "")
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		if vibrant {
+			checkEnglishImageView(t, tt, winW, "pureimage_empty")
+		} else {
+			checkEnglishImageView(t, tt, winW, "")
+		}
+		tt.SetDark(false)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		checkEnglishImageView(t, tt, winW, "")
+	}
 
 	v.Open(jpgPath)
 	v.showHUD()
-	tt.SetDark(true)
-	tt.Frame()
-	checkEnglishImageView(t, tt, winW, "pureimage_loaded_hud")
-	tt.SetDark(false)
-	tt.Frame()
-	checkEnglishImageView(t, tt, winW, "")
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		if vibrant {
+			checkEnglishImageView(t, tt, winW, "pureimage_loaded_hud")
+		} else {
+			checkEnglishImageView(t, tt, winW, "")
+		}
+		tt.SetDark(false)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		checkEnglishImageView(t, tt, winW, "")
+	}
 
+	tt.SetVibrancy(true)
 	v.settingsOpen = true
 	v.sortOpen = false
 	tt.SetDark(true)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkEnglishImageView(t, tt, winW, "pureimage_settings_popover")
 	tt.SetDark(false)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkEnglishImageView(t, tt, winW, "")
 
 	v.settingsOpen = false
 	v.sortOpen = true
 	tt.SetDark(true)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkEnglishImageView(t, tt, winW, "pureimage_sort_popover")
 	tt.SetDark(false)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkEnglishImageView(t, tt, winW, "")
 }
 
@@ -180,19 +204,31 @@ func TestChinesePureImageLayout(t *testing.T) {
 	tt := ui.NewTester(v.View, winW, winH)
 	v.Open(jpgPath)
 	v.showHUD()
-	tt.SetDark(true)
-	tt.Frame()
-	checkLayoutBounds(t, tt, winW, "pureimage_loaded_hud_zh", false)
-	tt.SetDark(false)
-	tt.Frame()
-	checkLayoutBounds(t, tt, winW, "", false)
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		if vibrant {
+			checkLayoutBounds(t, tt, winW, "pureimage_loaded_hud_zh", false)
+		} else {
+			checkLayoutBounds(t, tt, winW, "", false)
+		}
+		tt.SetDark(false)
+		tt.Frame()
+		tt.Advance(500 * time.Millisecond)
+		checkLayoutBounds(t, tt, winW, "", false)
+	}
 
+	tt.SetVibrancy(true)
 	v.settingsOpen = true
 	v.sortOpen = false
 	tt.SetDark(true)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkLayoutBounds(t, tt, winW, "pureimage_settings_popover_zh", false)
 	tt.SetDark(false)
 	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	checkLayoutBounds(t, tt, winW, "", false)
 }

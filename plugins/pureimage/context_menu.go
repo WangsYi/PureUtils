@@ -20,7 +20,7 @@ import (
 )
 
 func (v *Viewer) buildContextMenu(m *ui.Menu) {
-	if v.settingsOpen || v.sortOpen {
+	if v.anyMenuOpen() {
 		v.closeMenus()
 	}
 	lang := v.prefs.Language
@@ -367,6 +367,7 @@ func (v *Viewer) first() {
 	if len(v.items) <= 1 || v.idx == 0 {
 		return
 	}
+	v.motion.pendingNavDir = -1
 	v.idx = 0
 	v.loadCurrent()
 	v.showHUD()
@@ -376,6 +377,7 @@ func (v *Viewer) last() {
 	if len(v.items) <= 1 || v.idx == len(v.items)-1 {
 		return
 	}
+	v.motion.pendingNavDir = 1
 	v.idx = len(v.items) - 1
 	v.loadCurrent()
 	v.showHUD()
@@ -394,6 +396,7 @@ func (v *Viewer) setZoom(scale float32) {
 
 func (v *Viewer) rotateCCW() {
 	v.userRotate = (v.userRotate + 270) % 360
+	v.pendingRotAnimDeg = -90
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
@@ -404,6 +407,7 @@ func (v *Viewer) rotateCCW() {
 
 func (v *Viewer) rotate180() {
 	v.userRotate = (v.userRotate + 180) % 360
+	v.pendingRotAnimDeg = 180
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}

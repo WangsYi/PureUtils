@@ -125,6 +125,19 @@ type Viewer struct {
 	checkerW   int
 	checkerH   int
 
+	ambientBmp      *ui.Bitmap
+	ambientGen      int64
+	ambientBuiltGen int64
+	ambientDark     bool
+
+	motion            viewerMotion
+	pendingRotAnimDeg float32
+
+	filmstripOpen    bool
+	filmstripMu      sync.Mutex
+	filmstripThumbs  map[string]*ui.Bitmap
+	filmstripLoading map[string]bool
+
 	hudVisible   bool
 	hudTimer     *time.Timer
 	lastActivity time.Time
@@ -133,11 +146,19 @@ type Viewer struct {
 
 	settingsOpen   bool
 	sortOpen       bool
+	zoomMenuOpen   bool
+	openWithOpen   bool
 	menuOpenedAt   time.Time
 	settingsAnchor ui.Rect
 	sortAnchor     ui.Rect
+	zoomAnchor     ui.Rect
+	openWithAnchor ui.Rect
 	menuSub        string
 	menuSubY       float32
+
+	topBarRect     ui.Rect
+	zoomSliderRect ui.Rect
+	sliderDragging bool
 
 	animFrames  []*ui.Bitmap
 	animDelays  []time.Duration
@@ -278,6 +299,8 @@ func (v *Viewer) OpenImage(title string, img image.Image) {
 	v.off = ui.Point{}
 	v.resetPan()
 	v.wheelNavAccum = 0
+	v.bumpAmbientGen()
+	v.resetMotionForNewImage(false)
 	v.updateInfo()
 
 	if !v.cb.Headless {
@@ -388,6 +411,10 @@ func (v *Viewer) finishCloakedReveal(gen int64) {
 
 func (v *Viewer) clearStaleVisual() {
 	v.stopAnimation()
+	v.releaseAmbientBackdrop()
+	v.releaseTransition()
+	v.sliderDragging = false
+	v.pendingRotAnimDeg = 0
 	if v.bmp != nil {
 		v.bmp.ReleasePixels()
 		v.bmp = nil
@@ -433,20 +460,23 @@ func (v *Viewer) ensureWindow() {
 	}
 
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     "PureImage",
-		Width:     1280,
-		Height:    800,
-		MinWidth:  640,
-		MinHeight: 460,
-		Hidden:    true,
-		StateKey:  "viewer",
-		Content:   ui.View(v.View),
+		Title:           "PureImage",
+		Width:           1280,
+		Height:          800,
+		MinWidth:        640,
+		MinHeight:       460,
+		Hidden:          true,
+		StateKey:        "viewer",
+		Vibrancy:        mygo.VibrancyMica,
+		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarHeight:  int(topBarMinH),
+		BackgroundColor: "light-dark(#f5f5f7, #141416)",
+		Content:         ui.View(v.View),
 	})
 	applyViewerTaskbarIdentity(win.NativeHandle(), viewerIconPNG)
 	_ = win.SetIcon(viewerIconPNG)
 	v.win = win
 	v.winVisible = true
-	applyDarkTitleBar(win.NativeHandle())
 
 	if v.path != "" {
 		win.SetTitle("PureImage — " + filepath.Base(v.path))
@@ -480,6 +510,11 @@ func (v *Viewer) ensureWindow() {
 		}
 		v.clearPreload()
 		v.releaseChecker()
+		v.releaseAmbientBackdrop()
+		v.releaseTransition()
+		v.clearFilmstrip()
+		v.filmstripOpen = false
+		v.sliderDragging = false
 		v.alwaysOnTop = false
 		v.fullscreen = false
 		v.winVisible = false
@@ -513,6 +548,12 @@ func (v *Viewer) hideWindow() {
 	}
 	v.clearPreload()
 	v.releaseChecker()
+	v.releaseAmbientBackdrop()
+	v.releaseTransition()
+	v.clearFilmstrip()
+	v.filmstripOpen = false
+	v.sliderDragging = false
+	v.pendingRotAnimDeg = 0
 	if v.bmp != nil {
 		v.bmp.ReleasePixels()
 		v.bmp = nil
@@ -532,6 +573,8 @@ func (v *Viewer) hideWindow() {
 	v.fullLoad = false
 	v.settingsOpen = false
 	v.sortOpen = false
+	v.zoomMenuOpen = false
+	v.openWithOpen = false
 	v.menuSub = ""
 	v.openStartedAt = time.Time{}
 	v.resetPan()
@@ -632,14 +675,17 @@ func (v *Viewer) ToggleQuickPreview() {
 		}
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:        i18n.S("PureImage 预览", "PureImage Preview"),
-		Width:        w,
-		Height:       h,
-		Frameless:    true,
-		AlwaysOnTop:  true,
-		SkipTaskbar:  true,
-		CornerRadius: 10,
-		Content:      ui.View(v.previewView),
+		Title:           i18n.S("PureImage 预览", "PureImage Preview"),
+		Width:           w,
+		Height:          h,
+		Frameless:       true,
+		Transparent:     true,
+		Vibrancy:        mygo.VibrancyMica,
+		BackgroundColor: "#00000000",
+		AlwaysOnTop:     true,
+		SkipTaskbar:     true,
+		CornerRadius:    8,
+		Content:         ui.View(v.previewView),
 	})
 	_ = win.SetIcon(viewerIconPNG)
 	win.OnClosed(func() {
@@ -670,32 +716,36 @@ func (v *Viewer) QuickPreviewPath(path string) {
 }
 
 func (v *Viewer) previewView(c *ui.Context) {
-	c.SetTheme(ui.DarkTheme())
-	t := c.Theme()
+	pal := pureui.ApplyTheme(c)
 	if c.Shortcut(0, ui.KeyEscape) {
 		v.ToggleQuickPreview()
 		return
 	}
-	ui.Box(c).Fill().Background(ui.Hex("#16181D")).Border(1, ui.RGBA(255, 255, 255, 0.14)).Radius(10).Clip().Children(func() {
+	shellBg := pal.BgElevated
+	if pal.Vibrant {
+		shellBg = ui.Transparent
+	}
+	ui.Box(c).Fill().Background(shellBg).Border(1, pal.BorderStrong).InsetShadow(0, 1, 0, 0, pal.Specular).Radius(8).Clip().Children(func() {
 		if v.bmp == nil {
-			ui.Text(c, tr(v.prefs.Language, "open")).FontSize(14).TextColor(t.TextMuted).Center()
+			ui.Text(c, tr(v.prefs.Language, "open")).FontSize(14).TextColor(pal.TextMuted).Center()
 			return
 		}
 		ui.Image(c, v.bmp).Fit(ui.Contain).Fill()
 	})
 	title := v.displayLabel()
 	if title != "" {
+		cc := chromeColorsFor(pal)
 		ui.Overlay(c, func() {
 			ui.Box(c).
 				Absolute().Left(12).Top(12).
 				Padding(6, 10).
-				Background(ui.RGBA(18, 20, 26, 0.84)).
-				Border(1, ui.RGBA(255, 255, 255, 0.14)).
+				Material(pureui.HudGlass(cc.menuBg)).
+				Border(1, cc.menuBorder).
 				Radius(6).
 				Children(func() {
 					ui.Text(c, title+" · "+fmt.Sprintf("%d×%d", v.srcW, v.srcH)+tr(v.prefs.Language, "previewLevel")).
 						FontSize(12).
-						TextColor(ui.RGB(243, 244, 246))
+						TextColor(cc.text)
 				})
 		})
 	}
@@ -762,6 +812,9 @@ func (v *Viewer) Shutdown() {
 	}
 	v.clearPreload()
 	v.releaseChecker()
+	v.releaseAmbientBackdrop()
+	v.releaseTransition()
+	v.clearFilmstrip()
 	if v.previewWin != nil {
 		v.previewWin.Close()
 		v.previewWin = nil
@@ -879,6 +932,7 @@ func (v *Viewer) OpenPath(path string) {
 	sameOpen := v.path != "" && strings.EqualFold(filepath.Clean(v.path), filepath.Clean(abs))
 	if !sameOpen {
 		v.clearStaleVisual()
+		v.clearFilmstrip()
 	}
 
 	// Fast non-blocking path for GUI file opens: avoid synchronous os.Stat, IsAPNGPath,
@@ -1161,8 +1215,13 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 		return
 	}
 	oldBmp := v.bmp
-	v.bmp = bmp
+	oldW, oldH := v.srcW, v.srcH
+	capturedTrans := false
 	if oldBmp != nil && oldBmp != bmp {
+		capturedTrans = v.captureNavTransition(oldBmp, oldW, oldH)
+	}
+	v.bmp = bmp
+	if oldBmp != nil && oldBmp != bmp && !capturedTrans {
 		oldBmp.ReleasePixels()
 	}
 	v.currentImg = raw
@@ -1176,6 +1235,12 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 	v.zoom = 0
 	v.off = ui.Point{}
 	v.resetPan()
+	v.bumpAmbientGen()
+	v.resetMotionForNewImage(capturedTrans)
+	if v.pendingRotAnimDeg != 0 {
+		v.triggerRotateAnim(v.pendingRotAnimDeg)
+		v.pendingRotAnimDeg = 0
+	}
 	v.hudVisible = true
 	v.updateInfo()
 	if v.win != nil {
@@ -1245,6 +1310,12 @@ func (v *Viewer) applyAnimation(path string, seq int64, frames []*ui.Bitmap, fir
 	v.zoom = 0
 	v.off = ui.Point{}
 	v.resetPan()
+	v.bumpAmbientGen()
+	v.resetMotionForNewImage(false)
+	if v.pendingRotAnimDeg != 0 {
+		v.triggerRotateAnim(v.pendingRotAnimDeg)
+		v.pendingRotAnimDeg = 0
+	}
 	v.hudVisible = true
 	if !v.cb.Headless {
 		v.startAnimation()
@@ -1427,6 +1498,7 @@ func (v *Viewer) prev() {
 	if len(v.items) == 0 {
 		return
 	}
+	v.motion.pendingNavDir = -1
 	v.idx = (v.idx - 1 + len(v.items)) % len(v.items)
 	v.loadCurrent()
 	v.showHUD()
@@ -1437,6 +1509,7 @@ func (v *Viewer) next() {
 	if len(v.items) == 0 {
 		return
 	}
+	v.motion.pendingNavDir = 1
 	v.idx = (v.idx + 1) % len(v.items)
 	v.loadCurrent()
 	v.showHUD()
@@ -1663,7 +1736,7 @@ func (v *Viewer) toggleDoubleClickZoom(x, y float32) {
 }
 
 func (v *Viewer) handleWheelEvent(x, y float32, ev ui.InputEvent) bool {
-	if v.bmp == nil || v.settingsOpen || v.sortOpen {
+	if v.bmp == nil || v.anyMenuOpen() {
 		return false
 	}
 	switch ev.Kind {
@@ -1731,6 +1804,24 @@ func (v *Viewer) handleWheelEvent(x, y float32, ev ui.InputEvent) bool {
 }
 
 func (v *Viewer) handleCanvasInput(ev ui.InputEvent) bool {
+	if v.sliderDragging {
+		switch ev.Kind {
+		case ui.InputPointerMove:
+			w := v.zoomSliderRect.W
+			if w <= 0 {
+				w = zoomSliderW
+			}
+			pos := v.sliderPosFromLocalX(ev.X-v.zoomSliderRect.X, w)
+			v.setZoomFromSlider(sliderPosToZoom(pos))
+			return true
+		case ui.InputPointerUp:
+			if ev.Button == 0 {
+				v.sliderDragging = false
+				v.showHUD()
+				return true
+			}
+		}
+	}
 	switch ev.Kind {
 	case ui.InputScroll, ui.InputZoom:
 		return v.handleWheelEvent(ev.X, ev.Y, ev)
@@ -1738,7 +1829,7 @@ func (v *Viewer) handleCanvasInput(ev ui.InputEvent) bool {
 		if ev.Button != 0 {
 			return false
 		}
-		if v.settingsOpen || v.sortOpen {
+		if v.anyMenuOpen() {
 			v.closeMenus()
 			return true
 		}
@@ -1795,6 +1886,7 @@ func (v *Viewer) handleToolbarInput(ev ui.InputEvent) bool {
 
 func (v *Viewer) rotate() {
 	v.userRotate = (v.userRotate + 90) % 360
+	v.pendingRotAnimDeg = 90
 	v.fit = true
 	v.zoom = 0
 	v.off = ui.Point{}
@@ -1824,6 +1916,12 @@ func (v *Viewer) reloadTransformed() {
 		v.bmp = ui.NewBitmap(img)
 		v.srcW, v.srcH = b.Dx(), b.Dy()
 		v.previewW = v.srcW
+		v.bumpAmbientGen()
+		v.resetMotionForNewImage(false)
+		if v.pendingRotAnimDeg != 0 {
+			v.triggerRotateAnim(v.pendingRotAnimDeg)
+			v.pendingRotAnimDeg = 0
+		}
 		v.updateInfo()
 		if v.win != nil {
 			v.win.Invalidate()
@@ -1979,12 +2077,13 @@ func (v *Viewer) detailsLines() []string {
 
 // ---------- UI ----------
 
-// View renders the FreeImage viewer UI inside c. Exported for testing and embedding.
+// View renders the PureImage Microsoft Photos-inspired viewer UI inside c.
+// Exported for testing and embedding.
 func (v *Viewer) View(c *ui.Context) {
 	if v.closed.Load() {
 		return
 	}
-	c.SetTheme(ui.DarkTheme())
+	pal := pureui.ApplyTheme(c)
 	v.viewW, v.viewH = c.Size()
 
 	v.frameCursorOK = false
@@ -1999,7 +2098,7 @@ func (v *Viewer) View(c *ui.Context) {
 
 	v.handleKeys(c)
 
-	if (v.settingsOpen || v.sortOpen) && !v.cb.Headless && v.win != nil && v.frameMouseDown && time.Since(v.menuOpenedAt) > 150*time.Millisecond {
+	if v.anyMenuOpen() && !v.cb.Headless && v.win != nil && v.frameMouseDown && time.Since(v.menuOpenedAt) > 150*time.Millisecond {
 		if v.frameCursorOK && !v.menuContains(v.frameCursor.X, v.frameCursor.Y) {
 			v.closeMenus()
 		}
@@ -2011,47 +2110,29 @@ func (v *Viewer) View(c *ui.Context) {
 		v.updateInfo()
 	}
 
-	root := ui.Box(c.Key("viewer-root")).Fill().Background(ui.Hex("#16181D")).Center().Clip().
+	v.stepMotion(c)
+
+	rootBg := pal.Bg
+	if pal.Vibrant {
+		rootBg = ui.Transparent
+	}
+	root := ui.Box(c.Key("viewer-root")).Fill().Background(rootBg).Center().Clip().
 		ContextMenu(v.buildContextMenu).
-		HandleInput(v.handleCanvasInput)
+		HandleInput(v.handleCanvasInput).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			v.paintCanvas(p, r, pal)
+		})
 	if v.panning && v.panMoved {
 		root = root.Cursor(ui.CursorGrabbing)
-	}
-	if v.bmp != nil && v.prefs.Checkerboard && v.hasAlpha {
-		root = root.Draw(func(p *ui.Painter, r ui.Rect) {
-			dw, dh := v.displayDims()
-			z := v.currentZoom()
-			iw, ih := float32(dw)*z, float32(dh)*z
-			x0 := (r.W-iw)/2 + v.off.X
-			y0 := (r.H-ih)/2 + v.off.Y
-			w, h := int(iw), int(ih)
-			if w <= 0 || h <= 0 {
-				return
-			}
-			cw, ch := min(w, int(v.viewW)), min(h, int(v.viewH))
-			if cw <= 0 || ch <= 0 {
-				return
-			}
-			if v.checkerBmp == nil || v.checkerW != cw || v.checkerH != ch {
-				if v.checkerBmp != nil {
-					v.checkerBmp.ReleasePixels()
-				}
-				v.checkerBmp = checkerBitmap(cw, ch)
-				v.checkerW, v.checkerH = cw, ch
-			}
-			p.Image(v.checkerBmp, ui.Rect{X: x0, Y: y0, W: iw, H: ih}, ui.FillBox)
-		})
 	}
 	root.Children(func() {
 		if v.bmp == nil {
 			if v.loading {
-				v.drawLoading(c)
+				v.drawLoading(c, pal)
 			} else {
-				v.drawEmpty(c)
+				v.drawEmpty(c, pal)
 			}
-			return
 		}
-		v.drawImage(c, v.currentZoom())
 	})
 
 	if x, y, ok := root.PointerPosition(); ok {
@@ -2067,17 +2148,30 @@ func (v *Viewer) View(c *ui.Context) {
 		v.pointerKnown = true
 	}
 
-	if v.bmp != nil && v.hudVisible && !v.settingsOpen && !v.sortOpen {
-		v.drawHUD(c)
-		v.drawToolbar(c)
+	if v.bmp == nil {
+		v.drawEmptyTitleBar(c, pal)
+	} else {
+		hudAlpha := v.motion.hudOpacity
+		v.drawTopBar(c, pal, hudAlpha)
+		v.drawNavArrows(c, pal, hudAlpha)
+		v.drawDetailsCard(c, pal, hudAlpha)
+		v.drawFilmstrip(c, pal, hudAlpha)
+		v.drawBottomBar(c, pal, hudAlpha)
 	}
+
 	if v.settingsOpen {
-		v.drawSettings(c)
+		v.drawSettings(c, pal)
 	}
 	if v.sortOpen {
-		v.drawSort(c)
+		v.drawSort(c, pal)
 	}
-	v.drawToast(c)
+	if v.zoomMenuOpen {
+		v.drawZoomMenu(c, pal)
+	}
+	if v.openWithOpen {
+		v.drawOpenWithMenu(c, pal)
+	}
+	v.drawToast(c, pal)
 	if !v.cb.Headless && v.revealPending {
 		v.revealPending = false
 		gen := v.revealGen
@@ -2122,133 +2216,93 @@ func checkerBitmap(w, h int) *ui.Bitmap {
 	return ui.NewBitmap(img)
 }
 
-func (v *Viewer) drawImage(c *ui.Context, z float32) {
-	iw, ih := float32(v.srcW)*z, float32(v.srcH)*z
-	ui.Image(c, v.bmp).
-		Absolute().
-		Left((v.viewW-iw)/2 + v.off.X).
-		Top((v.viewH-ih)/2 + v.off.Y).
-		Size(iw, ih).
-		PassThrough()
-}
-
-func (v *Viewer) drawLoading(c *ui.Context) {
+func (v *Viewer) drawLoading(c *ui.Context, pal pureui.Palette) {
 	label := i18n.S("正在加载...", "Loading...")
 	if name := v.displayLabel(); name != "" {
 		label = name + " · " + label
 	}
 	ui.Column(c).Fill().Center().Children(func() {
-		ui.Text(c, label).FontSize(13).TextColor(ui.RGB(156, 163, 175))
+		ui.Text(c, label).FontSize(13).TextColor(pal.TextMuted)
 	})
 }
 
-func (v *Viewer) drawEmpty(c *ui.Context) {
+func (v *Viewer) drawEmpty(c *ui.Context, pal pureui.Palette) {
 	lang := v.prefs.Language
 	ui.Column(c).Fill().Center().Gap(12).Children(func() {
 		ui.Box(c).Size(56, 56).Radius(28).
-			Background(ui.RGBA(59, 130, 246, 0.16)).
-			Border(1, ui.RGBA(96, 165, 250, 0.42)).
+			Background(pal.AccentSoft).
+			Border(1, pal.AccentBorder).
 			Center().Children(func() {
-			ui.Icon(c, iconOpenFile).Size(26, 26).TextColor(ui.Hex("#60A5FA"))
+			ui.Icon(c, iconOpenFile).Size(26, 26).TextColor(pal.Accent)
 		})
-		ui.Text(c, "PureImage").FontSize(30).FontWeight(700).TextColor(ui.Hex("#F3F4F6"))
-		ui.Text(c, tr(lang, "emptyHint")).FontSize(13).TextColor(ui.Hex("#8B92A5"))
+		ui.Text(c, "PureImage").FontSize(28).FontWeight(700).SingleLine().TextColor(pal.Text)
+		ui.Text(c, tr(lang, "emptyHint")).FontSize(13).SingleLine().TextColor(pal.TextSecondary)
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			v.emptyButton(c, "emptyOpen", iconOpenFile, tr(lang, "open"), v.openDialog)
-			v.emptyIconButton(c, "emptyFolder", iconFolder, tr(lang, "openFolder"), v.openFolderDialog)
-			v.emptyIconButton(c, "emptySettings", iconSettings, tr(lang, "settings"), func() {
+			v.emptyButton(c, pal, "emptyOpen", iconOpenFile, tr(lang, "open"), v.openDialog)
+			v.emptyIconButton(c, pal, "emptyFolder", iconFolder, tr(lang, "openFolder"), v.openFolderDialog)
+			v.emptyIconButton(c, pal, "emptySettings", iconSettings, tr(lang, "settings"), func() {
 				v.settingsOpen = true
+				v.sortOpen = false
+				v.zoomMenuOpen = false
+				v.openWithOpen = false
 				v.menuOpenedAt = time.Now()
 				v.menuSub = ""
 			})
 		})
-		ui.Text(c, tr(lang, "shortcutHint")).FontSize(11).TextColor(ui.Hex("#6B7280"))
+		ui.Text(c, tr(lang, "shortcutHint")).FontSize(11).SingleLine().TextColor(pal.TextMuted)
 	})
 }
 
-func (v *Viewer) emptyButton(c *ui.Context, key string, icon *ui.SVG, label string, fn func()) {
+func (v *Viewer) emptyButton(c *ui.Context, pal pureui.Palette, key string, icon *ui.SVG, label string, fn func()) {
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(32).
 		Padding(0, 14).
 		Gap(6).
 		Radius(8).
 		AlignItems(ui.Center).
-		Background(ui.Hex("#1E222B")).
-		Label(label)
+		Background(pal.ControlBg).
+		Border(1, pal.BorderStrong).
+		Label(label).
+		Transition(pureui.HoverTransition)
 	if v.elemHovered(btn) {
-		btn.Background(ui.Hex("#282D39"))
+		btn.Background(pal.CardHover)
 	}
 	if v.elemPressed(btn, v.elemHovered(btn)) {
-		btn.Background(ui.Hex("#323846"))
+		btn.Background(pal.CardActive)
 	}
 	btn.Children(func() {
 		if icon != nil {
-			ui.Icon(c, icon).Size(14, 14).TextColor(ui.Hex("#F3F4F6"))
+			ui.Icon(c, icon).Size(14, 14).TextColor(pal.Text)
 		}
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(ui.Hex("#F3F4F6"))
+		ui.Text(c, label).FontSize(12).FontWeight(500).SingleLine().TextColor(pal.Text)
 	})
 	if btn.Clicked() {
 		fn()
 	}
 }
 
-func (v *Viewer) emptyIconButton(c *ui.Context, key string, icon *ui.SVG, label string, fn func()) {
+func (v *Viewer) emptyIconButton(c *ui.Context, pal pureui.Palette, key string, icon *ui.SVG, label string, fn func()) {
 	btn := ui.ButtonBase(c.Key(key)).
 		Size(32, 32).
 		Radius(8).
 		Center().
-		Background(ui.Hex("#1E222B")).
+		Background(pal.ControlBg).
+		Border(1, pal.BorderStrong).
 		Label(label).
-		Tooltip(label)
+		Tooltip(label).
+		Transition(pureui.HoverTransition)
 	if v.elemHovered(btn) {
-		btn.Background(ui.Hex("#282D39"))
+		btn.Background(pal.CardHover)
 	}
 	if v.elemPressed(btn, v.elemHovered(btn)) {
-		btn.Background(ui.Hex("#323846"))
+		btn.Background(pal.CardActive)
 	}
 	btn.Children(func() {
-		ui.Icon(c, icon).Size(15, 15).TextColor(ui.Hex("#F3F4F6"))
+		ui.Icon(c, icon).Size(15, 15).TextColor(pal.Text)
 	})
 	if btn.Clicked() {
 		fn()
 	}
-}
-
-func (v *Viewer) drawHUD(c *ui.Context) {
-	ui.Overlay(c, func() {
-		ui.Box(c).
-			Absolute().Left(12).Top(12).
-			Padding(6, 10).
-			Material(pureui.HudGlass(ui.RGBA(18, 20, 26, 0.84))).
-			Border(1, ui.RGBA(255, 255, 255, 0.14)).
-			Radius(6).
-			IgnoreInput(true).
-			Children(func() {
-				ui.Text(c, v.info).FontSize(12).TextColor(ui.RGB(245, 247, 250))
-			})
-		if v.prefs.ShowDetails {
-			lines := v.detailsLines()
-			if len(lines) > 0 {
-				ui.Column(c).
-					Absolute().Left(12).Top(46).
-					Padding(8, 10).
-					MaxWidth(480).
-					Material(pureui.HudGlass(ui.RGBA(18, 20, 26, 0.84))).
-					Border(1, ui.RGBA(255, 255, 255, 0.14)).
-					Radius(6).
-					Gap(2).
-					IgnoreInput(true).
-					Children(func() {
-						for _, line := range lines {
-							ui.Text(c, line).
-								FontSize(12).
-								LineHeight(1.45).
-								TextColor(ui.RGB(196, 201, 212))
-						}
-					})
-			}
-		}
-	})
 }
 
 func (v *Viewer) pointerIn(btn ui.Element) bool {
@@ -2271,125 +2325,15 @@ func (v *Viewer) elemPressed(btn ui.Element, hovered bool) bool {
 	return btn.Pressed() || (hovered && v.frameMouseDown)
 }
 
-func (v *Viewer) toolButton(c *ui.Context, key string, icon *ui.SVG, tip string, active, disabled bool, fn func()) ui.Element {
-	btn := ui.ButtonBase(c.Key(key)).
-		Size(28, 28).
-		Radius(7).
-		Center().
-		Label(tip).
-		Tooltip(tip).
-		Disabled(disabled)
-	fg := ui.RGB(245, 247, 250)
-	bg := ui.Transparent
-	switch {
-	case disabled:
-		fg = ui.RGBA(168, 176, 192, 0.45)
-	case active:
-		bg = ui.Hex("#3B82F6")
-		fg = ui.Hex("#FFFFFF")
-	default:
-		hovered := v.elemHovered(btn)
-		if v.elemPressed(btn, hovered) {
-			bg = ui.RGBA(255, 255, 255, 0.18)
-		} else if hovered {
-			bg = ui.RGBA(255, 255, 255, 0.12)
-		}
-	}
-	btn.Background(bg)
-	btn.Children(func() {
-		ui.Icon(c, icon).Size(15, 15).TextColor(fg)
-	})
-	if !disabled && btn.Clicked() {
-		v.showHUD()
-		fn()
-	}
-	return btn
-}
-
-func (v *Viewer) toolbarSep(c *ui.Context) {
-	ui.Box(c).Width(1).Height(18).Margin(4, 2).Background(ui.RGBA(255, 255, 255, 0.16))
-}
-
-func (v *Viewer) drawToolbar(c *ui.Context) {
-	lang := v.prefs.Language
-	hasFile := v.path != ""
-	ui.Overlay(c, func() {
-		ui.Row(c).
-			Absolute().Bottom(20).Left(0).Right(0).
-			Justify(ui.Center).
-			PassThrough().
-			Children(func() {
-				tbRow := ui.Row(c).
-					Padding(6).
-					Material(pureui.HudGlass(ui.RGBA(18, 20, 26, 0.86))).
-					Radius(12).
-					Border(1, ui.RGBA(255, 255, 255, 0.14)).
-					Gap(2).
-					AlignItems(ui.Center).
-					HandleInput(v.handleToolbarInput)
-				if !pureui.UseReducedEffects() {
-					tbRow.Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.40))
-				}
-				tbRow.Children(func() {
-						v.toolButton(c, "prev", iconPrev, tr(lang, "prev"), false, len(v.items) < 2, v.prev)
-						v.toolButton(c, "next", iconNext, tr(lang, "next"), false, len(v.items) < 2, v.next)
-						v.toolbarSep(c)
-						v.toolButton(c, "rotate", iconRotate, tr(lang, "rotate"), false, false, v.rotate)
-						v.toolButton(c, "flip", iconFlip, tr(lang, "flip"), false, false, v.flip)
-						v.toolButton(c, "fit", iconFit, tr(lang, "fit"), v.fit, false, v.fitView)
-						v.toolButton(c, "zoomOut", iconZoomOut, tr(lang, "zoomOut"), false, false, func() {
-							v.zoomBy(1 / viewerZoomStep)
-						})
-						v.toolButton(c, "zoomIn", iconZoomIn, tr(lang, "zoomIn"), false, false, func() {
-							v.zoomBy(viewerZoomStep)
-						})
-						playIcon := iconPlay
-						if v.slideshow {
-							playIcon = iconPause
-						}
-						v.toolButton(c, "slideshow", playIcon, tr(lang, "slideshow"), v.slideshow, len(v.items) < 2, v.toggleSlideshow)
-						v.toolButton(c, "details", iconInfo, tr(lang, "details"), v.prefs.ShowDetails, false, func() {
-							before := v.prefs
-							v.prefs.ShowDetails = !v.prefs.ShowDetails
-							v.applyPrefsDiff(before, true)
-						})
-						if v.canPin() {
-							v.toolButton(c, "pin", iconPin, tr(lang, "pinToScreen"), false, false, v.pinCurrent)
-						}
-						if v.canOCR() {
-							v.toolButton(c, "ocr", pureui.IconScanText, tr(lang, "extractText"), false, false, v.ocrCurrent)
-						}
-						v.toolButton(c, "delete", iconTrash, tr(lang, "delete"), false, !hasFile, v.deleteCurrent)
-						v.toolbarSep(c)
-						v.toolButton(c, "openFile", iconOpenFile, tr(lang, "open"), false, false, v.openDialog)
-						v.toolButton(c, "openFolder", iconFolder, tr(lang, "openFolder"), false, false, v.openFolderDialog)
-						sortBtn := v.toolButton(c, "sort", iconSort, tr(lang, "sort"), v.sortOpen, false, func() {
-							v.sortOpen = !v.sortOpen
-							v.settingsOpen = false
-							v.menuSub = ""
-							if v.sortOpen {
-								v.menuOpenedAt = time.Now()
-							}
-						})
-						v.sortAnchor = sortBtn.Bounds()
-						settingsBtn := v.toolButton(c, "settings", iconSettings, tr(lang, "settings"), v.settingsOpen, false, func() {
-							v.settingsOpen = !v.settingsOpen
-							v.sortOpen = false
-							v.menuSub = ""
-							if v.settingsOpen {
-								v.menuOpenedAt = time.Now()
-							}
-						})
-						v.settingsAnchor = settingsBtn.Bounds()
-					})
-				v.toolbarRect = tbRow.Bounds()
-			})
-	})
+func (v *Viewer) anyMenuOpen() bool {
+	return v.settingsOpen || v.sortOpen || v.zoomMenuOpen || v.openWithOpen
 }
 
 func (v *Viewer) closeMenus() {
 	v.settingsOpen = false
 	v.sortOpen = false
+	v.zoomMenuOpen = false
+	v.openWithOpen = false
 	v.menuSub = ""
 	v.menuOpenedAt = time.Time{}
 	v.showHUD()
@@ -2404,7 +2348,7 @@ const (
 
 func (v *Viewer) menuContains(x, y float32) bool {
 	if v.settingsOpen {
-		sx, sy := v.menuPosition(v.settingsAnchor, settingsMenuW, settingsMenuH, v.viewW/2+150)
+		sx, sy := v.menuPosition(v.settingsAnchor, settingsMenuW, settingsMenuH, 16)
 		if x >= sx && x <= sx+settingsMenuW && y >= sy && y <= sy+settingsMenuH {
 			return true
 		}
@@ -2428,8 +2372,20 @@ func (v *Viewer) menuContains(x, y float32) bool {
 		}
 	}
 	if v.sortOpen {
-		sx, sy := v.menuPosition(v.sortAnchor, sortMenuW, sortMenuH, v.viewW/2+80)
+		sx, sy := v.menuPosition(v.sortAnchor, sortMenuW, sortMenuH, 84)
 		if x >= sx && x <= sx+sortMenuW && y >= sy && y <= sy+sortMenuH {
+			return true
+		}
+	}
+	if v.zoomMenuOpen {
+		sx, sy := v.menuPosition(v.zoomAnchor, zoomMenuW, zoomMenuH, v.viewW-240)
+		if x >= sx && x <= sx+zoomMenuW && y >= sy && y <= sy+zoomMenuH {
+			return true
+		}
+	}
+	if v.openWithOpen {
+		sx, sy := v.menuPositionBelow(v.openWithAnchor, openWithMenuW, openWithMenuH, v.viewW-openWithMenuW-20)
+		if x >= sx && x <= sx+openWithMenuW && y >= sy && y <= sy+openWithMenuH {
 			return true
 		}
 	}
@@ -2448,8 +2404,14 @@ func (v *Viewer) menuPosition(anchor ui.Rect, w, h, fallbackX float32) (float32,
 	if x+w > v.viewW-8 {
 		x = v.viewW - w - 8
 	}
-	y := anchor.Y - h - 8
-	if anchor.H <= 0 {
+	var y float32
+	if anchor.H > 0 && anchor.Y < v.viewH/2 {
+		// Anchor is in the top bar: drop below cleanly.
+		y = anchor.Y + anchor.H + 6
+	} else if anchor.H > 0 {
+		// Anchor is in the bottom bar: pop above cleanly.
+		y = anchor.Y - h - 8
+	} else {
 		y = v.viewH - 76 - h
 	}
 	if y < 8 {
@@ -2461,29 +2423,32 @@ func (v *Viewer) menuPosition(anchor ui.Rect, w, h, fallbackX float32) (float32,
 	return x, y
 }
 
-func (v *Viewer) menuPanel(c *ui.Context, x, y, w float32, fn func()) {
+func (v *Viewer) menuPanel(c *ui.Context, pal pureui.Palette, x, y, w float32, fn func()) {
+	cc := chromeColorsFor(pal)
 	col := ui.Column(c).
 		Absolute().Left(x).Top(y).
 		Width(w).
 		Padding(5).
-		Background(ui.Hex("#1B1E25")).
+		Material(pureui.HudGlass(cc.menuBg)).
 		Radius(10).
-		Border(1, ui.Hex("#3B4152")).
+		Border(1, cc.menuBorder).
 		Gap(1)
 	if !pureui.UseReducedEffects() {
-		col.Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.55))
+		col.Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.36))
 	}
 	col.Children(fn)
 }
 
-func (v *Viewer) menuSep(c *ui.Context) {
-	ui.Box(c).Height(1).Margin(4, 3).Background(ui.Hex("#2A2E39"))
+func (v *Viewer) menuSep(c *ui.Context, pal pureui.Palette) {
+	cc := chromeColorsFor(pal)
+	ui.Box(c).Height(1).Margin(4, 3).Background(cc.menuSep)
 }
 
-func (v *Viewer) menuRow(c *ui.Context, label string, checked, disabled, sub bool, action func(y float32)) {
-	fg := ui.Hex("#F3F4F6")
+func (v *Viewer) menuRow(c *ui.Context, pal pureui.Palette, label string, checked, disabled, sub bool, action func(y float32)) {
+	cc := chromeColorsFor(pal)
+	fg := cc.text
 	if disabled {
-		fg = ui.Hex("#6B7280")
+		fg = cc.iconDisabled
 	}
 	btn := ui.ButtonBase(c).
 		Padding(0).
@@ -2495,23 +2460,23 @@ func (v *Viewer) menuRow(c *ui.Context, label string, checked, disabled, sub boo
 	btn.Children(func() {
 		ui.Row(c).FillWidth().Height(26).Padding(8, 0).Gap(8).AlignItems(ui.Center).Children(func() {
 			if checked {
-				ui.Icon(c, iconCheck).Size(12, 12).TextColor(ui.Hex("#60A5FA"))
+				ui.Icon(c, iconCheck).Size(12, 12).TextColor(pal.Accent)
 			} else {
 				ui.Box(c).Size(12, 12)
 			}
 			ui.Text(c, label).FontSize(12).SingleLine().TextColor(fg).Grow(1)
 			if sub {
-				ui.Icon(c, iconChevron).Size(12, 12).TextColor(ui.Hex("#8B92A5"))
+				ui.Icon(c, iconChevron).Size(12, 12).TextColor(cc.textMuted)
 			}
 		})
 	})
 	bg := ui.Transparent
 	hovered := v.elemHovered(btn)
 	if !disabled && hovered {
-		bg = ui.Hex("#232732")
+		bg = cc.menuHover
 	}
 	if !disabled && v.elemPressed(btn, hovered) {
-		bg = ui.Hex("#2A303E")
+		bg = cc.menuPressed
 	}
 	btn.Background(bg)
 	if !disabled && btn.Clicked() {
@@ -2519,38 +2484,38 @@ func (v *Viewer) menuRow(c *ui.Context, label string, checked, disabled, sub boo
 	}
 }
 
-func (v *Viewer) drawSettings(c *ui.Context) {
+func (v *Viewer) drawSettings(c *ui.Context, pal pureui.Palette) {
 	before := v.prefs
 	lang := v.prefs.Language
-	sx, sy := v.menuPosition(v.settingsAnchor, settingsMenuW, settingsMenuH, v.viewW/2+150)
-	v.menuPanel(c, sx, sy, settingsMenuW, func() {
-		v.menuRow(c, tr(lang, "recursive"), v.prefs.Recursive, false, false, func(float32) {
+	sx, sy := v.menuPosition(v.settingsAnchor, settingsMenuW, settingsMenuH, 16)
+	v.menuPanel(c, pal, sx, sy, settingsMenuW, func() {
+		v.menuRow(c, pal, tr(lang, "recursive"), v.prefs.Recursive, false, false, func(float32) {
 			v.prefs.Recursive = !v.prefs.Recursive
 			v.closeMenus()
 		})
-		v.menuRow(c, tr(lang, "wheelZoom"), v.prefs.WheelZoom, false, false, func(float32) {
+		v.menuRow(c, pal, tr(lang, "wheelZoom"), v.prefs.WheelZoom, false, false, func(float32) {
 			v.prefs.WheelZoom = !v.prefs.WheelZoom
 			v.closeMenus()
 		})
-		v.menuRow(c, tr(lang, "checkerboard"), v.prefs.Checkerboard, false, false, func(float32) {
+		v.menuRow(c, pal, tr(lang, "checkerboard"), v.prefs.Checkerboard, false, false, func(float32) {
 			v.prefs.Checkerboard = !v.prefs.Checkerboard
 			v.closeMenus()
 		})
-		v.menuRow(c, tr(lang, "showDetails"), v.prefs.ShowDetails, false, false, func(float32) {
+		v.menuRow(c, pal, tr(lang, "showDetails"), v.prefs.ShowDetails, false, false, func(float32) {
 			v.prefs.ShowDetails = !v.prefs.ShowDetails
 			v.closeMenus()
 		})
-		v.menuSep(c)
-		v.menuRow(c, tr(lang, "spacePreview"), v.prefs.SpacePreview, false, false, func(float32) {
+		v.menuSep(c, pal)
+		v.menuRow(c, pal, tr(lang, "spacePreview"), v.prefs.SpacePreview, false, false, func(float32) {
 			v.prefs.SpacePreview = !v.prefs.SpacePreview
 			v.closeMenus()
 		})
-		v.menuSep(c)
-		v.menuRow(c, tr(lang, "fileAssoc"), FileAssocRegistered(), false, false, func(float32) {
+		v.menuSep(c, pal)
+		v.menuRow(c, pal, tr(lang, "fileAssoc"), FileAssocRegistered(), false, false, func(float32) {
 			v.addFileAssoc()
 			v.closeMenus()
 		})
-		v.menuRow(c, tr(lang, "defaultApps"), false, false, false, func(float32) {
+		v.menuRow(c, pal, tr(lang, "defaultApps"), false, false, false, func(float32) {
 			if !v.cb.Headless {
 				if !FileAssocRegistered() {
 					_ = RegisterFileAssoc()
@@ -2559,34 +2524,34 @@ func (v *Viewer) drawSettings(c *ui.Context) {
 			}
 			v.closeMenus()
 		})
-		v.menuSep(c)
-		v.menuRow(c, tr(lang, "reveal")+" (E)", false, v.path == "", false, func(float32) {
+		v.menuSep(c, pal)
+		v.menuRow(c, pal, tr(lang, "reveal")+" (E)", false, v.path == "", false, func(float32) {
 			v.reveal()
 			v.closeMenus()
 		})
-		v.menuRow(c, tr(lang, "copyPath")+" (Ctrl+Shift+C)", false, v.path == "", false, func(float32) {
+		v.menuRow(c, pal, tr(lang, "copyPath")+" (Ctrl+Shift+C)", false, v.path == "", false, func(float32) {
 			v.copyPath()
 			v.closeMenus()
 		})
-		v.menuSep(c)
-		v.menuRow(c, tr(lang, "slideshowInterval"), false, false, true, func(y float32) {
+		v.menuSep(c, pal)
+		v.menuRow(c, pal, tr(lang, "slideshowInterval"), false, false, true, func(y float32) {
 			v.menuSub = "slideshow"
 			v.menuSubY = y
 		})
-		v.menuRow(c, tr(lang, "preload"), false, false, true, func(y float32) {
+		v.menuRow(c, pal, tr(lang, "preload"), false, false, true, func(y float32) {
 			v.menuSub = "preload"
 			v.menuSubY = y
 		})
 	})
 	if v.menuSub != "" {
-		v.drawSubmenu(c, sx, sy)
+		v.drawSubmenu(c, pal, sx, sy)
 	}
 	if v.prefs != before {
 		v.applyPrefsDiff(before, true)
 	}
 }
 
-func (v *Viewer) drawSubmenu(c *ui.Context, sx, sy float32) {
+func (v *Viewer) drawSubmenu(c *ui.Context, pal pureui.Palette, sx, sy float32) {
 	lang := v.prefs.Language
 	w := float32(150)
 	h := float32(116)
@@ -2605,13 +2570,13 @@ func (v *Viewer) drawSubmenu(c *ui.Context, sx, sy float32) {
 		y = 8
 	}
 	before := v.prefs
-	v.menuPanel(c, x, y, w, func() {
+	v.menuPanel(c, pal, x, y, w, func() {
 		switch v.menuSub {
 		case "slideshow":
 			for _, n := range []int{2, 4, 6, 10} {
 				n := n
 				label := i18n.F("%d 秒", "%ds", n)
-				v.menuRow(c, label, v.prefs.SlideshowSeconds == n, false, false, func(float32) {
+				v.menuRow(c, pal, label, v.prefs.SlideshowSeconds == n, false, false, func(float32) {
 					v.prefs.SlideshowSeconds = n
 					v.closeMenus()
 				})
@@ -2620,7 +2585,7 @@ func (v *Viewer) drawSubmenu(c *ui.Context, sx, sy float32) {
 			labels := []string{tr(lang, "preloadOff"), tr(lang, "preloadOne"), tr(lang, "preloadTwo"), tr(lang, "preloadThree")}
 			for n, label := range labels {
 				n := n
-				v.menuRow(c, label, v.prefs.PreloadCount == n, false, false, func(float32) {
+				v.menuRow(c, pal, label, v.prefs.PreloadCount == n, false, false, func(float32) {
 					v.prefs.PreloadCount = n
 					v.closeMenus()
 				})
@@ -2640,35 +2605,35 @@ func (v *Viewer) setSort(kind string, desc bool) {
 	v.closeMenus()
 }
 
-func (v *Viewer) drawSort(c *ui.Context) {
+func (v *Viewer) drawSort(c *ui.Context, pal pureui.Palette) {
 	lang := v.prefs.Language
-	sx, sy := v.menuPosition(v.sortAnchor, sortMenuW, sortMenuH, v.viewW/2+80)
-	v.menuPanel(c, sx, sy, sortMenuW, func() {
-		v.menuRow(c, tr(lang, "sortNameAsc"), v.prefs.Sort == "name" && !v.prefs.SortDesc, false, false, func(float32) {
+	sx, sy := v.menuPosition(v.sortAnchor, sortMenuW, sortMenuH, 84)
+	v.menuPanel(c, pal, sx, sy, sortMenuW, func() {
+		v.menuRow(c, pal, tr(lang, "sortNameAsc"), v.prefs.Sort == "name" && !v.prefs.SortDesc, false, false, func(float32) {
 			v.setSort("name", false)
 		})
-		v.menuRow(c, tr(lang, "sortNameDesc"), v.prefs.Sort == "name" && v.prefs.SortDesc, false, false, func(float32) {
+		v.menuRow(c, pal, tr(lang, "sortNameDesc"), v.prefs.Sort == "name" && v.prefs.SortDesc, false, false, func(float32) {
 			v.setSort("name", true)
 		})
-		v.menuSep(c)
-		v.menuRow(c, tr(lang, "sortModifiedAsc"), v.prefs.Sort == "modified" && !v.prefs.SortDesc, false, false, func(float32) {
+		v.menuSep(c, pal)
+		v.menuRow(c, pal, tr(lang, "sortModifiedAsc"), v.prefs.Sort == "modified" && !v.prefs.SortDesc, false, false, func(float32) {
 			v.setSort("modified", false)
 		})
-		v.menuRow(c, tr(lang, "sortModifiedDesc"), v.prefs.Sort == "modified" && v.prefs.SortDesc, false, false, func(float32) {
+		v.menuRow(c, pal, tr(lang, "sortModifiedDesc"), v.prefs.Sort == "modified" && v.prefs.SortDesc, false, false, func(float32) {
 			v.setSort("modified", true)
 		})
-		v.menuSep(c)
-		v.menuRow(c, tr(lang, "sortSizeAsc"), v.prefs.Sort == "size" && !v.prefs.SortDesc, false, false, func(float32) {
+		v.menuSep(c, pal)
+		v.menuRow(c, pal, tr(lang, "sortSizeAsc"), v.prefs.Sort == "size" && !v.prefs.SortDesc, false, false, func(float32) {
 			v.setSort("size", false)
 		})
-		v.menuRow(c, tr(lang, "sortSizeDesc"), v.prefs.Sort == "size" && v.prefs.SortDesc, false, false, func(float32) {
+		v.menuRow(c, pal, tr(lang, "sortSizeDesc"), v.prefs.Sort == "size" && v.prefs.SortDesc, false, false, func(float32) {
 			v.setSort("size", true)
 		})
-		v.menuSep(c)
-		v.menuRow(c, tr(lang, "sortRandom"), v.prefs.Sort == "random", false, false, func(float32) {
+		v.menuSep(c, pal)
+		v.menuRow(c, pal, tr(lang, "sortRandom"), v.prefs.Sort == "random", false, false, func(float32) {
 			v.setSort("random", false)
 		})
-		v.menuRow(c, tr(lang, "sortReshuffle"), false, false, false, func(float32) {
+		v.menuRow(c, pal, tr(lang, "sortReshuffle"), false, false, false, func(float32) {
 			before := v.prefs
 			v.prefs.Sort = "random"
 			v.prefs.SortDesc = false
@@ -2679,23 +2644,25 @@ func (v *Viewer) drawSort(c *ui.Context) {
 	})
 }
 
-func (v *Viewer) drawToast(c *ui.Context) {
+func (v *Viewer) drawToast(c *ui.Context, pal pureui.Palette) {
 	if v.toast == "" || time.Now().After(v.toastTill) {
 		return
 	}
+	cc := chromeColorsFor(pal)
 	ui.Overlay(c, func() {
 		ui.Row(c).
-			Absolute().Bottom(76).Left(0).Right(0).
+			Absolute().Bottom(68).Left(0).Right(0).
 			Justify(ui.Center).
 			IgnoreInput(true).
 			Children(func() {
 				ui.Text(c, v.toast).
 					Padding(8, 14).
-					Background(ui.RGBA(27, 30, 37, 0.94)).
+					Material(pureui.HudGlass(cc.menuBg)).
 					Radius(8).
-					Border(1, ui.Hex("#3B4152")).
+					Border(1, cc.menuBorder).
 					FontSize(12).
-					TextColor(ui.Hex("#F3F4F6"))
+					SingleLine().
+					TextColor(cc.text)
 			})
 	})
 }
@@ -2721,7 +2688,7 @@ func (v *Viewer) resetHUDTimer() {
 			return
 		}
 		mygo.RunOnMain(func() {
-			if !v.winVisible || time.Since(v.lastActivity) < hudDelay || v.settingsOpen || v.sortOpen {
+			if !v.winVisible || time.Since(v.lastActivity) < hudDelay || v.anyMenuOpen() || v.sliderDragging || v.filmstripOpen {
 				return
 			}
 			v.hudVisible = false
@@ -2827,16 +2794,16 @@ func (v *Viewer) handleKeys(c *ui.Context) {
 		v.copyImage()
 	}
 	if c.Shortcut(ui.Ctrl, ui.KeyComma) {
-		v.settingsOpen = !v.settingsOpen
-		v.sortOpen = false
-		v.menuSub = ""
+		open := !v.settingsOpen
+		v.closeMenus()
+		v.settingsOpen = open
 		if v.settingsOpen {
 			v.menuOpenedAt = time.Now()
 		}
 		v.showHUD()
 	}
 	if c.Shortcut(0, ui.KeyEscape) {
-		if v.settingsOpen || v.sortOpen {
+		if v.anyMenuOpen() {
 			v.closeMenus()
 		} else if v.fullscreen {
 			v.toggleFullscreen()
