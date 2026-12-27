@@ -345,6 +345,7 @@ jobs:
             'docs/index.html',
             'docs/screenshots/settings.png',
             'docs/screenshots/launcher.png',
+            'docs/screenshots/onboarding.png',
             'docs/screenshots/monitor.png'
           )
           $stageDir = Join-Path $env:RUNNER_TEMP 'pureutils-sync-stage'

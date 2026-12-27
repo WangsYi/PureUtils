@@ -57,4 +57,12 @@ func TestGenerateHostScreenshots(t *testing.T) {
 	lt.Frame()
 	lt.Advance(500 * time.Millisecond)
 	saveHostShowcasePNG(t, lt.Image(), filepath.Join("..", "..", "docs", "screenshots", "launcher.png"))
+
+	ov := newOnboardingView(a)
+	ov.step = 1 // "功能一览" (Features overview)
+	ot := ui.NewTester(ov.view, 920, 650)
+	ot.SetDark(true)
+	ot.Frame()
+	ot.Advance(500 * time.Millisecond)
+	saveHostShowcasePNG(t, ot.Image(), filepath.Join("..", "..", "docs", "screenshots", "onboarding.png"))
 }

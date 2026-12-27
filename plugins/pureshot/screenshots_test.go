@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -124,6 +125,20 @@ func TestGeneratePureShotScreenshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(out, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ocrWin := newLayoutOCRWindow(p, true)
+	ot := ui.NewTester(ocrWin.view, ocrWindowWidth, ocrWindowHeight)
+	ot.SetDark(true)
+	ot.Frame()
+	ot.Advance(500 * time.Millisecond)
+	ocrOut := filepath.Join("..", "..", "docs", "screenshots", "ocr.png")
+	var ocrBuf bytes.Buffer
+	if err := png.Encode(&ocrBuf, ot.Image()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ocrOut, ocrBuf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
