@@ -1642,13 +1642,16 @@ func (v *zipView) toolbar(c *ui.Context, pal pureui.Palette) {
 		v.toolIconButton(c, pal, pureui.IconTrash, i18n.S("删除", "Delete"), i18n.S("删除选中项 (Del)", "Delete selected items (Del)"), !v.editable() || selCount == 0, func() { v.confirmDel = true })
 		v.toolIconButton(c, pal, iconShieldCheck, i18n.S("测试", "Test"), i18n.S("测试压缩文件完整性", "Test archive integrity"), !hasArc, func() { v.plugin.startTestArchive(v.path, v.password) })
 		v.toolIconButton(c, pal, iconInfo, i18n.S("信息", "Info"), i18n.S("压缩文件信息", "Archive properties"), !hasArc, func() { v.infoOpen = true })
+		ui.Box(c).Width(1).Height(22).Margin(0, 4).Background(pal.Border)
+		v.toolIconButton(c, pal, pureui.IconSettings, i18n.S("PureZip 设置", "PureZip Settings"), i18n.S("打开 PureZip 设置", "Open PureZip Settings"), false, func() {
+			if v.plugin.host != nil {
+				v.plugin.host.OpenSettings(PluginID)
+			}
+		})
 		ui.Box(c).Grow(1)
 		if v.arc != nil {
 			ui.SearchField(c, &v.query).Bind(&v.searchHandle).Width(190).Placeholder(i18n.S("在压缩包中搜索", "Search archive")).Label(i18n.S("搜索压缩包", "Search archive")).
 				Background(pal.ControlBg).Border(1, winUICardBorder(pal)).FocusRing(false)
-		}
-		if pureui.IconButton(c, pureui.IconSettings, i18n.S("PureZip 设置", "PureZip Settings"), i18n.S("打开 PureZip 设置", "Open PureZip Settings"), false, false, pal).Clicked() {
-			if v.plugin.host != nil { v.plugin.host.OpenSettings(PluginID) }
 		}
 	})
 }

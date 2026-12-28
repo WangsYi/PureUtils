@@ -47,11 +47,21 @@ const (
 	compactTextPreviewThreshold = 26.0
 )
 
+const (
+	filterAll = iota
+	filterText
+	filterImage
+	filterFiles
+	filterLinks
+	filterStarred
+)
+
 type indexedRecord struct {
 	rec       Record
 	previewLC string
 	bodyLC    string
 	processLC string
+	hasLink   bool
 }
 
 type cachedPreview struct {
@@ -77,6 +87,7 @@ type historyView struct {
 	query       string
 	filter      int
 	allItems    []indexedRecord
+	linkIDs     map[int64]bool
 	mayHaveMore bool
 	searchGen   uint64
 	searchTimer *time.Timer
@@ -347,6 +358,12 @@ func (h *historyView) Reload() {
 		return
 	}
 	h.allItems = buildIndexedRecords(rows)
+	h.linkIDs = make(map[int64]bool, len(h.allItems))
+	for i := range h.allItems {
+		if h.allItems[i].hasLink {
+			h.linkIDs[h.allItems[i].rec.ID] = true
+		}
+	}
 	h.mayHaveMore = len(rows) >= limit
 	h.applyFilter(false)
 }
@@ -359,6 +376,7 @@ func buildIndexedRecords(rows []Record) []indexedRecord {
 			previewLC: strings.ToLower(r.Preview),
 			bodyLC:    strings.ToLower(r.Body),
 			processLC: strings.ToLower(r.SourceProcess),
+			hasLink:   recordHasLink(r),
 		}
 	}
 	return out
@@ -387,19 +405,23 @@ func (h *historyView) applyFilter(fromTyping bool) {
 	for i := range h.allItems {
 		ir := &h.allItems[i]
 		switch h.filter {
-		case 1:
+		case filterText:
 			if ir.rec.Kind != core.KindText && ir.rec.Kind != core.KindRichText {
 				continue
 			}
-		case 2:
+		case filterImage:
 			if ir.rec.Kind != core.KindImage {
 				continue
 			}
-		case 3:
+		case filterFiles:
 			if ir.rec.Kind != core.KindFiles {
 				continue
 			}
-		case 4:
+		case filterLinks:
+			if !ir.hasLink {
+				continue
+			}
+		case filterStarred:
 			if !ir.rec.Favorite {
 				continue
 			}
@@ -455,16 +477,16 @@ func (h *historyView) currentFilterParams() (*core.ClipboardKind, *bool) {
 	var kind *core.ClipboardKind
 	var favorite *bool
 	switch h.filter {
-	case 1:
+	case filterText, filterLinks:
 		k := core.KindText
 		kind = &k
-	case 2:
+	case filterImage:
 		k := core.KindImage
 		kind = &k
-	case 3:
+	case filterFiles:
 		k := core.KindFiles
 		kind = &k
-	case 4:
+	case filterStarred:
 		f := true
 		favorite = &f
 	}
@@ -498,9 +520,20 @@ func (h *historyView) scheduleDeepSearch(query string, filter int, gen uint64) {
 			}
 			var extra []Record
 			for _, it := range items {
-				if !seen[it.ID] {
-					extra = append(extra, it)
+				if seen[it.ID] {
+					continue
 				}
+				hasLink := recordHasLink(it)
+				if filter == filterLinks && !hasLink {
+					continue
+				}
+				if hasLink {
+					if h.linkIDs == nil {
+						h.linkIDs = map[int64]bool{}
+					}
+					h.linkIDs[it.ID] = true
+				}
+				extra = append(extra, it)
 			}
 			if len(extra) == 0 {
 				return
@@ -793,6 +826,7 @@ func (h *historyView) topBar(c *ui.Context, pal pureui.Palette) {
 		{i18n.S("文本", "Text"), pureui.IconFileText, pureui.IconFileText, false},
 		{i18n.S("图片", "Image"), pureui.IconImage, pureui.IconImage, false},
 		{i18n.S("文件", "Files"), pureui.IconFolder, pureui.IconFolder, false},
+		{i18n.S("链接", "Links"), pureui.IconLink, pureui.IconLink, false},
 		{i18n.S("收藏", "Starred"), pureui.IconStar, pureui.IconStarFilled, true},
 	}
 	pillCol := pal.Accent
@@ -809,7 +843,7 @@ func (h *historyView) topBar(c *ui.Context, pal pureui.Palette) {
 	}
 
 	ui.Row(c).Height(height).Padding(0, 10).Gap(6).AlignItems(ui.Center).Background(headerBg).DragWindow().Children(func() {
-		// Left: 5 borderless WinUI 3 icon filter tabs (0px outer capsule, 0px active border)
+		// Left: 6 borderless WinUI 3 icon filter tabs (0px outer capsule, 0px active border)
 		ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0).Children(func() {
 			for i, f := range filters {
 				active := h.filter == i
@@ -982,7 +1016,7 @@ func (h *historyView) searchFooter(c *ui.Context, pal pureui.Palette) {
 }
 
 func (h *historyView) emptyBody(c *ui.Context, pal pureui.Palette) {
-	if h.query != "" || h.filter != 0 {
+	if h.query != "" || h.filter != filterAll {
 		pureui.EmptyState(c, pureui.IconSearch, i18n.S("没有匹配的记录", "No matching items"), i18n.S("尝试更换搜索关键字，或重置当前类型筛选条件。", "Try a different search term or reset the active type filter."), pal, func() {
 			btn := ui.ButtonBase(c).Height(34).Padding(0, 16).Radius(9).Center().Label(i18n.S("重置筛选", "Reset Filter")).
 				Shadow(0, 4, 12, 0, pal.Accent.Alpha(0.28))
@@ -998,7 +1032,7 @@ func (h *historyView) emptyBody(c *ui.Context, pal pureui.Palette) {
 			})
 			btn.OnClick(func() {
 				h.query = ""
-				h.filter = 0
+				h.filter = filterAll
 				h.applyFilter(false)
 				h.invalidate()
 			})
@@ -1206,16 +1240,26 @@ func (h *historyView) renderRow(row ui.ListRow, pal pureui.Palette, selectedBg u
 					ui.Icon(c, pureui.IconFiles).Size(14, 14).TextColor(pal.KindFiles)
 				})
 			default:
-				dotCol := pal.TextMuted.Alpha(0.42)
-				if rec.Kind == core.KindRichText {
-					dotCol = pal.KindRich.Alpha(0.75)
+				if h.linkIDs[rec.ID] {
+					linkCol := pal.TextSecondary.Alpha(0.85)
+					if selected {
+						linkCol = pal.Accent
+					}
+					ui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
+						ui.Icon(c, pureui.IconLink).Size(12, 12).TextColor(linkCol)
+					})
+				} else {
+					dotCol := pal.TextMuted.Alpha(0.42)
+					if rec.Kind == core.KindRichText {
+						dotCol = pal.KindRich.Alpha(0.75)
+					}
+					if selected {
+						dotCol = pal.Accent
+					}
+					ui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
+						ui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
+					})
 				}
-				if selected {
-					dotCol = pal.Accent
-				}
-				ui.Box(c).Size(12, 12).Center().Shrink(0).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
-				})
 			}
 
 			titleWeight := 500
@@ -2273,7 +2317,7 @@ func (h *historyView) resetForShow(dirty bool) {
 	h.statusIsLoadErr = false
 	h.pendingToast = ""
 	h.query = ""
-	h.filter = 0
+	h.filter = filterAll
 	h.selected = -1
 	h.resetList = true
 	if dirty || len(h.allItems) == 0 {

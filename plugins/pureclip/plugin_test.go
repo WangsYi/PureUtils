@@ -453,7 +453,7 @@ func TestPureClipHistoryViewBusAndSettingsTab(t *testing.T) {
 	hv := newHistoryView(p)
 	tt := ui.NewTester(hv.view, 840, 600)
 	tt.Frame()
-	for _, tabLabel := range []string{"全部", "文本", "图片", "文件", "收藏"} {
+	for _, tabLabel := range []string{"全部", "文本", "图片", "文件", "链接", "收藏"} {
 		if !tt.HasText(tabLabel) {
 			t.Fatalf("historyView missing filter %q: %v", tabLabel, tt.Texts())
 		}

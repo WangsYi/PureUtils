@@ -96,6 +96,12 @@ func seedClipLayoutEntries(t *testing.T, h *mockHost, p *Plugin) *historyView {
 	h.clip.FlushPending()
 
 	_ = h.io.Write(&core.ClipboardContent{
+		Text: "Docs: https://github.com/WangsYi/PureUtils/releases",
+	})
+	h.watcher.Fire()
+	h.clip.FlushPending()
+
+	_ = h.io.Write(&core.ClipboardContent{
 		Files: []string{`D:\Releases\PureUtils-1.0.0-setup.exe`, `D:\Releases\README.md`},
 	})
 	h.watcher.Fire()
