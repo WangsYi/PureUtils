@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"pureutils/pkg/purekit/core"
@@ -114,6 +115,7 @@ type IngestOutcome struct {
 // Repo manages PureClip's isolated clip.db and an optional read-only legacy DB
 // fallback without ever mutating or migrating legacy files on disk.
 type Repo struct {
+	mu       sync.RWMutex
 	db       *storage.DB
 	legacyDB *sql.DB
 }
@@ -146,6 +148,8 @@ func (r *Repo) Close() error {
 	if r == nil {
 		return nil
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	var firstErr error
 	if r.db != nil {
 		if err := r.db.Checkpoint(); err != nil && firstErr == nil {
@@ -167,6 +171,14 @@ func (r *Repo) Close() error {
 
 // InsertOrTouch adds a record to writable clip.db or bumps the existing hash row.
 func (r *Repo) InsertOrTouch(c Record) (IngestOutcome, error) {
+	if r == nil {
+		return IngestOutcome{}, errors.New("pureclip: repo closed")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.db == nil || r.db.SQL() == nil {
+		return IngestOutcome{}, errors.New("pureclip: repo closed")
+	}
 	tx, err := r.db.SQL().Begin()
 	if err != nil {
 		return IngestOutcome{}, err
@@ -224,6 +236,14 @@ func (r *Repo) InsertOrTouch(c Record) (IngestOutcome, error) {
 
 // Search lists rows newest-used first from writable clip.db plus read-only legacy fallback.
 func (r *Repo) Search(query string, kind *core.ClipboardKind, favoriteOnly *bool, limit int) ([]Record, error) {
+	if r == nil {
+		return nil, nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.db == nil || r.db.SQL() == nil {
+		return nil, nil
+	}
 	if limit < 1 {
 		limit = 1
 	}
@@ -315,6 +335,11 @@ func runSearchQuery(db *sql.DB, sqlStr string, args []any, negateID bool) ([]Rec
 
 // Get returns one record by ID (negative ID queries the read-only legacy database).
 func (r *Repo) Get(id int64) (*Record, error) {
+	if r == nil {
+		return nil, nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	if id < 0 {
 		if r.legacyDB == nil {
 			return nil, nil
@@ -333,6 +358,9 @@ func (r *Repo) Get(id int64) (*Record, error) {
 			rec.ID = -rec.ID
 		}
 		return &rec, nil
+	}
+	if r.db == nil || r.db.SQL() == nil {
+		return nil, nil
 	}
 
 	row := r.db.SQL().QueryRow(`SELECT id, kind, preview, body, hash, byte_size, width, height, image_path,
@@ -353,6 +381,14 @@ func (r *Repo) SetFavorite(id int64, favorite bool) (bool, error) {
 	if id < 0 {
 		return false, ErrLegacyReadOnly
 	}
+	if r == nil {
+		return false, errors.New("pureclip: repo closed")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.db == nil || r.db.SQL() == nil {
+		return false, errors.New("pureclip: repo closed")
+	}
 	res, err := r.db.SQL().Exec(`UPDATE clipboard_entry SET favorite = ? WHERE id = ?`, boolInt(favorite), id)
 	if err != nil {
 		return false, err
@@ -366,6 +402,14 @@ func (r *Repo) Touch(id int64) error {
 	if id < 0 {
 		return nil
 	}
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.db == nil || r.db.SQL() == nil {
+		return nil
+	}
 	_, err := r.db.SQL().Exec(`UPDATE clipboard_entry SET last_used_utc = ?, use_count = use_count + 1 WHERE id = ?`,
 		time.Now().Unix(), id)
 	return err
@@ -375,6 +419,14 @@ func (r *Repo) Touch(id int64) error {
 func (r *Repo) Delete(id int64) (PruneResult, error) {
 	if id < 0 {
 		return PruneResult{}, ErrLegacyReadOnly
+	}
+	if r == nil {
+		return PruneResult{}, errors.New("pureclip: repo closed")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.db == nil || r.db.SQL() == nil {
+		return PruneResult{}, errors.New("pureclip: repo closed")
 	}
 	tx, err := r.db.SQL().Begin()
 	if err != nil {
@@ -400,7 +452,12 @@ func (r *Repo) Delete(id int64) (PruneResult, error) {
 
 // ClearAll removes every non-favorite row from writable clip.db (never touches legacyDB).
 func (r *Repo) ClearAll() (PruneResult, error) {
-	if r == nil || r.db == nil {
+	if r == nil {
+		return PruneResult{}, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.db == nil {
 		return PruneResult{}, nil
 	}
 	sqlDB := r.db.SQL()
@@ -429,7 +486,12 @@ func (r *Repo) ClearAll() (PruneResult, error) {
 
 // Trim applies retention limits on writable clip.db (never touches legacyDB).
 func (r *Repo) Trim(maxEntries, maxAgeDays int) (PruneResult, error) {
-	if r == nil || r.db == nil {
+	if r == nil {
+		return PruneResult{}, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.db == nil {
 		return PruneResult{}, nil
 	}
 	sqlDB := r.db.SQL()
@@ -488,6 +550,14 @@ func (r *Repo) Trim(maxEntries, maxAgeDays int) (PruneResult, error) {
 
 // AllImagePaths lists every referenced image path in writable clip.db.
 func (r *Repo) AllImagePaths() ([]string, error) {
+	if r == nil {
+		return nil, nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.db == nil || r.db.SQL() == nil {
+		return nil, nil
+	}
 	rows, err := r.db.SQL().Query(`SELECT image_path FROM clipboard_entry WHERE image_path IS NOT NULL`)
 	if err != nil {
 		return nil, err
@@ -506,6 +576,14 @@ func (r *Repo) AllImagePaths() ([]string, error) {
 
 // Counts returns row counts by kind in writable clip.db.
 func (r *Repo) Counts() (map[core.ClipboardKind]int, error) {
+	if r == nil {
+		return map[core.ClipboardKind]int{}, nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.db == nil || r.db.SQL() == nil {
+		return map[core.ClipboardKind]int{}, nil
+	}
 	rows, err := r.db.SQL().Query(`SELECT kind, COUNT(*) FROM clipboard_entry GROUP BY kind`)
 	if err != nil {
 		return nil, err

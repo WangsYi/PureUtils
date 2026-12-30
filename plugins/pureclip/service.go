@@ -27,6 +27,9 @@ type HistoryService struct {
 
 	monitoring       atomic.Bool
 	mu               sync.Mutex
+	closed           bool
+	pruneActive      bool
+	pruneWg          sync.WaitGroup
 	writesSincePrune int
 }
 
@@ -70,8 +73,45 @@ func (h *HistoryService) StartMonitoring() error {
 	if h.log != nil {
 		h.log.Infof("PureClip 剪贴板监控已启动")
 	}
-	go h.Prune()
+	h.schedulePrune()
 	return nil
+}
+
+func (h *HistoryService) schedulePrune() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if h.closed || h.pruneActive {
+		h.mu.Unlock()
+		return
+	}
+	h.pruneActive = true
+	h.pruneWg.Add(1)
+	h.mu.Unlock()
+
+	go func() {
+		defer func() {
+			h.mu.Lock()
+			h.pruneActive = false
+			h.mu.Unlock()
+			h.pruneWg.Done()
+		}()
+		h.Prune()
+	}()
+}
+
+// Close stops monitoring, prevents new background prunes, and waits for any
+// in-flight prune goroutine to finish before the underlying repository closes.
+func (h *HistoryService) Close() {
+	if h == nil {
+		return
+	}
+	h.monitoring.Store(false)
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+	h.pruneWg.Wait()
 }
 
 // StopMonitoring pauses clipboard history ingestion for PureClip.
@@ -201,7 +241,7 @@ func (h *HistoryService) HandleClipboardEvent(ev clipboard.Event) *Record {
 		prune := h.writesSincePrune%200 == 0
 		h.mu.Unlock()
 		if prune {
-			go h.Prune()
+			h.schedulePrune()
 		}
 	}
 	if h.onChange != nil {

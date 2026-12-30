@@ -60,7 +60,7 @@ func TestSQLiteWALPragmasAndCheckpoint(t *testing.T) {
 	_ = db.SQL().QueryRow(`PRAGMA busy_timeout`).Scan(&timeout)
 	_ = db.SQL().QueryRow(`PRAGMA synchronous`).Scan(&syncMode)
 	_ = db.SQL().QueryRow(`PRAGMA foreign_keys`).Scan(&fk)
-	if timeout != 2000 || syncMode != 1 || fk != 0 {
+	if timeout != 5000 || syncMode != 1 || fk != 0 {
 		t.Fatalf("pragmas mismatch: timeout=%d sync=%d fk=%d", timeout, syncMode, fk)
 	}
 	if _, err := db.SQL().Exec(`INSERT INTO kv VALUES ('a', '1')`); err != nil {

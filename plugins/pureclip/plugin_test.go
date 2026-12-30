@@ -1029,3 +1029,67 @@ func TestHistoryResetForShowFocusesNewestItem(t *testing.T) {
 		}
 	}
 }
+
+func TestPureClipConcurrentPruneClearAndIngestNoBusy(t *testing.T) {
+	h := newTestHost(t, nil)
+	p := NewPlugin()
+	if err := p.Init(h); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := p.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	svc := p.Service()
+	errCh := make(chan error, 64)
+	var wg sync.WaitGroup
+
+	// Concurrent writers, pruners, clearers, and readers must never trigger SQLITE_BUSY.
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			svc.HandleClipboardEvent(clipboard.Event{
+				Content:       &core.ClipboardContent{Text: fmt.Sprintf("stress-item-%d", i)},
+				SourceProcess: "stress",
+				Timestamp:     time.Now(),
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			svc.Prune()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 15; i++ {
+			if err := svc.Clear(); err != nil {
+				errCh <- fmt.Errorf("Clear[%d]: %w", i, err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 30; i++ {
+			if _, err := svc.Search("stress", nil, nil, 50); err != nil {
+				errCh <- fmt.Errorf("Search[%d]: %w", i, err)
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	// Trigger another async prune right before Stop() to verify Stop() drains it cleanly before Close().
+	svc.schedulePrune()
+	if err := p.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}

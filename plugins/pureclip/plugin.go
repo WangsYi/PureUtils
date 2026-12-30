@@ -168,7 +168,7 @@ func (p *Plugin) Stop() error {
 		p.qrWin.closeWindow()
 	}
 	if svc != nil {
-		svc.StopMonitoring()
+		svc.Close()
 	}
 	if repo != nil {
 		return repo.Close()
