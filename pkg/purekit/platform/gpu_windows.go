@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -166,6 +167,49 @@ func shouldForceSoftwareRenderer(info GPUAdapterInfo, pureEnv, mygoEnv string) b
 // heavy GPU shaders/shadows and use lightweight CPU/software rendering paths.
 func IsSoftwareOrVirtualGPU() bool {
 	return shouldForceSoftwareRenderer(ProbePrimaryGPU(), os.Getenv("PUREUTILS_GPU"), os.Getenv("MYGO_GPU"))
+}
+
+var remoteSessionHook atomic.Pointer[func() bool]
+
+// SetRemoteSessionForTest overrides IsRemoteSession for deterministic unit tests.
+func SetRemoteSessionForTest(fn func() bool) (restore func()) {
+	var prev *func() bool
+	if fn == nil {
+		prev = remoteSessionHook.Swap(nil)
+	} else {
+		f := fn
+		prev = remoteSessionHook.Swap(&f)
+	}
+	return func() {
+		remoteSessionHook.Store(prev)
+	}
+}
+
+func isRemoteSessionFrom(envVal string, metricFn func() bool) bool {
+	switch strings.TrimSpace(envVal) {
+	case "1":
+		return true
+	case "0":
+		return false
+	}
+	if metricFn == nil {
+		return false
+	}
+	return metricFn()
+}
+
+// IsRemoteSession reports dynamically whether the current desktop session is
+// running over Windows Remote Desktop (Terminal Services / RDP). It queries
+// GetSystemMetrics(SM_REMOTESESSION) live so a resident process detects
+// console <-> RDP reconnects immediately without restarting.
+func IsRemoteSession() bool {
+	if hook := remoteSessionHook.Load(); hook != nil && *hook != nil {
+		return (*hook)()
+	}
+	return isRemoteSessionFrom(os.Getenv("PUREUTILS_RDP"), func() bool {
+		r, _, _ := procGetSystemMetrics.Call(SM_REMOTESESSION)
+		return r != 0
+	})
 }
 
 // ConfigureSoftwareRendererIfNeeded probes the primary DXGI adapter at process

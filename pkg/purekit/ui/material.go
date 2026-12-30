@@ -8,9 +8,10 @@ import (
 )
 
 // UseReducedEffects reports whether shader backdrops and heavy element shadows
-// should fall back to crisp solid/flat equivalents (e.g. Windows VMs / WARP).
+// should fall back to crisp solid/flat equivalents (e.g. Windows VMs / WARP
+// or Remote Desktop / RDP sessions).
 func UseReducedEffects() bool {
-	return platform.IsSoftwareOrVirtualGPU()
+	return platform.IsSoftwareOrVirtualGPU() || platform.IsRemoteSession()
 }
 
 // AdaptiveGlass wraps mygo's Liquid Glass shader material so hardware-accelerated

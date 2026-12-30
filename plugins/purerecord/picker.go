@@ -53,7 +53,15 @@ type pickerSession struct {
 	status        string
 	finishing     bool
 	closed        bool
+
+	openStart         time.Time
+	firstPaintLogged  bool
+	remoteMoveMu      sync.Mutex
+	remoteLastPaintAt time.Time
+	remoteFlushTimer  *time.Timer
 }
+
+const rdpPickerMoveFrameInterval = 33 * time.Millisecond
 
 func (a *Plugin) openPicker(mode pickerMode) {
 	if a.picker != nil {
@@ -102,18 +110,24 @@ func (a *Plugin) openPicker(mode pickerMode) {
 			Y: float64(activeMon.Bounds.Y) + float64(activeMon.Bounds.H)/2,
 		}
 	}
+	monDur := time.Since(openStart)
 
 	var (
-		frame *image.RGBA
-		err   error
-		capWG sync.WaitGroup
+		frame  *image.RGBA
+		err    error
+		capDur time.Duration
+		capWG  sync.WaitGroup
 	)
 	capWG.Add(1)
 	go func() {
 		defer capWG.Done()
+		t0 := time.Now()
 		frame, err = platform.CaptureRect(virtualBounds, false)
+		capDur = time.Since(t0)
 	}()
+	winEnumStart := time.Now()
 	windows := a.listCapturableTargetWindows()
+	winEnumDur := time.Since(winEnumStart)
 	capWG.Wait()
 	if err != nil {
 		a.notifyRich(purekit.Notification{
@@ -137,20 +151,22 @@ func (a *Plugin) openPicker(mode pickerMode) {
 	virtualMon := activeMon
 	virtualMon.Bounds = virtualBounds
 	s := &pickerSession{
-		plugin:   a,
-		frame:    frame,
-		monitor:  virtualMon,
-		monitors: monitors,
-		display:  a.displayForMonitor(activeMon),
-		backdrop: ui.NewBitmap(frame),
-		cursor:   curPos,
-		mode:     mode,
-		windows:  windows,
-		contentW: float64(initW),
-		contentH: float64(initH),
+		plugin:    a,
+		frame:     frame,
+		monitor:   virtualMon,
+		monitors:  monitors,
+		display:   a.displayForMonitor(activeMon),
+		backdrop:  ui.NewBitmap(frame),
+		cursor:    curPos,
+		mode:      mode,
+		windows:   windows,
+		contentW:  float64(initW),
+		contentH:  float64(initH),
+		openStart: openStart,
 	}
 	s.hoveredWindow = s.hitWindow(curPos)
 
+	newWinStart := time.Now()
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:             i18n.S("PureRecord 取景框", "PureRecord Picker"),
 		Width:             initW,
@@ -169,8 +185,10 @@ func (a *Plugin) openPicker(mode pickerMode) {
 		BackgroundColor:   "#000000",
 		Content:           ui.View(s.view),
 	})
+	newWinDur := time.Since(newWinStart)
 	s.win = win
 	win.OnClose(func(_ *mygo.CloseEvent) {
+		s.cancelRemoteFlush()
 		s.closed = true
 		if s.backdrop != nil {
 			s.backdrop.ReleasePixels()
@@ -195,21 +213,34 @@ func (a *Plugin) openPicker(mode pickerMode) {
 	if a.host != nil {
 		a.host.SetGlobalHookSuppressed("purerecord:picker", true)
 	}
-	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
+	showStart := time.Now()
+	hwnd := platform.HWND(win.NativeHandle())
+	if got, ok := platform.WindowRectPhysical(hwnd); !ok || got != virtualBounds {
+		platform.SetWindowBoundsPhysical(hwnd, virtualBounds, true)
+	}
 	win.Show()
-	if got, ok := platform.WindowRectPhysical(platform.HWND(win.NativeHandle())); !ok || got != virtualBounds {
-		platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
+	if got, ok := platform.WindowRectPhysical(hwnd); !ok || got != virtualBounds {
+		platform.SetWindowBoundsPhysical(hwnd, virtualBounds, true)
 	}
 	win.Focus()
 	win.SetAlwaysOnTop(true)
 	win.SetIgnoreMouseEvents(false)
+	showDur := time.Since(showStart)
+	totalDur := time.Since(openStart)
 	a.mu.RLock()
 	h := a.host
 	a.mu.RUnlock()
 	if h != nil {
 		if l := h.Log(); l != nil {
-			l.Infof("purerecord picker ready in %v (bounds=%dx%d, windows=%d)",
-				time.Since(openStart).Round(time.Millisecond), virtualBounds.W, virtualBounds.H, len(windows))
+			if totalDur >= 500*time.Millisecond {
+				l.Warnf("purerecord picker slow ready in %v (mon=%v cap=%v winEnum=%v newWin=%v show=%v bounds=%dx%d windows=%d rdp=%v)",
+					totalDur.Round(time.Millisecond), monDur.Round(time.Millisecond), capDur.Round(time.Millisecond),
+					winEnumDur.Round(time.Millisecond), newWinDur.Round(time.Millisecond), showDur.Round(time.Millisecond),
+					virtualBounds.W, virtualBounds.H, len(windows), platform.IsRemoteSession())
+			} else {
+				l.Infof("purerecord picker ready in %v (bounds=%dx%d, windows=%d, rdp=%v)",
+					totalDur.Round(time.Millisecond), virtualBounds.W, virtualBounds.H, len(windows), platform.IsRemoteSession())
+			}
 		}
 	}
 }
@@ -237,6 +268,7 @@ func (a *Plugin) displayForMonitor(m platform.Monitor) mygo.Display {
 }
 
 func (s *pickerSession) closeWindow() {
+	s.cancelRemoteFlush()
 	s.closed = true
 	if s.win == nil && s.plugin != nil && s.plugin.picker == s {
 		s.plugin.picker = nil
@@ -446,6 +478,19 @@ func (s *pickerSession) drawBrightCutout(p *ui.Painter, phys core.RectI, dst ui.
 }
 
 func (s *pickerSession) draw(p *ui.Painter, r ui.Rect) {
+	if !s.firstPaintLogged && !s.openStart.IsZero() {
+		s.firstPaintLogged = true
+		if elapsed := time.Since(s.openStart); elapsed >= 500*time.Millisecond && s.plugin != nil {
+			s.plugin.mu.RLock()
+			h := s.plugin.host
+			s.plugin.mu.RUnlock()
+			if h != nil && h.Log() != nil {
+				h.Log().Warnf("purerecord picker first paint slow: %v (accelerated=%v, rdp=%v)",
+					elapsed.Round(time.Millisecond), p.Accelerated(), platform.IsRemoteSession())
+			}
+		}
+	}
+	remote := platform.IsRemoteSession()
 	reduced := !p.Accelerated() || pureui.UseReducedEffects()
 	usedStaticDim := false
 	if reduced {
@@ -501,9 +546,9 @@ func (s *pickerSession) draw(p *ui.Painter, r ui.Rect) {
 		p.Fill(r, dim, 0)
 	}
 
-	if s.mode == pickerModeRegion && !s.dragging {
+	if s.mode == pickerModeRegion && !s.dragging && !remote {
 		cx, cy := s.toDIP(s.cursor.X, s.cursor.Y)
-		if !p.Accelerated() || pureui.UseReducedEffects() {
+		if reduced {
 			const arm = float32(24)
 			const gap = float32(5)
 			col := ui.RGBA(255, 255, 255, 0.55)
@@ -561,13 +606,81 @@ func (s *pickerSession) drawBadgePill(p *ui.Painter, target ui.Rect, text string
 	}
 	y = clampf(y, mon.Y+74, maxf(mon.Y+74, mon.Y+mon.H-ph-8))
 	pill := ui.Rect{X: x, Y: y, W: pw, H: ph}
-	if p.Accelerated() {
+	if p.Accelerated() && !pureui.UseReducedEffects() {
 		p.Shadow(pill, 8, 0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.45))
 	}
 	p.Fill(pill, ui.RGBA(14, 17, 24, 0.92), 8)
 	p.Stroke(pill, ui.RGBA(255, 255, 255, 0.16), 8, 1)
 	p.Fill(ui.Rect{X: x + 9, Y: y + (ph-6)/2, W: 6, H: 6}, dotCol, 3)
 	p.Text(x+19, y+5, text, 11, ui.RGB(245, 247, 250))
+}
+
+func (s *pickerSession) cancelRemoteFlush() {
+	s.remoteMoveMu.Lock()
+	if s.remoteFlushTimer != nil {
+		s.remoteFlushTimer.Stop()
+		s.remoteFlushTimer = nil
+	}
+	s.remoteMoveMu.Unlock()
+}
+
+func (s *pickerSession) shouldPaintPointerMove(now time.Time) bool {
+	if !platform.IsRemoteSession() {
+		return true
+	}
+	s.remoteMoveMu.Lock()
+	if s.remoteLastPaintAt.IsZero() || now.Sub(s.remoteLastPaintAt) >= rdpPickerMoveFrameInterval {
+		s.remoteLastPaintAt = now
+		if s.remoteFlushTimer != nil {
+			s.remoteFlushTimer.Stop()
+			s.remoteFlushTimer = nil
+		}
+		s.remoteMoveMu.Unlock()
+		return true
+	}
+	remaining := rdpPickerMoveFrameInterval - now.Sub(s.remoteLastPaintAt)
+	if s.remoteFlushTimer == nil && s.win != nil && !s.closed {
+		s.remoteFlushTimer = time.AfterFunc(remaining, func() {
+			s.remoteMoveMu.Lock()
+			s.remoteFlushTimer = nil
+			s.remoteLastPaintAt = time.Now()
+			s.remoteMoveMu.Unlock()
+			if s.closed {
+				return
+			}
+			if s.plugin != nil && s.plugin.headless() {
+				s.invalidate()
+				return
+			}
+			mygo.RunOnMain(func() {
+				if !s.closed {
+					s.invalidate()
+				}
+			})
+		})
+	}
+	s.remoteMoveMu.Unlock()
+	return false
+}
+
+func (s *pickerSession) markRemoteImmediatePaint() {
+	s.remoteMoveMu.Lock()
+	if s.remoteFlushTimer != nil {
+		s.remoteFlushTimer.Stop()
+		s.remoteFlushTimer = nil
+	}
+	s.remoteLastPaintAt = time.Now()
+	s.remoteMoveMu.Unlock()
+}
+
+func sameCapturableWindow(a, b *platform.CapturableWindow) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.HWND == b.HWND && a.Bounds == b.Bounds
 }
 
 func (s *pickerSession) handleInput(ev ui.InputEvent) bool {
@@ -578,9 +691,13 @@ func (s *pickerSession) handleInput(ev ui.InputEvent) bool {
 		if s.dragging {
 			s.dragCurrent = s.snapPoint(p)
 		} else {
+			prevHovered := s.hoveredWindow
 			s.hoveredWindow = s.hitWindow(p)
+			if platform.IsRemoteSession() && sameCapturableWindow(prevHovered, s.hoveredWindow) {
+				return false
+			}
 		}
-		return true
+		return s.shouldPaintPointerMove(time.Now())
 
 	case ui.InputPointerDown:
 		if s.finishing {
@@ -592,6 +709,7 @@ func (s *pickerSession) handleInput(ev ui.InputEvent) bool {
 		if ev.Button != 0 {
 			return false
 		}
+		s.markRemoteImmediatePaint()
 		p := s.toPhysical(ev.X, ev.Y)
 		s.cursor = p
 		s.pressRaw = p
@@ -611,6 +729,7 @@ func (s *pickerSession) handleInput(ev ui.InputEvent) bool {
 		if ev.Button != 0 {
 			return false
 		}
+		s.markRemoteImmediatePaint()
 		p := s.toPhysical(ev.X, ev.Y)
 		s.cursor = p
 		isClick := math.Hypot((p.X-s.pressRaw.X)*s.scaleX(), (p.Y-s.pressRaw.Y)*s.scaleY()) < 6

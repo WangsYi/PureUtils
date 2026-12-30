@@ -10,6 +10,7 @@ import (
 
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 )
 
 func TestColorFormatsAndConversions(t *testing.T) {
@@ -49,6 +50,9 @@ func TestColorFormatsAndConversions(t *testing.T) {
 }
 
 func TestOverlayAndPinEyedropperSharedFormat(t *testing.T) {
+	restoreRDP := platform.SetRemoteSessionForTest(func() bool { return false })
+	defer restoreRDP()
+
 	h := newTestHost(t)
 	p := NewPlugin()
 	if err := p.Init(h); err != nil {

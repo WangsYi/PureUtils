@@ -308,6 +308,7 @@ const (
 	SM_CYCURSOR                       = 14
 	SM_CXDOUBLECLK                    = 36
 	SM_CYDOUBLECLK                    = 37
+	SM_REMOTESESSION                  = 0x1000
 	MONITOR_DEFAULTTONEAREST          = 2
 	MONITOR_DEFAULTTONULL             = 0
 	MONITOR_DEFAULTTOPRIMARY          = 1

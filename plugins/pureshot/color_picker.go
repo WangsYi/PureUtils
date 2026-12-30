@@ -231,7 +231,7 @@ func drawMagnifierCard(p *ui.Painter, x, y float32, mag *ui.Bitmap, c color.RGBA
 		} else {
 			p.Fill(imgRect, ui.RGB(20, 24, 34), 0)
 		}
-		if p.Accelerated() {
+		if p.Accelerated() && !pureui.UseReducedEffects() {
 			gridCol := ui.RGBA(255, 255, 255, 0.08)
 			for i := 1; i < magSampleSpan; i++ {
 				off := float32(i) * cell

@@ -20,7 +20,7 @@ import (
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 
-	pureui "pureutils/pkg/purekit/ui"
+	"pureutils/pkg/purekit/platform"
 )
 
 const (
@@ -30,7 +30,7 @@ const (
 )
 
 func viewerPreviewDim() int {
-	if pureui.UseReducedEffects() {
+	if platform.IsSoftwareOrVirtualGPU() {
 		return reducedPreviewDim
 	}
 	return previewDim

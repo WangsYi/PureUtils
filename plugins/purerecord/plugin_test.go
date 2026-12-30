@@ -931,3 +931,63 @@ func TestPureRecordSessionBorderDragUpdatesRecordingRectAndPreparingCTA(t *testi
 		}
 	}
 }
+
+func TestPickerSessionRemoteDesktopOptimizations(t *testing.T) {
+	restoreRDP := platform.SetRemoteSessionForTest(func() bool { return true })
+	defer restoreRDP()
+
+	frame := image.NewRGBA(image.Rect(0, 0, 320, 200))
+	winA := platform.CapturableWindow{HWND: 101, Title: "WinA", Bounds: core.RectI{X: 10, Y: 10, W: 120, H: 120}}
+	winB := platform.CapturableWindow{HWND: 202, Title: "WinB", Bounds: core.RectI{X: 160, Y: 10, W: 120, H: 120}}
+	s := &pickerSession{
+		frame:    frame,
+		backdrop: ui.NewBitmap(frame),
+		monitor:  platform.Monitor{Bounds: core.RectI{W: 320, H: 200}, Scale: 1},
+		contentW: 320,
+		contentH: 200,
+		mode:     pickerModeRegion,
+		windows:  []platform.CapturableWindow{winA, winB},
+		cursor:   core.Point{X: 30, Y: 40},
+	}
+	s.hoveredWindow = s.hitWindow(s.cursor)
+
+	// Hover inside same window must not trigger repaints over RDP.
+	if s.handleInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 40, Y: 50}) {
+		t.Fatal("picker hover inside same window in RDP should not request repaint")
+	}
+	// Moving into another window triggers a repaint.
+	if !s.handleInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 180, Y: 50}) {
+		t.Fatal("picker hover entering a different window in RDP should request repaint")
+	}
+
+	// Dragging coalesces rapid moves inside rdpPickerMoveFrameInterval.
+	if !s.handleInput(ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: 20, Y: 20}) {
+		t.Fatal("picker pointer down should paint immediately")
+	}
+	if s.handleInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 120, Y: 110}) {
+		t.Fatal("immediate picker drag move inside interval should coalesce")
+	}
+	if s.dragCurrent.X != 120 || s.dragCurrent.Y != 110 {
+		t.Fatalf("picker dragCurrent = %+v, want (120,110)", s.dragCurrent)
+	}
+	s.remoteMoveMu.Lock()
+	s.remoteLastPaintAt = time.Now().Add(-2 * rdpPickerMoveFrameInterval)
+	s.remoteMoveMu.Unlock()
+	if !s.handleInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 150, Y: 120}) {
+		t.Fatal("picker drag move after interval should paint")
+	}
+
+	// Render check across Dark/Light & vibrancy modes.
+	tt := ui.NewTester(s.view, 320, 200)
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			tt.SetDark(dark)
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+			if tt.Image() == nil {
+				t.Fatalf("vibrant=%v dark=%v returned nil image", vibrant, dark)
+			}
+		}
+	}
+}

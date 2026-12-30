@@ -940,6 +940,7 @@ func (a *App) HasOpenWindows() bool {
 
 // Start boots active plugins, hotkeys, tray, and initial command-line launch action.
 func (a *App) Start(args []string) {
+	startAt := time.Now()
 	if a.log != nil {
 		a.log.Infof("PureUtils 启动，数据目录 %s，模块 shot=%v record=%v clip=%v image=%v video=%v zip=%v monitor=%v find=%v tune=%v",
 			a.paths.Home,
@@ -956,8 +957,12 @@ func (a *App) Start(args []string) {
 	}
 
 	for _, p := range a.snapshotPlugins() {
+		pt := time.Now()
 		if err := p.Start(); err != nil && a.log != nil {
 			a.log.Errorf("插件 %s 启动失败: %v", p.ID(), err)
+		}
+		if elapsed := time.Since(pt); elapsed >= 500*time.Millisecond && a.log != nil {
+			a.log.Warnf("插件 %s 启动较慢: %v", p.ID(), elapsed.Round(time.Millisecond))
 		}
 	}
 	a.started.Store(true)
@@ -978,12 +983,20 @@ func (a *App) Start(args []string) {
 		}
 		if !isIsolatedTestInstance() {
 			a.startPeriodicMemoryTrim()
-			_ = a.applyStartupSetting(false)
+			go func() {
+				if a.shuttingDown.Load() {
+					return
+				}
+				_ = a.applyStartupSetting(false)
+			}()
 			if a.updater != nil {
 				go a.updater.CleanupOldDownloads()
 				a.startUpdateScheduler()
 			}
 		}
+	}
+	if elapsed := time.Since(startAt); elapsed >= time.Second && a.log != nil {
+		a.log.Warnf("PureUtils 主线程启动阶段较慢: %v", elapsed.Round(time.Millisecond))
 	}
 
 	switch {

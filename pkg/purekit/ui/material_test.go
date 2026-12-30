@@ -5,6 +5,8 @@ import (
 	"time"
 
 	mygoui "github.com/egoist/mygo/ui"
+
+	"pureutils/pkg/purekit/platform"
 )
 
 func TestAdaptiveGlassSoftwareFallbackThemesAndVibrancy(t *testing.T) {
@@ -72,5 +74,26 @@ func TestAdaptiveGlassSoftwareFallbackThemesAndVibrancy(t *testing.T) {
 	darkPal := PaletteForSurface(true, true)
 	if MediaHudGlass(darkPal).TopSpecular.A == 0 || SurfaceGlass(darkPal).TopSpecular.A == 0 {
 		t.Fatal("expected MediaHudGlass and SurfaceGlass to include top specular highlights")
+	}
+}
+
+func TestUseReducedEffectsReflectsRemoteSession(t *testing.T) {
+	t.Setenv("PUREUTILS_GPU", "1")
+	t.Setenv("MYGO_GPU", "")
+
+	remote := false
+	restore := platform.SetRemoteSessionForTest(func() bool { return remote })
+	defer restore()
+
+	if UseReducedEffects() {
+		t.Fatal("expected UseReducedEffects() == false on local GPU session")
+	}
+	remote = true
+	if !UseReducedEffects() {
+		t.Fatal("expected UseReducedEffects() == true dynamically during RDP session")
+	}
+	remote = false
+	if UseReducedEffects() {
+		t.Fatal("expected UseReducedEffects() == false after returning to local session")
 	}
 }

@@ -398,6 +398,9 @@ func TestPureShotSettingsTabPersistence(t *testing.T) {
 }
 
 func TestPureShotCrossMonitorSelectionAndHUDClamping(t *testing.T) {
+	restoreRDP := platform.SetRemoteSessionForTest(func() bool { return false })
+	defer restoreRDP()
+
 	h := newTestHost(t)
 	p := NewPlugin()
 	if err := p.Init(h); err != nil {
@@ -695,6 +698,9 @@ func TestPureShotOverlayDelegatesRecordViaBus(t *testing.T) {
 }
 
 func TestCaptureSessionMagnifierCaching(t *testing.T) {
+	restoreRDP := platform.SetRemoteSessionForTest(func() bool { return false })
+	defer restoreRDP()
+
 	p := NewPlugin()
 	cfg := config.DefaultPureShotConfig()
 	cfg.Capture.ShowMagnifier = true
@@ -767,6 +773,9 @@ func TestShotMatcherDoesNotDecodeOnMatch(t *testing.T) {
 }
 
 func TestCaptureSessionMagnifierHiddenAfterSelectionAndDirectLoop(t *testing.T) {
+	restoreRDP := platform.SetRemoteSessionForTest(func() bool { return false })
+	defer restoreRDP()
+
 	p := NewPlugin()
 	cfg := config.DefaultPureShotConfig()
 	cfg.Capture.ShowMagnifier = true
@@ -818,6 +827,105 @@ func TestCaptureSessionMagnifierHiddenAfterSelectionAndDirectLoop(t *testing.T) 
 	s.mode = modeResize
 	if !s.magnifierVisible() {
 		t.Fatal("magnifier should reappear during modeResize")
+	}
+}
+
+func TestCaptureSessionRemoteDesktopOptimizations(t *testing.T) {
+	restoreRDP := platform.SetRemoteSessionForTest(func() bool { return true })
+	defer restoreRDP()
+
+	p := NewPlugin()
+	cfg := config.DefaultPureShotConfig()
+	cfg.Capture.ShowMagnifier = true
+	cfg.Capture.SnapToWindows = true
+	_ = p.ApplyConfig(cfg)
+
+	frame := image.NewRGBA(image.Rect(0, 0, 320, 200))
+	frame.SetRGBA(30, 40, color.RGBA{R: 12, G: 180, B: 90, A: 255})
+	winA := core.RectI{X: 10, Y: 10, W: 120, H: 120}
+	winB := core.RectI{X: 160, Y: 10, W: 120, H: 120}
+	s := &captureSession{
+		plugin:      p,
+		frame:       frame,
+		monitor:     platform.Monitor{Bounds: core.RectI{W: 320, H: 200}, Scale: 1},
+		contentW:    320,
+		contentH:    200,
+		shotBitmap:  ui.NewBitmap(frame),
+		magnifierPX: math.MinInt,
+		magnifierPY: math.MinInt,
+		windows:     []core.RectI{winA, winB},
+		cursor:      core.Point{X: 30, Y: 40},
+	}
+	s.hoveredWindow = s.hitWindow(s.cursor)
+
+	// 1. Live magnifier is suppressed in RDP until explicit color picker (I) is enabled.
+	if s.magnifierVisible() {
+		t.Fatal("automatic magnifier should be suppressed in RDP mode")
+	}
+	s.toggleColorPicker()
+	if !s.magnifierVisible() {
+		t.Fatal("explicit color picker should show magnifier even in RDP mode")
+	}
+	if s.magnifier == nil {
+		t.Fatal("toggleColorPicker should lazily allocate magnifier bitmap")
+	}
+	if s.magnifierColor != (color.RGBA{R: 12, G: 180, B: 90, A: 255}) {
+		t.Fatalf("magnifierColor = %+v, want {12 180 90 255}", s.magnifierColor)
+	}
+	s.toggleColorPicker()
+	if s.magnifierVisible() {
+		t.Fatal("magnifier should hide again when color picker is turned off in RDP")
+	}
+
+	// 2. Hover moves within the same window trigger zero repaints in RDP.
+	if s.handleInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 35, Y: 45}) {
+		t.Fatal("hover move within same window in RDP should not request repaint")
+	}
+	// Moving into a different window triggers a repaint.
+	if !s.handleInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 180, Y: 45}) {
+		t.Fatal("hover move entering a new window in RDP should request repaint")
+	}
+
+	// 3. Dragging coalesces high-frequency moves while keeping selection state up to date.
+	if !s.handleInput(ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, X: 20, Y: 20}) {
+		t.Fatal("pointer down should paint immediately")
+	}
+	if s.mode != modeSelect {
+		t.Fatalf("mode = %v, want modeSelect", s.mode)
+	}
+	// Immediate move within rdpMoveFrameInterval is coalesced (returns false) yet updates dragCurrent.
+	if s.handleInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 110, Y: 90}) {
+		t.Fatal("immediate drag move inside rdpMoveFrameInterval should coalesce")
+	}
+	if s.dragCurrent.X != 110 || s.dragCurrent.Y != 90 {
+		t.Fatalf("dragCurrent = %+v, want (110,90)", s.dragCurrent)
+	}
+	// After interval elapses, next move paints immediately.
+	s.remoteMoveMu.Lock()
+	s.remoteLastPaintAt = time.Now().Add(-2 * rdpMoveFrameInterval)
+	s.remoteMoveMu.Unlock()
+	if !s.handleInput(ui.InputEvent{Kind: ui.InputPointerMove, X: 140, Y: 110}) {
+		t.Fatal("drag move after rdpMoveFrameInterval should paint")
+	}
+	if !s.handleInput(ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, X: 140, Y: 110}) {
+		t.Fatal("pointer up should finalize and paint immediately")
+	}
+	if !s.hasSelection() {
+		t.Fatal("expected finalized selection after pointer up")
+	}
+
+	// 4. Verify RDP reduced-effect rendering across Dark/Light & vibrancy modes.
+	tt := ui.NewTester(s.view, 320, 200)
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			tt.SetDark(dark)
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+			if tt.Image() == nil {
+				t.Fatalf("vibrant=%v dark=%v returned nil image", vibrant, dark)
+			}
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ package platform
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
@@ -176,11 +177,18 @@ func runElevatedCommandWait(file, params string, timeout time.Duration) error {
 	return nil
 }
 
+const schtasksTimeout = 5 * time.Second
+
 func runHiddenSchtasks(args ...string) error {
-	cmd := exec.Command("schtasks.exe", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), schtasksTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "schtasks.exe", args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("schtasks %s timed out after %v", strings.Join(args, " "), schtasksTimeout)
+		}
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
 			return fmt.Errorf("schtasks %s: %w (%s)", strings.Join(args, " "), err, msg)

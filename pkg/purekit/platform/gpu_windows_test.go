@@ -112,3 +112,34 @@ func TestCleanEnvForRelaunch(t *testing.T) {
 		}
 	}
 }
+
+func TestIsRemoteSessionDynamicAndEnvOverride(t *testing.T) {
+	if !isRemoteSessionFrom("1", func() bool { return false }) {
+		t.Fatal("expected PUREUTILS_RDP=1 to report remote session")
+	}
+	if isRemoteSessionFrom("0", func() bool { return true }) {
+		t.Fatal("expected PUREUTILS_RDP=0 to disable remote session detection")
+	}
+	if !isRemoteSessionFrom("", func() bool { return true }) {
+		t.Fatal("expected live metric true to report remote session")
+	}
+	if isRemoteSessionFrom("", func() bool { return false }) {
+		t.Fatal("expected live metric false to report local session")
+	}
+
+	remote := false
+	restore := SetRemoteSessionForTest(func() bool { return remote })
+	defer restore()
+
+	if IsRemoteSession() {
+		t.Fatal("expected IsRemoteSession() == false before RDP attach")
+	}
+	remote = true
+	if !IsRemoteSession() {
+		t.Fatal("expected IsRemoteSession() == true dynamically after RDP attach")
+	}
+	remote = false
+	if IsRemoteSession() {
+		t.Fatal("expected IsRemoteSession() == false dynamically after console return")
+	}
+}

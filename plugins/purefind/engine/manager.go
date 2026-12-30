@@ -143,8 +143,8 @@ func (m *Manager) markPersisted(now time.Time) {
 	m.persistCount.Add(1)
 }
 
-// Start loads any cached snapshot for instant startup responsiveness and launches
-// background index synchronization & real-time filesystem watchers.
+// Start launches background snapshot loading, index synchronization, and
+// real-time filesystem watchers without blocking the UI thread on disk I/O.
 func (m *Manager) Start() error {
 	m.mu.Lock()
 	if m.started {
@@ -157,24 +157,8 @@ func (m *Manager) Start() error {
 	snapPath := m.opts.SnapshotPath
 	m.mu.Unlock()
 
-	if snapPath != "" {
-		if err := m.index.LoadSnapshot(snapPath); err == nil {
-			now := time.Now()
-			m.mu.Lock()
-			m.lastSync = now
-			m.mu.Unlock()
-			m.dirtyMu.Lock()
-			m.lastPersistAt = now
-			m.dirtySince = time.Time{}
-			m.dirtyMu.Unlock()
-			m.snapshotDirty.Store(false)
-			m.frecencyDirty.Store(false)
-			m.notifyChanged()
-		}
-	}
-
 	m.runWg.Add(1)
-	go m.runLoop()
+	go m.runLoop(snapPath)
 	return nil
 }
 
@@ -401,8 +385,23 @@ func (m *Manager) excludeSet() map[string]struct{} {
 	return out
 }
 
-func (m *Manager) runLoop() {
+func (m *Manager) runLoop(snapPath string) {
 	defer m.runWg.Done()
+	if snapPath != "" && m.ctx.Err() == nil {
+		if err := m.index.LoadSnapshot(snapPath); err == nil {
+			now := time.Now()
+			m.mu.Lock()
+			m.lastSync = now
+			m.mu.Unlock()
+			m.dirtyMu.Lock()
+			m.lastPersistAt = now
+			m.dirtySince = time.Time{}
+			m.dirtyMu.Unlock()
+			m.snapshotDirty.Store(false)
+			m.frecencyDirty.Store(false)
+			m.notifyChanged()
+		}
+	}
 	for {
 		if m.ctx.Err() != nil {
 			return

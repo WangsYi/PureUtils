@@ -114,7 +114,15 @@ type captureSession struct {
 	pickMode     overlayPickMode
 	finishing    bool
 	closed       bool
+
+	openStart         time.Time
+	firstPaintLogged  bool
+	remoteMoveMu      sync.Mutex
+	remoteLastPaintAt time.Time
+	remoteFlushTimer  *time.Timer
 }
+
+const rdpMoveFrameInterval = 33 * time.Millisecond
 
 // StartRegionCapture freezes the virtual desktop across all displays and
 // opens the full-screen selection/annotation overlay.
@@ -129,6 +137,7 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 		}
 		return
 	}
+	openStart := time.Now()
 	_ = platform.EnsurePerMonitorV2()
 	monitors, monErr := platform.Monitors()
 	if monErr != nil || len(monitors) == 0 {
@@ -154,18 +163,25 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 		}
 	}
 	display := a.displayForMonitor(activeMon)
+	monDur := time.Since(openStart)
+
 	captureStart := time.Now()
 	var (
-		frame *image.RGBA
-		err   error
-		capWG sync.WaitGroup
+		frame  *image.RGBA
+		err    error
+		capDur time.Duration
+		capWG  sync.WaitGroup
 	)
 	capWG.Add(1)
 	go func() {
 		defer capWG.Done()
+		t0 := time.Now()
 		frame, err = a.capture.CaptureRect(virtualBounds, false)
+		capDur = time.Since(t0)
 	}()
+	winEnumStart := time.Now()
 	windows := platform.VisibleWindowRects(virtualBounds)
+	winEnumDur := time.Since(winEnumStart)
 	capWG.Wait()
 	if err != nil {
 		if a.log() != nil {
@@ -201,17 +217,21 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 		contentW:    float64(initW),
 		contentH:    float64(initH),
 		windows:     windows,
+		openStart:   openStart,
 	}
 	s.hoveredWindow = s.hitWindow(curPos)
 	s.shotBitmap = ui.NewBitmap(frame)
-	mag := image.NewRGBA(image.Rect(0, 0, 120, 120))
-	s.magnifierBuf = mag
 	s.magnifierPX = math.MinInt
 	s.magnifierPY = math.MinInt
-	s.magnifier = ui.NewBitmap(mag)
-	s.magnifier.Pixelated()
-	s.updateMagnifier(curPos)
+	if s.magnifierVisible() {
+		mag := image.NewRGBA(image.Rect(0, 0, magBitmapDim, magBitmapDim))
+		s.magnifierBuf = mag
+		s.magnifier = ui.NewBitmap(mag)
+		s.magnifier.Pixelated()
+		s.updateMagnifier(curPos)
+	}
 
+	newWinStart := time.Now()
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:             i18n.S("截图", "Capture"),
 		Width:             initW,
@@ -230,8 +250,10 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 		BackgroundColor:   "#000000",
 		Content:           ui.View(s.view),
 	})
+	newWinDur := time.Since(newWinStart)
 	s.win = win
 	win.OnClose(func(_ *mygo.CloseEvent) {
+		s.cancelRemoteFlush()
 		s.closed = true
 		s.frame = nil
 		s.shotBitmap = nil
@@ -253,18 +275,31 @@ func (a *Plugin) startRegionCaptureWithMode(mode overlayPickMode) {
 	if a.host != nil {
 		a.host.SetGlobalHookSuppressed("pureshot:overlay", true)
 	}
-	platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
+	showStart := time.Now()
+	hwnd := platform.HWND(win.NativeHandle())
+	if got, ok := platform.WindowRectPhysical(hwnd); !ok || got != virtualBounds {
+		platform.SetWindowBoundsPhysical(hwnd, virtualBounds, true)
+	}
 	win.Show()
 	// Re-apply physical virtual bounds after Show() only if WM_DPICHANGED altered them.
-	if got, ok := platform.WindowRectPhysical(platform.HWND(win.NativeHandle())); !ok || got != virtualBounds {
-		platform.SetWindowBoundsPhysical(platform.HWND(win.NativeHandle()), virtualBounds, true)
+	if got, ok := platform.WindowRectPhysical(hwnd); !ok || got != virtualBounds {
+		platform.SetWindowBoundsPhysical(hwnd, virtualBounds, true)
 	}
 	win.Focus()
 	win.SetAlwaysOnTop(true)
 	win.SetIgnoreMouseEvents(false)
+	showDur := time.Since(showStart)
+	totalDur := time.Since(openStart)
 	if a.log() != nil {
-		a.log().Infof("pureshot overlay ready in %v (bounds=%dx%d, windows=%d)",
-			time.Since(captureStart).Round(time.Millisecond), virtualBounds.W, virtualBounds.H, len(windows))
+		if totalDur >= 500*time.Millisecond {
+			a.log().Warnf("pureshot overlay slow ready in %v (mon=%v cap=%v winEnum=%v newWin=%v show=%v bounds=%dx%d windows=%d rdp=%v)",
+				totalDur.Round(time.Millisecond), monDur.Round(time.Millisecond), capDur.Round(time.Millisecond),
+				winEnumDur.Round(time.Millisecond), newWinDur.Round(time.Millisecond), showDur.Round(time.Millisecond),
+				virtualBounds.W, virtualBounds.H, len(windows), platform.IsRemoteSession())
+		} else {
+			a.log().Infof("pureshot overlay ready in %v (bounds=%dx%d, windows=%d, rdp=%v)",
+				time.Since(captureStart).Round(time.Millisecond), virtualBounds.W, virtualBounds.H, len(windows), platform.IsRemoteSession())
+		}
 	}
 }
 
@@ -727,6 +762,14 @@ func (s *captureSession) drawBrightCutout(p *ui.Painter, phys core.RectI, dst ui
 }
 
 func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
+	if !s.firstPaintLogged && !s.openStart.IsZero() {
+		s.firstPaintLogged = true
+		if elapsed := time.Since(s.openStart); elapsed >= 500*time.Millisecond && s.plugin != nil && s.plugin.log() != nil {
+			s.plugin.log().Warnf("pureshot overlay first paint slow: %v (accelerated=%v, rdp=%v)",
+				elapsed.Round(time.Millisecond), p.Accelerated(), platform.IsRemoteSession())
+		}
+	}
+	remote := platform.IsRemoteSession()
 	reduced := !p.Accelerated() || pureui.UseReducedEffects()
 	dim := ui.RGBA(7, 9, 14, 0.56)
 	usedStaticDim := false
@@ -848,7 +891,11 @@ func (s *captureSession) draw(p *ui.Painter, r ui.Rect) {
 			p.Fill(r, dim, 0)
 		}
 		cx, cy := s.toDIP(s.cursor.X, s.cursor.Y)
-		if reduced {
+		if remote {
+			// Over Remote Desktop, the client renders the native CursorCrosshair at 0ms latency;
+			// skip painting an extra software crosshair so hover moves inside the same window
+			// require zero GPU/RDP frame updates.
+		} else if reduced {
 			const armLen = float32(24)
 			const gap = float32(2.5)
 			l0, l1 := maxf(r.X, cx-armLen), minf(r.X+r.W, cx-gap)
@@ -1183,6 +1230,64 @@ func (s *captureSession) applyMove(p core.Point) {
 	s.selection = core.RectI{X: nx, Y: ny, W: s.origSelection.W, H: s.origSelection.H}
 }
 
+func (s *captureSession) cancelRemoteFlush() {
+	s.remoteMoveMu.Lock()
+	if s.remoteFlushTimer != nil {
+		s.remoteFlushTimer.Stop()
+		s.remoteFlushTimer = nil
+	}
+	s.remoteMoveMu.Unlock()
+}
+
+func (s *captureSession) shouldPaintPointerMove(now time.Time) bool {
+	if !platform.IsRemoteSession() {
+		return true
+	}
+	s.remoteMoveMu.Lock()
+	if s.remoteLastPaintAt.IsZero() || now.Sub(s.remoteLastPaintAt) >= rdpMoveFrameInterval {
+		s.remoteLastPaintAt = now
+		if s.remoteFlushTimer != nil {
+			s.remoteFlushTimer.Stop()
+			s.remoteFlushTimer = nil
+		}
+		s.remoteMoveMu.Unlock()
+		return true
+	}
+	remaining := rdpMoveFrameInterval - now.Sub(s.remoteLastPaintAt)
+	if s.remoteFlushTimer == nil && s.win != nil && !s.closed {
+		s.remoteFlushTimer = time.AfterFunc(remaining, func() {
+			s.remoteMoveMu.Lock()
+			s.remoteFlushTimer = nil
+			s.remoteLastPaintAt = time.Now()
+			s.remoteMoveMu.Unlock()
+			if s.closed {
+				return
+			}
+			if s.plugin != nil && s.plugin.headless() {
+				s.invalidate()
+				return
+			}
+			mygo.RunOnMain(func() {
+				if !s.closed {
+					s.invalidate()
+				}
+			})
+		})
+	}
+	s.remoteMoveMu.Unlock()
+	return false
+}
+
+func (s *captureSession) markRemoteImmediatePaint() {
+	s.remoteMoveMu.Lock()
+	if s.remoteFlushTimer != nil {
+		s.remoteFlushTimer.Stop()
+		s.remoteFlushTimer = nil
+	}
+	s.remoteLastPaintAt = time.Now()
+	s.remoteMoveMu.Unlock()
+}
+
 func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 	switch ev.Kind {
 	case ui.InputPointerMove:
@@ -1215,11 +1320,15 @@ func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 					return false
 				}
 			} else {
+				prevHovered := s.hoveredWindow
 				s.hoverHandle = handleNone
 				s.hoveredWindow = s.hitWindow(p)
+				if platform.IsRemoteSession() && !magVis && s.hoveredWindow == prevHovered {
+					return false
+				}
 			}
 		}
-		return true
+		return s.shouldPaintPointerMove(time.Now())
 
 	case ui.InputPointerDown:
 		if s.finishing {
@@ -1231,6 +1340,7 @@ func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 		if ev.Button != 0 {
 			return false
 		}
+		s.markRemoteImmediatePaint()
 		p := s.toPhysical(ev.X, ev.Y)
 		s.cursor = p
 		s.updateMagnifier(p)
@@ -1317,6 +1427,7 @@ func (s *captureSession) handleInput(ev ui.InputEvent) bool {
 		if ev.Button != 0 {
 			return false
 		}
+		s.markRemoteImmediatePaint()
 		p := s.toPhysical(ev.X, ev.Y)
 		s.cursor = p
 		switch s.mode {
@@ -1645,6 +1756,9 @@ func (s *captureSession) magnifierVisible() bool {
 	if s.pickingColor {
 		return true
 	}
+	if platform.IsRemoteSession() {
+		return false
+	}
 	return s.plugin != nil && s.plugin.Config().Capture.ShowMagnifier &&
 		((s.mode == modeNone && !s.hasSelection()) || s.mode == modeSelect || s.mode == modeResize)
 }
@@ -1669,7 +1783,7 @@ func (s *captureSession) cycleColorFormat() {
 }
 
 func (s *captureSession) updateMagnifier(p core.Point) {
-	if s.magnifier == nil || s.frame == nil || !s.magnifierVisible() {
+	if s.frame == nil || !s.magnifierVisible() {
 		return
 	}
 	cx, cy := int(math.Round(p.X))-s.monitor.Bounds.X, int(math.Round(p.Y))-s.monitor.Bounds.Y
@@ -1679,6 +1793,10 @@ func (s *captureSession) updateMagnifier(p core.Point) {
 	s.magnifierPX, s.magnifierPY = cx, cy
 	if s.magnifierBuf == nil {
 		s.magnifierBuf = image.NewRGBA(image.Rect(0, 0, magBitmapDim, magBitmapDim))
+	}
+	if s.magnifier == nil {
+		s.magnifier = ui.NewBitmap(s.magnifierBuf)
+		s.magnifier.Pixelated()
 	}
 	s.magnifierColor = fillMagnifierBuffer(s.frame, s.magnifierBuf, cx, cy)
 	s.magnifier.Update(s.magnifierBuf)
@@ -2118,6 +2236,7 @@ func captureActionLabel(action string) string {
 }
 
 func (s *captureSession) closeWindow() {
+	s.cancelRemoteFlush()
 	s.closed = true
 	if s.win != nil {
 		s.win.Close()
