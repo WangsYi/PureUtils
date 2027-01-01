@@ -501,3 +501,133 @@ func TestViewerOversizedPanoramaTiledRenderAndZoomOutToFit(t *testing.T) {
 		t.Fatalf("expected zoom out across fitScale (%.4f) on 52800px panorama to snap to fitView, zoom=%.4f", v.fitScale(), v.zoom)
 	}
 }
+
+func makeSyntheticJPEGBytes(sofMarker byte, w, h int, withBaselineThumb bool) []byte {
+	out := []byte{0xFF, 0xD8}
+	if withBaselineThumb {
+		// Embed a baseline SOF0 thumbnail inside APP1 to ensure segment skipping ignores it.
+		thumb := []byte{0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00}
+		app1Len := len(thumb) + 2
+		out = append(out, 0xFF, 0xE1, byte(app1Len>>8), byte(app1Len))
+		out = append(out, thumb...)
+	}
+	// Main frame SOF marker (11-byte segment body).
+	out = append(out, 0xFF, sofMarker, 0x00, 0x0B, 0x08, byte(h>>8), byte(h), byte(w>>8), byte(w), 0x01, 0x01, 0x11, 0x00)
+	// Minimal SOS + EOI.
+	out = append(out, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xFF, 0xD9)
+	return out
+}
+
+func TestIsProgressiveJPEG(t *testing.T) {
+	if isProgressiveJPEG(nil) {
+		t.Fatal("nil must not be progressive")
+	}
+	if isProgressiveJPEG([]byte("not a jpeg")) {
+		t.Fatal("non-JPEG must not be progressive")
+	}
+	if isProgressiveJPEG(makeSyntheticJPEGBytes(0xC0, 40000, 1800, false)) {
+		t.Fatal("SOF0 baseline JPEG must return false")
+	}
+	if !isProgressiveJPEG(makeSyntheticJPEGBytes(0xC2, 52855, 1950, false)) {
+		t.Fatal("SOF2 progressive JPEG must return true")
+	}
+	if !isProgressiveJPEG(makeSyntheticJPEGBytes(0xC2, 52855, 1950, true)) {
+		t.Fatal("SOF2 progressive JPEG with baseline EXIF thumbnail must return true")
+	}
+}
+
+func TestDecodeFullBytesForViewerProgressiveSkipsROI(t *testing.T) {
+	prev := codecsSupportsJPEGRegionFn
+	codecsSupportsJPEGRegionFn = func() bool { return true }
+	defer func() { codecsSupportsJPEGRegionFn = prev }()
+
+	// Construct a valid baseline and progressive oversized JPEG (20000x64).
+	base := makeSyntheticJPEGBytes(0xC0, 20000, 64, false)
+	_, tiBase, _, w, h, _, _, err := decodeFullBytesForViewer(base, "baseline.jpg", 0, false, false, true)
+	if err != nil || tiBase == nil {
+		t.Fatalf("expected baseline oversized JPEG to return ROI tiledImage, got ti=%v err=%v", tiBase, err)
+	}
+	defer tiBase.Release()
+	if !tiBase.IsJPEGRegion() || w != 20000 || h != 64 {
+		t.Fatalf("expected IsJPEGRegion=true 20000x64, got %v %dx%d", tiBase.IsJPEGRegion(), w, h)
+	}
+
+	// Progressive oversized JPEG must NOT enter the per-tile ROI fast path (it will
+	// fall through to DecodeSource, which returns an error on this stub header — proving
+	// ROI was cleanly bypassed).
+	prog := makeSyntheticJPEGBytes(0xC2, 20000, 64, true)
+	_, tiProg, _, _, _, _, _, err := decodeFullBytesForViewer(prog, "progressive.jpg", 0, false, false, true)
+	if tiProg != nil && tiProg.IsJPEGRegion() {
+		tiProg.Release()
+		t.Fatal("expected progressive JPEG to skip per-tile JPEG ROI fast path")
+	}
+	if err == nil && tiProg != nil {
+		tiProg.Release()
+	}
+}
+
+func TestTiledImageAsyncJPEGRegionNonBlocking(t *testing.T) {
+	gate := make(chan struct{})
+	readyCh := make(chan struct{}, 4)
+
+	preview := image.NewRGBA(image.Rect(0, 0, 256, 64))
+	for i := 0; i < len(preview.Pix); i += 4 {
+		preview.Pix[i+0], preview.Pix[i+1], preview.Pix[i+2], preview.Pix[i+3] = 20, 40, 80, 255
+	}
+	fb := ui.NewBitmap(preview)
+	defer fb.ReleasePixels()
+
+	ti := newJPEGRegionTiledImage([]byte("fake"), 4096, 1024, 2048, func(_ []byte, rect image.Rectangle, dst *image.RGBA) error {
+		<-gate
+		for y := 0; y < rect.Dy(); y++ {
+			row := dst.Pix[y*dst.Stride:]
+			for x := 0; x < rect.Dx()*4; x += 4 {
+				row[x+0], row[x+1], row[x+2], row[x+3] = 200, 60, 40, 255
+			}
+		}
+		return nil
+	})
+	ti.SetFallbackBitmap(fb)
+	ti.SetOnTileReady(func() {
+		select {
+		case readyCh <- struct{}{}:
+		default:
+		}
+	})
+
+	view := func(c *ui.Context) {
+		ui.Box(c).Fill().Draw(func(p *ui.Painter, box ui.Rect) {
+			ti.paint(p, box, box, 0, ui.ImageOptions{})
+		})
+	}
+	tt := ui.NewTester(view, 400, 100)
+
+	// First frame MUST return immediately without blocking on gate.
+	start := time.Now()
+	tt.Frame()
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		close(gate)
+		ti.Release()
+		t.Fatalf("paint() blocked for %v while ROI decode was gated", elapsed)
+	}
+	if ti.CachedCount() != 0 {
+		close(gate)
+		ti.Release()
+		t.Fatalf("expected 0 cached tiles before async decode completes, got %d", ti.CachedCount())
+	}
+
+	// Release gate, wait for worker callback, then next frame drains into ti.tiles.
+	close(gate)
+	select {
+	case <-readyCh:
+	case <-time.After(2 * time.Second):
+		ti.Release()
+		t.Fatal("timed out waiting for async tile ready callback")
+	}
+	tt.Frame()
+	if ti.CachedCount() == 0 {
+		ti.Release()
+		t.Fatal("expected decoded tile to be drained into cache on next paint")
+	}
+	ti.Release()
+}

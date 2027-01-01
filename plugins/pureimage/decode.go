@@ -181,9 +181,55 @@ func decodeFullForViewer(path string, rotate int, flipH, flipV, allowTiles bool)
 	return decodeFullBytesForViewer(data, path, rotate, flipH, flipV, allowTiles)
 }
 
+// isProgressiveJPEG walks top-level JPEG segments after SOI (0xFF 0xD8),
+// skipping APPn/metadata segments (including embedded EXIF thumbnails), and
+// reports whether the main image frame uses a progressive SOF marker.
+func isProgressiveJPEG(data []byte) bool {
+	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+		return false
+	}
+	i := 2
+	for i < len(data) {
+		if data[i] != 0xFF {
+			return false
+		}
+		for i < len(data) && data[i] == 0xFF {
+			i++
+		}
+		if i >= len(data) {
+			return false
+		}
+		marker := data[i]
+		i++
+		switch marker {
+		case 0x00, 0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7:
+			// Byte-stuffing, TEM, or standalone restart markers have no length.
+			continue
+		case 0xD9, 0xDA:
+			// EOI or SOS before any SOF marker.
+			return false
+		case 0xC2, 0xC6, 0xCA, 0xCE:
+			// Progressive DCT SOF markers (Huffman/Arithmetic, differential or not).
+			return true
+		case 0xC0, 0xC1, 0xC3, 0xC5, 0xC7, 0xC9, 0xCB, 0xCD, 0xCF:
+			// Baseline / sequential / lossless SOF markers.
+			return false
+		}
+		if i+2 > len(data) {
+			return false
+		}
+		segLen := int(data[i])<<8 | int(data[i+1])
+		if segLen < 2 || i+segLen > len(data) {
+			return false
+		}
+		i += segLen
+	}
+	return false
+}
+
 func decodeFullBytesForViewer(data []byte, path string, rotate int, flipH, flipV, allowTiles bool) (*ui.Bitmap, *tiledImage, image.Image, int, int, ExifData, bool, error) {
 	isJPEG := IsJPEGExt(filepath.Ext(path))
-	if isJPEG && allowTiles && rotate == 0 && !flipH && !flipV && codecsSupportsJPEGRegionFn() {
+	if isJPEG && allowTiles && rotate == 0 && !flipH && !flipV && codecsSupportsJPEGRegionFn() && !isProgressiveJPEG(data) {
 		ex := ParseExif(data)
 		if ex.Orientation == 1 {
 			if cfg, fmtName, cerr := image.DecodeConfig(bytes.NewReader(data)); cerr == nil &&

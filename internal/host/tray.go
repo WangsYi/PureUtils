@@ -1,7 +1,13 @@
 package host
 
 import (
+	"bytes"
+	"image"
+	"image/draw"
+	"image/png"
+	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -11,6 +17,132 @@ import (
 	"pureutils/pkg/purekit/i18n"
 	"pureutils/pkg/purekit/platform"
 )
+
+var (
+	trayBadgedIconOnce sync.Once
+	trayBadgedIconPNG  []byte
+)
+
+func renderTrayIconWithUpdateBadge(basePNG []byte) ([]byte, error) {
+	if len(basePNG) == 0 {
+		return nil, image.ErrFormat
+	}
+	src, err := png.Decode(bytes.NewReader(basePNG))
+	if err != nil {
+		return nil, err
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil, image.ErrFormat
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
+
+	size := float64(min(w, h))
+	r := max(3.0, size*0.22)
+	ringR := r + max(1.5, size*0.055)
+	pad := max(1.0, size*0.02)
+	cx := float64(w) - ringR - pad
+	cy := ringR + pad
+
+	blendOver := func(px, py int, cr, cg, cb, ca float64) {
+		if ca <= 0 {
+			return
+		}
+		if ca > 1 {
+			ca = 1
+		}
+		off := py*dst.Stride + px*4
+		dr := float64(dst.Pix[off+0]) / 255.0
+		dg := float64(dst.Pix[off+1]) / 255.0
+		db := float64(dst.Pix[off+2]) / 255.0
+		da := float64(dst.Pix[off+3]) / 255.0
+
+		outA := ca + da*(1-ca)
+		if outA <= 0 {
+			return
+		}
+		dst.Pix[off+0] = uint8(math.Round(((cr*ca + dr*da*(1-ca)) / outA) * 255.0))
+		dst.Pix[off+1] = uint8(math.Round(((cg*ca + dg*da*(1-ca)) / outA) * 255.0))
+		dst.Pix[off+2] = uint8(math.Round(((cb*ca + db*da*(1-ca)) / outA) * 255.0))
+		dst.Pix[off+3] = uint8(math.Round(outA * 255.0))
+	}
+
+	x0 := max(0, int(math.Floor(cx-ringR-1)))
+	x1 := min(w-1, int(math.Ceil(cx+ringR+1)))
+	y0 := max(0, int(math.Floor(cy-ringR-1)))
+	y1 := min(h-1, int(math.Ceil(cy+ringR+1)))
+
+	// Dark contrast ring (#141418, alpha 0.90) then vivid coral-orange dot (#FF5A36).
+	for py := y0; py <= y1; py++ {
+		for px := x0; px <= x1; px++ {
+			d := math.Hypot(float64(px)+0.5-cx, float64(py)+0.5-cy)
+			if ringA := math.Max(0, math.Min(1, ringR-d+0.5)); ringA > 0 {
+				blendOver(px, py, 0x14/255.0, 0x14/255.0, 0x18/255.0, ringA*0.90)
+			}
+			if dotA := math.Max(0, math.Min(1, r-d+0.5)); dotA > 0 {
+				blendOver(px, py, 0xFF/255.0, 0x5A/255.0, 0x36/255.0, dotA)
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, dst); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func trayIconBytes(hasUpdate bool) []byte {
+	if !hasUpdate {
+		return iconPNG
+	}
+	trayBadgedIconOnce.Do(func() {
+		if rendered, err := renderTrayIconWithUpdateBadge(iconPNG); err == nil && len(rendered) > 0 {
+			trayBadgedIconPNG = rendered
+		}
+	})
+	if len(trayBadgedIconPNG) > 0 {
+		return trayBadgedIconPNG
+	}
+	return iconPNG
+}
+
+func (a *App) activeTrayUpdateSnapshot() (UpdateSnapshot, bool) {
+	if a.updater == nil {
+		return UpdateSnapshot{}, false
+	}
+	snap := a.updater.Snapshot()
+	if snap.Release == nil || strings.TrimSpace(snap.Release.TagName) == "" {
+		return snap, false
+	}
+	switch snap.Status {
+	case UpdateAvailable:
+		if snap.Release.TagName == a.HostConfig().Update.SkippedVersion {
+			return snap, false
+		}
+		return snap, true
+	case UpdateDownloading, UpdateReady, UpdateInstalling:
+		return snap, true
+	default:
+		return snap, false
+	}
+}
+
+func trayUpdatePercent(snap UpdateSnapshot) (int, bool) {
+	if snap.TotalBytes <= 0 {
+		return 0, false
+	}
+	pct := int((snap.DoneBytes * 100) / snap.TotalBytes)
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return pct, true
+}
 
 var defaultTrayVerifyDelays = []time.Duration{
 	1 * time.Second,
@@ -74,14 +206,16 @@ func (a *App) createTrayIcon() error {
 	if trayID == "" {
 		trayID = "PureUtils"
 	}
+	_, hasUpdate := a.activeTrayUpdateSnapshot()
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:      trayID,
-		Icon:    iconPNG,
+		Icon:    trayIconBytes(hasUpdate),
 		ToolTip: trayID,
 	})
 	if err != nil {
 		return err
 	}
+	a.trayIconBadged = hasUpdate
 	tray.OnClick(func() {
 		a.handleTrayClick()
 	})
@@ -294,50 +428,86 @@ func (a *App) buildTrayEntries() []trayMenuEntry {
 		entries = append(entries, group...)
 	}
 
-	updateEntry := trayMenuEntry{
-		Label:   i18n.S("检查更新", "Check for Updates"),
-		OnClick: func() { a.ExecuteCommand(core.CmdCheckUpdate) },
-	}
-	if a.updater != nil {
-		snap := a.updater.Snapshot()
-		openAdv := func() { a.OpenSettings("advanced") }
+	snap, hasUpdate := a.activeTrayUpdateSnapshot()
+	if hasUpdate {
+		tag := snap.Release.TagName
+		var topUpdate trayMenuEntry
 		switch snap.Status {
 		case UpdateReady:
-			if snap.Release != nil && snap.Release.TagName != "" {
-				updateEntry = trayMenuEntry{
-					Label:   i18n.F("安装更新 %s", "Install Update %s", snap.Release.TagName),
-					Accent:  true,
-					OnClick: openAdv,
-				}
+			topUpdate = trayMenuEntry{
+				Label:   i18n.F("立即更新并重启 (%s)", "Update & Restart (%s)", tag),
+				Accent:  true,
+				OnClick: func() { a.UpdateAndRestart() },
 			}
 		case UpdateAvailable:
-			if snap.Release != nil && snap.Release.TagName != "" {
-				updateEntry = trayMenuEntry{
-					Label:   i18n.F("发现新版本 %s", "Update Available: %s", snap.Release.TagName),
+			topUpdate = trayMenuEntry{
+				Label:   i18n.F("更新并重启 (%s)", "Update & Restart (%s)", tag),
+				Accent:  true,
+				OnClick: func() { a.UpdateAndRestart() },
+			}
+		case UpdateDownloading:
+			if pct, ok := trayUpdatePercent(snap); ok {
+				if snap.AutoInstall {
+					topUpdate = trayMenuEntry{
+						Label:   i18n.F("正在更新 %s (%d%%)…", "Updating %s (%d%%)…", tag, pct),
+						Accent:  true,
+						OnClick: func() { a.OpenSettings("advanced") },
+					}
+				} else {
+					topUpdate = trayMenuEntry{
+						Label:   i18n.F("下载中 %s (%d%%) · 完成后重启", "Downloading %s (%d%%) · Restart on finish", tag, pct),
+						Accent:  true,
+						OnClick: func() { a.UpdateAndRestart() },
+					}
+				}
+			} else if snap.AutoInstall {
+				topUpdate = trayMenuEntry{
+					Label:   i18n.F("正在更新 %s…", "Updating %s…", tag),
 					Accent:  true,
-					OnClick: openAdv,
+					OnClick: func() { a.OpenSettings("advanced") },
+				}
+			} else {
+				topUpdate = trayMenuEntry{
+					Label:   i18n.F("下载中 %s · 完成后重启", "Downloading %s · Restart on finish", tag),
+					Accent:  true,
+					OnClick: func() { a.UpdateAndRestart() },
 				}
 			}
+		case UpdateInstalling:
+			topUpdate = trayMenuEntry{
+				Label:    i18n.F("正在安装更新 %s…", "Installing %s…", tag),
+				Accent:   true,
+				Disabled: true,
+			}
 		}
+		appendGroup([]trayMenuEntry{topUpdate})
 	}
 
-	appendGroup(primary)
-	appendGroup(toggles)
-	appendGroup([]trayMenuEntry{
-		updateEntry,
-		{
+	footer := make([]trayMenuEntry, 0, 4)
+	if !hasUpdate {
+		footer = append(footer, trayMenuEntry{
+			Label:   i18n.S("检查更新", "Check for Updates"),
+			OnClick: func() { a.ExecuteCommand(core.CmdCheckUpdate) },
+		})
+	}
+	footer = append(footer,
+		trayMenuEntry{
 			Label:   i18n.S("使用引导", "Setup Guide"),
 			OnClick: func() { a.ExecuteCommand(core.CmdShowOnboarding) },
 		},
-		{
+		trayMenuEntry{
 			Label:   i18n.S("设置", "Settings"),
 			OnClick: func() { a.ExecuteCommand(core.CmdShowSettings) },
 		},
-		{
+		trayMenuEntry{
 			Label:   i18n.S("退出 PureUtils", "Quit PureUtils"),
 			OnClick: func() { a.ExecuteCommand(core.CmdExit) },
 		},
-	})
+	)
+
+	appendGroup(primary)
+	appendGroup(toggles)
+	appendGroup(footer)
 
 	return entries
 }
@@ -423,6 +593,29 @@ func (a *App) RebuildTray() {
 
 func (a *App) updateTrayStatus() {
 	if a.tray == nil {
+		return
+	}
+	snap, hasUpdate := a.activeTrayUpdateSnapshot()
+	if a.trayIconBadged != hasUpdate {
+		_ = a.tray.SetIcon(trayIconBytes(hasUpdate), false)
+		a.trayIconBadged = hasUpdate
+	}
+	if hasUpdate {
+		tag := snap.Release.TagName
+		switch snap.Status {
+		case UpdateReady:
+			a.tray.SetToolTip(i18n.F("PureUtils — 新版本 %s 已就绪（右键更新并重启）", "PureUtils — %s Ready (Right-click to update & restart)", tag))
+		case UpdateDownloading:
+			if pct, ok := trayUpdatePercent(snap); ok {
+				a.tray.SetToolTip(i18n.F("PureUtils — 正在下载 %s (%d%%)", "PureUtils — Downloading %s (%d%%)", tag, pct))
+			} else {
+				a.tray.SetToolTip(i18n.F("PureUtils — 正在下载 %s…", "PureUtils — Downloading %s…", tag))
+			}
+		case UpdateInstalling:
+			a.tray.SetToolTip(i18n.F("PureUtils — 正在安装 %s…", "PureUtils — Installing %s…", tag))
+		default:
+			a.tray.SetToolTip(i18n.F("PureUtils — 发现新版本 %s（右键更新并重启）", "PureUtils — Update %s Available (Right-click to update & restart)", tag))
+		}
 		return
 	}
 	plugins := a.snapshotPlugins()

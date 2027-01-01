@@ -75,6 +75,7 @@ type App struct {
 	trayRecreateFn     func() error
 	trayMenuWin        *mygo.Window
 	trayMenuView       *trayMenuView
+	trayIconBadged     bool
 	trayDblClick       trayDoubleClickDetector
 	displayChangeOff   func()
 	hotkeyMu           sync.RWMutex
@@ -220,19 +221,37 @@ func NewApp(opts Options) (*App, error) {
 
 	var trayStatusMu sync.Mutex
 	var lastTrayStatus UpdateStatus
+	var lastTrayAutoInstall bool
+	lastTrayPctBucket := -1
 	a.updater = NewUpdater(UpdaterOptions{
 		CurrentVersion: core.AppVersion,
 		DataDir:        filepath.Join(opts.Paths.Home, "updates"),
 		OnChange: func(snap UpdateSnapshot) {
 			a.InvalidateSettings()
+			pctBucket := -1
+			if snap.Status == UpdateDownloading && snap.TotalBytes > 0 {
+				pct := int((snap.DoneBytes * 100) / snap.TotalBytes)
+				if pct < 0 {
+					pct = 0
+				}
+				if pct > 100 {
+					pct = 100
+				}
+				pctBucket = pct / 5
+			}
 			trayStatusMu.Lock()
-			changed := snap.Status != lastTrayStatus
-			if changed {
+			statusChanged := snap.Status != lastTrayStatus
+			autoChanged := snap.AutoInstall != lastTrayAutoInstall
+			pctChanged := snap.Status == UpdateDownloading && pctBucket != lastTrayPctBucket
+			if statusChanged || autoChanged || pctChanged {
 				lastTrayStatus = snap.Status
+				lastTrayAutoInstall = snap.AutoInstall
+				lastTrayPctBucket = pctBucket
 			}
 			trayStatusMu.Unlock()
-			if changed && (snap.Status == UpdateAvailable || snap.Status == UpdateReady ||
-				snap.Status == UpdateUpToDate || snap.Status == UpdateError || snap.Status == UpdateIdle) {
+			if autoChanged || pctChanged || (statusChanged && (snap.Status == UpdateAvailable || snap.Status == UpdateDownloading ||
+				snap.Status == UpdateReady || snap.Status == UpdateInstalling ||
+				snap.Status == UpdateUpToDate || snap.Status == UpdateError || snap.Status == UpdateIdle)) {
 				a.RebuildTray()
 			}
 		},
@@ -1440,11 +1459,69 @@ func (a *App) InstallUpdate() error {
 	return a.updater.InstallAndRestart()
 }
 
+// UpdateAndRestart initiates a one-click update and restart from the tray menu:
+// ready updates install immediately, available updates download and auto-install,
+// and in-flight downloads arm auto-install (or open Settings if already armed).
+func (a *App) UpdateAndRestart() {
+	if a.updater == nil || a.shuttingDown.Load() {
+		a.OpenSettings("advanced")
+		return
+	}
+	snap := a.updater.Snapshot()
+	tag := ""
+	if snap.Release != nil {
+		tag = snap.Release.TagName
+	}
+	switch snap.Status {
+	case UpdateReady:
+		if err := a.InstallUpdate(); err != nil {
+			if a.log != nil {
+				a.log.Errorf("托盘一键更新启动失败: %v", err)
+			}
+			a.NotifyRich(purekit.Notification{
+				Title:       i18n.S("安装更新失败", "Failed to Install Update"),
+				Body:        err.Error(),
+				Kind:        purekit.NotifyError,
+				Icon:        pureui.IconDownload,
+				SettingsTab: "advanced",
+			})
+		}
+	case UpdateAvailable:
+		a.updater.StartDownloadAndInstall(a.HostConfig().Update.DownloadSource)
+		a.NotifyRich(purekit.Notification{
+			Title:       i18n.F("正在更新至 %s", "Updating to %s", tag),
+			Body:        i18n.S("下载完成后将自动安装并重启。", "PureUtils will install and restart automatically when ready."),
+			Kind:        purekit.NotifyInfo,
+			Icon:        pureui.IconDownload,
+			SettingsTab: "advanced",
+		})
+	case UpdateDownloading:
+		if !snap.AutoInstall {
+			a.updater.StartDownloadAndInstall(a.HostConfig().Update.DownloadSource)
+			a.NotifyRich(purekit.Notification{
+				Title:       i18n.F("正在更新至 %s", "Updating to %s", tag),
+				Body:        i18n.S("下载完成后将自动安装并重启。", "Will install and restart automatically once download completes."),
+				Kind:        purekit.NotifyInfo,
+				Icon:        pureui.IconDownload,
+				SettingsTab: "advanced",
+			})
+			return
+		}
+		a.OpenSettings("advanced")
+	default:
+		a.OpenSettings("advanced")
+	}
+}
+
 // SkipUpdateVersion records ver so background notifications ignore it until a newer tag appears.
 func (a *App) SkipUpdateVersion(ver string) error {
 	hc := a.HostConfig()
 	hc.Update.SkippedVersion = strings.TrimSpace(ver)
-	return a.SaveHostConfig(hc)
+	err := a.SaveHostConfig(hc)
+	if err == nil {
+		a.RebuildTray()
+	}
+	return err
 }
 
 func (a *App) startUpdateScheduler() {

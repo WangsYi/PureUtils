@@ -149,6 +149,7 @@ type UpdateSnapshot struct {
 	LastCheck      time.Time
 	Err            string
 	Background     bool
+	AutoInstall    bool
 }
 
 // UpdaterOptions configures a PureUtils Updater instance.
@@ -234,6 +235,7 @@ type Updater struct {
 	checkCancel context.CancelFunc
 	dlCancel    context.CancelFunc
 	lastCfg     config.UpdateConfig
+	autoInstall bool
 }
 
 // NewUpdater creates an Updater with optional test overrides.
@@ -997,9 +999,39 @@ func (u *Updater) StartDownload(source string) {
 	}()
 }
 
+// StartDownloadAndInstall downloads the discovered release (or arms auto-install
+// on an in-flight download) and automatically calls InstallAndRestart once verified.
+// If the release is already downloaded and ready, it launches the installer immediately.
+func (u *Updater) StartDownloadAndInstall(source string) {
+	u.mu.Lock()
+	if u.snap.Status == UpdateReady && strings.TrimSpace(u.snap.DownloadedPath) != "" {
+		u.mu.Unlock()
+		go func() { _ = u.InstallAndRestart() }()
+		return
+	}
+	if u.snap.Status == UpdateDownloading {
+		u.autoInstall = true
+		u.snap.AutoInstall = true
+		u.mu.Unlock()
+		u.emitChange()
+		return
+	}
+	if u.snap.Status != UpdateAvailable || u.snap.Release == nil {
+		u.mu.Unlock()
+		return
+	}
+	u.autoInstall = true
+	u.snap.AutoInstall = true
+	u.mu.Unlock()
+	u.emitChange()
+	u.StartDownload(source)
+}
+
 // CancelDownload aborts an active update download.
 func (u *Updater) CancelDownload() {
 	u.mu.Lock()
+	u.autoInstall = false
+	u.snap.AutoInstall = false
 	cancel := u.dlCancel
 	u.mu.Unlock()
 	if cancel != nil {
@@ -1079,17 +1111,29 @@ func (u *Updater) Download(ctx context.Context, source string) error {
 
 		u.mu.Lock()
 		u.dlCancel = nil
+		autoInstall := u.autoInstall
+		u.autoInstall = false
+		u.snap.AutoInstall = false
 		u.snap.Status = UpdateReady
 		u.snap.DownloadedPath = targetPath
 		u.snap.Err = ""
 		u.snap.Stage = i18n.F("新版本 %s 已下载就绪", "Version %s is ready to install", rel.TagName)
-		shouldNotify := bg && u.state.ReadyVersion != rel.TagName
+		shouldNotify := !autoInstall && bg && u.state.ReadyVersion != rel.TagName
 		if shouldNotify {
 			u.state.ReadyVersion = rel.TagName
 			u.saveStateLocked()
 		}
 		u.mu.Unlock()
 		u.emitChange()
+		if autoInstall {
+			if err := u.InstallAndRestart(); err != nil && u.onNotify != nil {
+				u.onNotify(
+					i18n.F("PureUtils %s 安装启动失败", "Failed to Install PureUtils %s", rel.TagName),
+					err.Error(),
+				)
+			}
+			return nil
+		}
 		if shouldNotify && u.onNotify != nil {
 			u.onNotify(
 				i18n.F("PureUtils %s 已下载就绪", "PureUtils %s Ready to Install", rel.TagName),
@@ -1101,6 +1145,9 @@ func (u *Updater) Download(ctx context.Context, source string) error {
 
 	u.mu.Lock()
 	u.dlCancel = nil
+	hadAutoInstall := u.autoInstall
+	u.autoInstall = false
+	u.snap.AutoInstall = false
 	if errors.Is(lastErr, context.Canceled) || ctx.Err() != nil {
 		if u.snap.Release != nil {
 			u.snap.Status = UpdateAvailable
@@ -1120,8 +1167,18 @@ func (u *Updater) Download(ctx context.Context, source string) error {
 			lastErr = errors.New(u.snap.Err)
 		}
 	}
+	notifyErr := ""
+	if hadAutoInstall && !errors.Is(lastErr, context.Canceled) {
+		notifyErr = u.snap.Err
+	}
 	u.mu.Unlock()
 	u.emitChange()
+	if notifyErr != "" && u.onNotify != nil {
+		u.onNotify(
+			i18n.F("PureUtils %s 更新下载失败", "PureUtils %s Update Download Failed", rel.TagName),
+			notifyErr,
+		)
+	}
 	return lastErr
 }
 
@@ -1313,6 +1370,8 @@ func (u *Updater) CleanupOldDownloads() {
 // Stop cancels any active check or download goroutine during application shutdown.
 func (u *Updater) Stop() {
 	u.mu.Lock()
+	u.autoInstall = false
+	u.snap.AutoInstall = false
 	chk := u.checkCancel
 	dl := u.dlCancel
 	u.checkCancel = nil

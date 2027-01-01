@@ -1,10 +1,12 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,11 +15,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/core"
+	"pureutils/pkg/purekit/i18n"
 )
 
 func buildFakeSetupEXE(size int, fill byte) ([]byte, string) {
@@ -539,5 +543,193 @@ func TestSelectReleaseAssetPrefersStandardOverFull(t *testing.T) {
 	got3, ok3 := selectReleaseAsset(onlyFull, "v1.10.3", "")
 	if !ok3 || got3.Name != "PureUtils-1.10.3-setup-full.exe" {
 		t.Fatalf("expected fallback to setup-full when alone, got (%+v, %v)", got3, ok3)
+	}
+}
+
+func TestRenderTrayIconWithUpdateBadge(t *testing.T) {
+	baseImg, err := png.Decode(bytes.NewReader(iconPNG))
+	if err != nil {
+		t.Fatalf("decode iconPNG: %v", err)
+	}
+	badgedBytes, err := renderTrayIconWithUpdateBadge(iconPNG)
+	if err != nil {
+		t.Fatalf("renderTrayIconWithUpdateBadge: %v", err)
+	}
+	if bytes.Equal(badgedBytes, iconPNG) {
+		t.Fatal("expected badged PNG bytes to differ from base iconPNG")
+	}
+	badgedImg, err := png.Decode(bytes.NewReader(badgedBytes))
+	if err != nil {
+		t.Fatalf("decode badged PNG: %v", err)
+	}
+	if badgedImg.Bounds().Size() != baseImg.Bounds().Size() {
+		t.Fatalf("size mismatch: got %v, want %v", badgedImg.Bounds().Size(), baseImg.Bounds().Size())
+	}
+
+	// Verify the center of the top-right badge dot is vivid coral-orange (#FF5A36).
+	w, h := badgedImg.Bounds().Dx(), badgedImg.Bounds().Dy()
+	size := float64(min(w, h))
+	r := max(3.0, size*0.22)
+	ringR := r + max(1.5, size*0.055)
+	pad := max(1.0, size*0.02)
+	cx := int(float64(w) - ringR - pad)
+	cy := int(ringR + pad)
+	cr, cg, cb, ca := badgedImg.At(cx, cy).RGBA()
+	if cr>>8 < 245 || (cg>>8) < 75 || (cg>>8) > 105 || (cb>>8) < 40 || (cb>>8) > 70 || ca>>8 < 245 {
+		t.Fatalf("unexpected badge dot color at (%d,%d): RGBA=(%d,%d,%d,%d)", cx, cy, cr>>8, cg>>8, cb>>8, ca>>8)
+	}
+}
+
+func TestTrayUpdateBadgeMenuAndOneClickUpdateAndRestart(t *testing.T) {
+	prevPref, prevLang := i18n.Preference(), i18n.Current()
+	defer func() {
+		i18n.SetPreference(prevPref)
+		i18n.Set(prevLang)
+	}()
+
+	setupBytes, setupSHA := buildFakeSetupEXE(8192, 0x4A)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/download/PureUtils-9.9.9-setup.exe":
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(setupBytes)))
+			_, _ = w.Write(setupBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	a := testHostWithModules(t, CompiledModules(), nil, nil)
+	updateDir := filepath.Join(t.TempDir(), "updates")
+
+	var mu sync.Mutex
+	var launchedPkg string
+	quitDone := make(chan struct{}, 2)
+
+	u := NewUpdater(UpdaterOptions{
+		CurrentVersion: "1.0.0",
+		DataDir:        updateDir,
+		ExePath:        `C:\Users\demo\AppData\Local\Programs\PureUtils\PureUtils.exe`,
+		HTTPClient:     srv.Client(),
+		MirrorPrefixes: map[string]string{},
+		MinAssetBytes:  1024,
+		LaunchInstallerFn: func(installerPath, _ string) error {
+			mu.Lock()
+			launchedPkg = installerPath
+			mu.Unlock()
+			return nil
+		},
+		OnQuit: func() {
+			select {
+			case quitDone <- struct{}{}:
+			default:
+			}
+		},
+	})
+	u.snap.Status = UpdateAvailable
+	u.snap.Release = &ReleaseInfo{
+		TagName:     "v9.9.9",
+		Version:     "9.9.9",
+		AssetName:   "PureUtils-9.9.9-setup.exe",
+		AssetURL:    srv.URL + "/download/PureUtils-9.9.9-setup.exe",
+		AssetSize:   int64(len(setupBytes)),
+		AssetSHA256: setupSHA,
+		IsInstaller: true,
+	}
+	a.updater = u
+
+	// 1. UpdateAvailable in ZH and EN (zero Han in EN), rendered across Mica Dark/Light & non-vibrant fallback.
+	i18n.SetPreference(i18n.PrefZH)
+	entriesZH := a.buildTrayEntries()
+	if len(entriesZH) == 0 || !entriesZH[0].Accent || entriesZH[0].Label != "更新并重启 (v9.9.9)" {
+		t.Fatalf("unexpected ZH top tray entry: %+v", entriesZH[0])
+	}
+	for _, e := range entriesZH {
+		if e.Label == "检查更新" {
+			t.Fatal("expected redundant Check for Updates entry to be omitted while update is active")
+		}
+	}
+
+	i18n.SetPreference(i18n.PrefEN)
+	entriesEN := a.buildTrayEntries()
+	if len(entriesEN) == 0 || !entriesEN[0].Accent || entriesEN[0].Label != "Update & Restart (v9.9.9)" {
+		t.Fatalf("unexpected EN top tray entry: %+v", entriesEN[0])
+	}
+	for _, r := range entriesEN[0].Label {
+		if unicode.Is(unicode.Han, r) {
+			t.Fatalf("EN tray update entry contains Han character: %q", entriesEN[0].Label)
+		}
+	}
+
+	a.showTrayMenu()
+	dipW, dipH := measureTrayMenuDIPSize(a.trayMenuView.entries)
+	tt := ui.NewTester(a.trayMenuView.view, dipW, dipH)
+	for _, vibrant := range []bool{true, false} {
+		tt.SetVibrancy(vibrant)
+		for _, dark := range []bool{true, false} {
+			tt.SetDark(dark)
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+			if tt.Image() == nil {
+				t.Fatalf("tray menu render nil for vibrant=%v dark=%v", vibrant, dark)
+			}
+		}
+	}
+	a.closeTrayMenu()
+
+	// 2. Clicking top Update & Restart entry on UpdateAvailable downloads AND auto-installs + quits.
+	entriesEN[0].OnClick()
+	select {
+	case <-quitDone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for auto-install & quit, snap=%+v", u.Snapshot())
+	}
+	mu.Lock()
+	gotPkg := launchedPkg
+	mu.Unlock()
+	if filepath.Base(gotPkg) != "PureUtils-9.9.9-setup.exe" {
+		t.Fatalf("unexpected launched installer: %q", gotPkg)
+	}
+
+	// 3. UpdateReady shows immediate update & restart label and installs synchronously when clicked.
+	mu.Lock()
+	launchedPkg = ""
+	mu.Unlock()
+	u.mu.Lock()
+	u.snap.Status = UpdateReady
+	u.snap.DownloadedPath = gotPkg
+	u.mu.Unlock()
+	i18n.SetPreference(i18n.PrefZH)
+	readyEntries := a.buildTrayEntries()
+	if len(readyEntries) == 0 || readyEntries[0].Label != "立即更新并重启 (v9.9.9)" {
+		t.Fatalf("unexpected ready tray entry: %+v", readyEntries[0])
+	}
+	readyEntries[0].OnClick()
+	mu.Lock()
+	gotPkg2 := launchedPkg
+	mu.Unlock()
+	if gotPkg2 != gotPkg {
+		t.Fatalf("expected UpdateReady click to immediately launch %q, got %q", gotPkg, gotPkg2)
+	}
+
+	// 4. Skipping the version clears activeTrayUpdateSnapshot and restores normal Check for Updates.
+	u.mu.Lock()
+	u.snap.Status = UpdateAvailable
+	u.mu.Unlock()
+	if err := a.SkipUpdateVersion("v9.9.9"); err != nil {
+		t.Fatalf("SkipUpdateVersion: %v", err)
+	}
+	if _, active := a.activeTrayUpdateSnapshot(); active {
+		t.Fatal("expected skipped version to deactivate tray update badge")
+	}
+	afterSkip := a.buildTrayEntries()
+	foundCheck := false
+	for _, e := range afterSkip {
+		if e.Label == "检查更新" {
+			foundCheck = true
+		}
+	}
+	if !foundCheck {
+		t.Fatal("expected normal Check for Updates entry after skipping version")
 	}
 }

@@ -1774,6 +1774,18 @@ func (v *Viewer) maybeLoadFull(z float32) {
 				// Oversized image (>16384px): keep safe preview v.bmp for thumbnails/transitions
 				// and render crisp 1:1 visible tiles through v.fullTiles.
 				tiles.SetFallbackBitmap(v.bmp)
+				if !v.cb.Headless {
+					tiles.SetOnTileReady(func() {
+						mygo.RunOnMain(func() {
+							if v.closed.Load() || v.seq.Load() != seq || v.fullTiles != tiles {
+								return
+							}
+							if v.win != nil {
+								v.win.Invalidate()
+							}
+						})
+					})
+				}
 				v.fullTiles = tiles
 			} else if bmp != nil {
 				old := v.bmp

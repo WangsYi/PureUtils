@@ -4,6 +4,7 @@ import (
 	"image"
 	stddraw "image/draw"
 	"math"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -22,6 +23,10 @@ const (
 	// maxCachedTiles caps resident GPU tile bitmaps via LRU eviction (hard cap
 	// 8 * 16 MB = 128 MB) so panning across 100-500 MP panoramas keeps RAM/VRAM bounded.
 	maxCachedTiles = 8
+
+	// maxAsyncTileWorkers caps concurrent background JPEG ROI decodes to keep
+	// peak scratch memory and CPU bursts bounded.
+	maxAsyncTileWorkers = 2
 )
 
 type cachedTile struct {
@@ -34,10 +39,18 @@ type regionDecodeFunc func(data []byte, rect image.Rectangle, dst *image.RGBA) e
 // tiledImage renders images larger than gpuMaxTextureDim by lazily extracting
 // or ROI-decoding and caching only the tiles intersecting the active viewport.
 type tiledImage struct {
+	mu             sync.Mutex
+	released       bool
+	fallbackFailed bool
+	pending        map[int]bool
+	ready          map[int]*image.RGBA
+	onTileReady    func()
+	sem            chan struct{}
+
 	src          image.Image
 	jpegData     []byte
 	regionDecode regionDecodeFunc
-	fallbackBmp  *ui.Bitmap // non-owning preview bitmap used when zoomed far out
+	fallbackBmp  *ui.Bitmap // non-owning preview bitmap used when zoomed far out or while async tiles decode
 	w, h         int
 	tileSize     int
 	cols         int
@@ -103,17 +116,64 @@ func newJPEGRegionTiledImage(jpegData []byte, origW, origH, tileSize int, region
 	}
 }
 
+// SetOnTileReady enables non-blocking background JPEG ROI tile decoding during
+// paint(), invoking fn on a worker goroutine whenever a tile finishes decoding.
+func (ti *tiledImage) SetOnTileReady(fn func()) {
+	if ti == nil {
+		return
+	}
+	ti.mu.Lock()
+	defer ti.mu.Unlock()
+	if ti.released {
+		return
+	}
+	ti.onTileReady = fn
+	if fn != nil {
+		if ti.pending == nil {
+			ti.pending = make(map[int]bool, maxCachedTiles)
+		}
+		if ti.ready == nil {
+			ti.ready = make(map[int]*image.RGBA, maxCachedTiles)
+		}
+		if ti.sem == nil {
+			ti.sem = make(chan struct{}, maxAsyncTileWorkers)
+		}
+	}
+}
+
 func (ti *tiledImage) hasSource() bool {
-	return ti != nil && (ti.src != nil || len(ti.jpegData) > 0)
+	if ti == nil {
+		return false
+	}
+	ti.mu.Lock()
+	ok := !ti.released && (ti.src != nil || len(ti.jpegData) > 0)
+	ti.mu.Unlock()
+	return ok
 }
 
 func (ti *tiledImage) IsJPEGRegion() bool {
-	return ti != nil && len(ti.jpegData) > 0 && ti.src == nil
+	if ti == nil {
+		return false
+	}
+	ti.mu.Lock()
+	ok := !ti.released && len(ti.jpegData) > 0 && ti.src == nil
+	ti.mu.Unlock()
+	return ok
+}
+
+func (ti *tiledImage) isAsyncJPEGRegion() bool {
+	if ti == nil {
+		return false
+	}
+	ti.mu.Lock()
+	ok := !ti.released && ti.onTileReady != nil && len(ti.jpegData) > 0 && ti.src == nil
+	ti.mu.Unlock()
+	return ok
 }
 
 // SetFallbackBitmap attaches a non-owning preview bitmap used when the viewport
-// spans more tiles than maxCachedTiles (e.g. while zooming out to fitView),
-// avoiding single-frame LRU cache thrashing.
+// spans more tiles than maxCachedTiles (e.g. while zooming out to fitView) or
+// while async JPEG ROI tiles decode in the background.
 func (ti *tiledImage) SetFallbackBitmap(bmp *ui.Bitmap) {
 	if ti == nil {
 		return
@@ -151,21 +211,148 @@ func (ti *tiledImage) tileSourceRect(col, row int) image.Rectangle {
 // in-memory tiled path without blanking the viewport. On failure, jpegData is
 // cleared so subsequent repaints use fallbackBmp without retry loops.
 func (ti *tiledImage) fallbackDecodeFull() bool {
-	if ti == nil || len(ti.jpegData) == 0 || ti.src != nil {
-		return ti != nil && ti.src != nil
+	if ti == nil {
+		return false
+	}
+	ti.mu.Lock()
+	if ti.released {
+		ti.mu.Unlock()
+		return false
+	}
+	if ti.src != nil {
+		ti.mu.Unlock()
+		return true
+	}
+	if len(ti.jpegData) == 0 || ti.fallbackFailed {
+		ti.mu.Unlock()
+		return false
 	}
 	data := ti.jpegData
 	ti.jpegData = nil
+	ti.mu.Unlock()
+
 	img, _, _, _, err := DecodeSource(data, "tile.jpg", 0)
 	if err != nil || img == nil {
+		ti.mu.Lock()
+		ti.fallbackFailed = true
+		ti.mu.Unlock()
 		return false
 	}
 	b := img.Bounds()
 	if b.Dx() != ti.w || b.Dy() != ti.h {
+		ti.mu.Lock()
+		ti.fallbackFailed = true
+		ti.mu.Unlock()
+		return false
+	}
+	ti.mu.Lock()
+	if ti.released {
+		ti.mu.Unlock()
 		return false
 	}
 	ti.src = img
+	ti.mu.Unlock()
 	return true
+}
+
+func (ti *tiledImage) drainReadyTiles() {
+	ti.mu.Lock()
+	if len(ti.ready) == 0 {
+		ti.mu.Unlock()
+		return
+	}
+	batch := ti.ready
+	ti.ready = make(map[int]*image.RGBA, maxCachedTiles)
+	ti.mu.Unlock()
+
+	for key, rgba := range batch {
+		if rgba == nil {
+			continue
+		}
+		ti.tick++
+		if ct, ok := ti.tiles[key]; ok {
+			ct.lastUsed = ti.tick
+			continue
+		}
+		bmp := ui.NewBitmap(rgba)
+		for len(ti.tiles) >= maxCachedTiles {
+			ti.evictOldest()
+		}
+		ti.tiles[key] = &cachedTile{bmp: bmp, lastUsed: ti.tick}
+	}
+}
+
+func (ti *tiledImage) requestTileAsync(col, row int) {
+	if ti == nil || col < 0 || row < 0 || col >= ti.cols || row >= ti.rows {
+		return
+	}
+	key := row*ti.cols + col
+	sr := ti.tileSourceRect(col, row)
+	if sr.Empty() {
+		return
+	}
+	ti.mu.Lock()
+	if ti.released || ti.fallbackFailed || ti.onTileReady == nil || len(ti.jpegData) == 0 || ti.src != nil || ti.pending[key] {
+		ti.mu.Unlock()
+		return
+	}
+	if ti.pending == nil {
+		ti.pending = make(map[int]bool, maxCachedTiles)
+	}
+	if ti.ready == nil {
+		ti.ready = make(map[int]*image.RGBA, maxCachedTiles)
+	}
+	if ti.sem == nil {
+		ti.sem = make(chan struct{}, maxAsyncTileWorkers)
+	}
+	ti.pending[key] = true
+	data := ti.jpegData
+	decodeFn := ti.regionDecode
+	sem := ti.sem
+	ti.mu.Unlock()
+
+	if decodeFn == nil {
+		decodeFn = DecodeCodecJPEGRegion
+	}
+	go func() {
+		sem <- struct{}{}
+		defer func() { <-sem }()
+
+		ti.mu.Lock()
+		if ti.released {
+			delete(ti.pending, key)
+			ti.mu.Unlock()
+			return
+		}
+		ti.mu.Unlock()
+
+		tileRGBA := image.NewRGBA(image.Rect(0, 0, sr.Dx(), sr.Dy()))
+		if err := decodeFn(data, sr, tileRGBA); err != nil {
+			tileRGBA = nil
+			if ti.fallbackDecodeFull() {
+				ti.mu.Lock()
+				src := ti.src
+				released := ti.released
+				ti.mu.Unlock()
+				if !released && src != nil {
+					tileRGBA = extractTileRGBA(src, sr)
+				}
+			}
+		}
+
+		ti.mu.Lock()
+		delete(ti.pending, key)
+		var cb func()
+		if !ti.released && tileRGBA != nil {
+			ti.ready[key] = tileRGBA
+			cb = ti.onTileReady
+		}
+		ti.mu.Unlock()
+
+		if cb != nil {
+			cb()
+		}
+	}()
 }
 
 func (ti *tiledImage) getTileBitmap(col, row int) *ui.Bitmap {
@@ -182,20 +369,31 @@ func (ti *tiledImage) getTileBitmap(col, row int) *ui.Bitmap {
 	if sr.Empty() {
 		return nil
 	}
+	ti.mu.Lock()
+	src := ti.src
+	data := ti.jpegData
+	decodeFn := ti.regionDecode
+	ti.mu.Unlock()
+
 	var tileRGBA *image.RGBA
-	if ti.src != nil {
-		tileRGBA = extractTileRGBA(ti.src, sr)
+	if src != nil {
+		tileRGBA = extractTileRGBA(src, sr)
 	} else {
 		tileRGBA = image.NewRGBA(image.Rect(0, 0, sr.Dx(), sr.Dy()))
-		decodeFn := ti.regionDecode
 		if decodeFn == nil {
 			decodeFn = DecodeCodecJPEGRegion
 		}
-		if err := decodeFn(ti.jpegData, sr, tileRGBA); err != nil {
+		if err := decodeFn(data, sr, tileRGBA); err != nil {
 			if !ti.fallbackDecodeFull() {
 				return nil
 			}
-			tileRGBA = extractTileRGBA(ti.src, sr)
+			ti.mu.Lock()
+			src = ti.src
+			ti.mu.Unlock()
+			if src == nil {
+				return nil
+			}
+			tileRGBA = extractTileRGBA(src, sr)
 		}
 	}
 	bmp := ui.NewBitmap(tileRGBA)
@@ -230,15 +428,22 @@ func (ti *tiledImage) Release() {
 	if ti == nil {
 		return
 	}
+	ti.mu.Lock()
+	ti.released = true
+	ti.pending = nil
+	ti.ready = nil
+	ti.onTileReady = nil
+	ti.src = nil
+	ti.jpegData = nil
+	ti.regionDecode = nil
+	ti.mu.Unlock()
+
 	for k, ct := range ti.tiles {
 		if ct != nil && ct.bmp != nil {
 			ct.bmp.ReleasePixels()
 		}
 		delete(ti.tiles, k)
 	}
-	ti.src = nil
-	ti.jpegData = nil
-	ti.regionDecode = nil
 	ti.fallbackBmp = nil
 }
 
@@ -305,11 +510,33 @@ func (ti *tiledImage) paintFallback(p *ui.Painter, dst ui.Rect, opts ui.ImageOpt
 	return true
 }
 
+func (ti *tiledImage) paintFallbackSubrect(p *ui.Painter, sr image.Rectangle, dst ui.Rect, opts ui.ImageOptions) bool {
+	if ti == nil || ti.fallbackBmp == nil || ti.w <= 0 || ti.h <= 0 {
+		return false
+	}
+	fbw, fbh := ti.fallbackBmp.Size()
+	if fbw <= 0 || fbh <= 0 {
+		return false
+	}
+	sx := float32(sr.Min.X) * float32(fbw) / float32(ti.w)
+	sy := float32(sr.Min.Y) * float32(fbh) / float32(ti.h)
+	sw := float32(sr.Dx()) * float32(fbw) / float32(ti.w)
+	sh := float32(sr.Dy()) * float32(fbh) / float32(ti.h)
+	p.ImageRegion(
+		ti.fallbackBmp,
+		ui.Rect{X: sx, Y: sy, W: sw, H: sh},
+		dst,
+		opts,
+	)
+	return true
+}
+
 // paint draws all tiles intersecting viewport into dst and returns the number of tiles rendered.
 func (ti *tiledImage) paint(p *ui.Painter, viewport, dst ui.Rect, rotDeg float32, opts ui.ImageOptions) int {
 	if ti == nil || ti.w <= 0 || ti.h <= 0 || dst.W <= 0 || dst.H <= 0 {
 		return 0
 	}
+	ti.drainReadyTiles()
 	if !ti.hasSource() {
 		ti.paintFallback(p, dst, opts)
 		return 0
@@ -343,6 +570,7 @@ func (ti *tiledImage) paint(p *ui.Painter, viewport, dst ui.Rect, rotDeg float32
 		return 0
 	}
 
+	asyncROI := ti.isAsyncJPEGRegion()
 	drawn := 0
 	fw := float32(ti.w)
 	fh := float32(ti.h)
@@ -352,18 +580,42 @@ func (ti *tiledImage) paint(p *ui.Painter, viewport, dst ui.Rect, rotDeg float32
 			if sr.Empty() {
 				continue
 			}
-			bmp := ti.getTileBitmap(col, row)
-			if bmp == nil {
-				continue
-			}
 			dx0 := dst.X + float32(sr.Min.X)*dst.W/fw
 			dx1 := dst.X + float32(sr.Max.X)*dst.W/fw
 			dy0 := dst.Y + float32(sr.Min.Y)*dst.H/fh
 			dy1 := dst.Y + float32(sr.Max.Y)*dst.H/fh
+			tileDst := ui.Rect{X: dx0, Y: dy0, W: dx1 - dx0, H: dy1 - dy0}
+
+			key := row*ti.cols + col
+			if ct, ok := ti.tiles[key]; ok {
+				ti.tick++
+				ct.lastUsed = ti.tick
+				p.ImageRegion(
+					ct.bmp,
+					ui.Rect{X: 0, Y: 0, W: float32(sr.Dx()), H: float32(sr.Dy())},
+					tileDst,
+					opts,
+				)
+				drawn++
+				continue
+			}
+
+			if asyncROI {
+				if ti.paintFallbackSubrect(p, sr, tileDst, opts) {
+					drawn++
+				}
+				ti.requestTileAsync(col, row)
+				continue
+			}
+
+			bmp := ti.getTileBitmap(col, row)
+			if bmp == nil {
+				continue
+			}
 			p.ImageRegion(
 				bmp,
 				ui.Rect{X: 0, Y: 0, W: float32(sr.Dx()), H: float32(sr.Dy())},
-				ui.Rect{X: dx0, Y: dy0, W: dx1 - dx0, H: dy1 - dy0},
+				tileDst,
 				opts,
 			)
 			drawn++
