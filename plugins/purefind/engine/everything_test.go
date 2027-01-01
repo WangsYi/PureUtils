@@ -5,8 +5,11 @@ package engine
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -117,6 +120,133 @@ func TestEverythingQueryOperatorsAndColumnSorting(t *testing.T) {
 	if len(rMod.Results) != 5 || !rMod.Results[0].ModTime.Equal(today) || !rMod.Results[4].ModTime.Equal(oldTime) {
 		t.Fatalf("SortModTime desc unexpected: %+v", rMod.Results)
 	}
+}
+
+func TestSearchNonMetaSortDoesNotEnqueueMetaCache(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 60; i++ {
+		name := filepath.Join(dir, "doc_"+string(rune('a'+(i%26)))+"_"+string(rune('0'+(i%10)))+".md")
+		if err := os.WriteFile(name, []byte("# hi"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var changedCount, metaCount int
+	var mu sync.Mutex
+	m := NewManager(Options{
+		DisableDefaultUserRoots: true,
+		ExtraFolders:            []string{dir},
+		OnChanged: func() {
+			mu.Lock()
+			changedCount++
+			mu.Unlock()
+		},
+		OnMetaUpdated: func() {
+			mu.Lock()
+			metaCount++
+			mu.Unlock()
+		},
+	})
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if m.Stats().TotalFiles >= 60 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	mu.Lock()
+	changedBefore := changedCount
+	metaBefore := metaCount
+	mu.Unlock()
+
+	for _, sortField := range []SortField{SortRelevance, SortName, SortPath, SortExt} {
+		resp := m.Search(context.Background(), SearchRequest{Query: "*.md", SortBy: sortField, MaxResults: 50})
+		if resp.TotalMatches == 0 {
+			t.Fatalf("expected matches for sortField=%d", sortField)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	mu.Lock()
+	changedAfter := changedCount
+	metaAfter := metaCount
+	mu.Unlock()
+
+	if changedAfter != changedBefore || metaAfter != metaBefore {
+		t.Fatalf("non-meta Search triggered callbacks (changed %d->%d, meta %d->%d)",
+			changedBefore, changedAfter, metaBefore, metaAfter)
+	}
+}
+
+func TestSortNameAndExtDeterministicGlobalTopK(t *testing.T) {
+	ix := NewIndex()
+	v1 := NewVolumeIndex(usn.VolumeInfo{Letter: 'C', RootFRN: 5, JournalID: 1, NextUsn: 10}, `C:\`, true)
+	v2 := NewVolumeIndex(usn.VolumeInfo{Letter: 'D', RootFRN: 5, JournalID: 1, NextUsn: 10}, `D:\`, true)
+
+	exts := []string{".txt", ".md", ".go", ".json", ".yaml"}
+	var r1, r2 []usn.Record
+	for i := 0; i < 500; i++ {
+		frn := uint64(100 + i)
+		ext := exts[i%len(exts)]
+		// Deliberately reversed/mixed names across both volumes.
+		name1 := fmt.Sprintf("file_%c_%03d%s", 'z'-(i%26), i, ext)
+		name2 := fmt.Sprintf("doc_%c_%03d%s", 'a'+(i%26), i, ext)
+		r1 = append(r1, usn.Record{FRN: frn, ParentFRN: 5, Attrs: 0x20, Name: name1})
+		r2 = append(r2, usn.Record{FRN: frn, ParentFRN: 5, Attrs: 0x20, Name: name2})
+	}
+	v1.AddBulkRecords(r1, true)
+	v1.FinishBulkLoad(nil)
+	v2.AddBulkRecords(r2, true)
+	v2.FinishBulkLoad(nil)
+	ix.SetVolumes([]*VolumeIndex{v1, v2})
+
+	checkSame := func(by SortField, desc bool) {
+		first := ix.Search(context.Background(), SearchRequest{SortBy: by, SortDesc: desc, MaxResults: 40}, true, nil)
+		if first.TotalMatches != 1000 || len(first.Results) != 40 {
+			t.Fatalf("unexpected counts total=%d len=%d", first.TotalMatches, len(first.Results))
+		}
+		for run := 0; run < 5; run++ {
+			again := ix.Search(context.Background(), SearchRequest{SortBy: by, SortDesc: desc, MaxResults: 40}, true, nil)
+			if len(again.Results) != len(first.Results) {
+				t.Fatalf("run %d length mismatch", run)
+			}
+			for i := range first.Results {
+				if again.Results[i].FullPath != first.Results[i].FullPath {
+					t.Fatalf("non-deterministic %d desc=%v at idx %d: %q vs %q", by, desc, i, first.Results[i].FullPath, again.Results[i].FullPath)
+				}
+			}
+		}
+		// Verify strictly sorted and globally best (doc_a* comes before file_* on SortName ASC).
+		for i := 1; i < len(first.Results); i++ {
+			a := strings.ToLower(first.Results[i-1].Name)
+			b := strings.ToLower(first.Results[i].Name)
+			if by == SortName {
+				if !desc && a > b {
+					t.Fatalf("SortName asc out of order at %d: %q > %q", i, a, b)
+				}
+				if desc && a < b {
+					t.Fatalf("SortName desc out of order at %d: %q < %q", i, a, b)
+				}
+			}
+		}
+		if by == SortName && !desc && !strings.HasPrefix(first.Results[0].Name, "doc_a") {
+			t.Fatalf("SortName asc missed global minimum: got %q", first.Results[0].Name)
+		}
+		if by == SortName && desc && !strings.HasPrefix(first.Results[0].Name, "file_z") {
+			t.Fatalf("SortName desc missed global maximum: got %q", first.Results[0].Name)
+		}
+	}
+
+	checkSame(SortName, false)
+	checkSame(SortName, true)
+	checkSame(SortExt, false)
+	checkSame(SortExt, true)
 }
 
 func TestDeletedDirectoryOrphansNeverReparentToRoot(t *testing.T) {

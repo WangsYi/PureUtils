@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	defaultSearchLimit = 50000
-	fileAttrDirectory  = 0x10
-	fileAttrHidden     = 0x02
-	fileAttrSystem     = 0x04
+	defaultSearchLimit    = 50000
+	maxMetaSortCandidates = 4000
+	fileAttrDirectory     = 0x10
+	fileAttrHidden        = 0x02
+	fileAttrSystem        = 0x04
 
 	dirtyBlockShift = 8
 	dirtyBlockSize  = 1 << dirtyBlockShift // 256 base nodes per dirty bit
@@ -1379,6 +1380,9 @@ type rawCandidate struct {
 	volIdx  int
 	nodeIdx uint32
 	score   int
+	isDir   bool
+	sortKey string // lowercase name or ext when using SortName/SortExt top-K
+	nameKey string // lowercase name tie-breaker for SortExt top-K
 }
 
 type candidateMinHeap []rawCandidate
@@ -1401,6 +1405,63 @@ func (h *candidateMinHeap) Pop() any {
 	item := old[n-1]
 	*h = old[:n-1]
 	return item
+}
+
+// candCompare ranks a vs b according to SortName / SortExt ascending/descending rules.
+// Returns < 0 when a should appear before b in the final sorted output.
+func candCompare(a, b rawCandidate, by SortField, desc bool) int {
+	var c int
+	if a.isDir != b.isDir {
+		if a.isDir {
+			c = -1
+		} else {
+			c = 1
+		}
+	} else {
+		c = strings.Compare(a.sortKey, b.sortKey)
+		if c == 0 && by == SortExt {
+			c = strings.Compare(a.nameKey, b.nameKey)
+		}
+	}
+	if desc {
+		c = -c
+	}
+	if c == 0 {
+		c = cmp.Compare(a.volIdx, b.volIdx)
+	}
+	if c == 0 {
+		c = cmp.Compare(a.nodeIdx, b.nodeIdx)
+	}
+	return c
+}
+
+// candidateWorstHeap puts the WORST surviving candidate at index 0 so we can evict it in O(log K).
+type candidateWorstHeap struct {
+	items []rawCandidate
+	by    SortField
+	desc  bool
+}
+
+func (h candidateWorstHeap) Len() int { return len(h.items) }
+func (h candidateWorstHeap) Less(i, j int) bool {
+	return candCompare(h.items[i], h.items[j], h.by, h.desc) > 0
+}
+func (h candidateWorstHeap) Swap(i, j int) { h.items[i], h.items[j] = h.items[j], h.items[i] }
+func (h *candidateWorstHeap) Push(x any)   { h.items = append(h.items, x.(rawCandidate)) }
+func (h *candidateWorstHeap) Pop() any {
+	old := h.items
+	n := len(old)
+	item := old[n-1]
+	h.items = old[:n-1]
+	return item
+}
+
+func lowerExtOf(lowerName string) string {
+	dot := strings.LastIndexByte(lowerName, '.')
+	if dot <= 0 || dot == len(lowerName)-1 {
+		return ""
+	}
+	return lowerName[dot+1:]
 }
 
 // Search queries all indexed volumes in parallel and returns ranked/sorted results.
@@ -1488,6 +1549,7 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 	}
 
 	useTopKHeap := req.SortBy == SortRelevance
+	useLexTopK := req.SortBy == SortName || req.SortBy == SortExt
 
 	type workerOut struct {
 		total int
@@ -1506,6 +1568,7 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 			var lowerBuf [1024]byte
 			var pathBuf []byte
 			var minH candidateMinHeap
+			lexH := candidateWorstHeap{by: req.SortBy, desc: req.SortDesc}
 			var list []rawCandidate
 			localTotal := 0
 
@@ -1587,13 +1650,36 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 
 					localTotal++
 
-					cand := rawCandidate{volIdx: rng.volIdx, nodeIdx: globalIdx, score: score}
+					cand := rawCandidate{volIdx: rng.volIdx, nodeIdx: globalIdx, score: score, isDir: isDir}
 					if useTopKHeap {
 						if len(minH) < keepCap {
 							heap.Push(&minH, cand)
 						} else if minH[0].score < cand.score {
 							minH[0] = cand
 							heap.Fix(&minH, 0)
+						}
+					} else if useLexTopK {
+						if req.SortBy == SortName {
+							cand.sortKey = lowerName
+						} else {
+							if !isDir {
+								cand.sortKey = lowerExtOf(lowerName)
+							}
+							cand.nameKey = lowerName
+						}
+						if len(lexH.items) < keepCap {
+							cand.sortKey = strings.Clone(cand.sortKey)
+							if req.SortBy == SortExt {
+								cand.nameKey = strings.Clone(cand.nameKey)
+							}
+							heap.Push(&lexH, cand)
+						} else if candCompare(cand, lexH.items[0], req.SortBy, req.SortDesc) < 0 {
+							cand.sortKey = strings.Clone(cand.sortKey)
+							if req.SortBy == SortExt {
+								cand.nameKey = strings.Clone(cand.nameKey)
+							}
+							lexH.items[0] = cand
+							heap.Fix(&lexH, 0)
 						}
 					} else if len(list) < keepCap {
 						list = append(list, cand)
@@ -1649,6 +1735,8 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 
 			if useTopKHeap {
 				outs[wid] = workerOut{total: localTotal, cands: minH}
+			} else if useLexTopK {
+				outs[wid] = workerOut{total: localTotal, cands: lexH.items}
 			} else {
 				outs[wid] = workerOut{total: localTotal, cands: list}
 			}
@@ -1677,16 +1765,35 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 			}
 		}
 		merged = finalHeap
+	} else if useLexTopK {
+		finalH := candidateWorstHeap{by: req.SortBy, desc: req.SortDesc}
+		for _, o := range outs {
+			totalMatches += o.total
+			for _, cand := range o.cands {
+				if len(finalH.items) < keepCap {
+					heap.Push(&finalH, cand)
+				} else if candCompare(cand, finalH.items[0], req.SortBy, req.SortDesc) < 0 {
+					finalH.items[0] = cand
+					heap.Fix(&finalH, 0)
+				}
+			}
+		}
+		merged = finalH.items
 	} else {
 		for _, o := range outs {
 			totalMatches += o.total
-			if len(merged) < keepCap {
-				rem := keepCap - len(merged)
-				if rem > len(o.cands) {
-					rem = len(o.cands)
-				}
-				merged = append(merged, o.cands[:rem]...)
+			merged = append(merged, o.cands...)
+		}
+		// Order deterministically by (volIdx, nodeIdx) before truncating to keepCap
+		// so repeated refreshes never shuffle rows across worker races.
+		slices.SortFunc(merged, func(a, b rawCandidate) int {
+			if a.volIdx != b.volIdx {
+				return cmp.Compare(a.volIdx, b.volIdx)
 			}
+			return cmp.Compare(a.nodeIdx, b.nodeIdx)
+		})
+		if len(merged) > keepCap {
+			merged = merged[:keepCap]
 		}
 	}
 
@@ -1748,8 +1855,13 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 	ix.mu.RUnlock()
 
 	if metaLookup != nil && len(results) > 0 {
-		if len(results) <= 64 {
-			for i := range results {
+		needSyncMeta := req.SortBy == SortSize || req.SortBy == SortModTime || pq.NeedsMeta()
+		metaScanLen := len(results)
+		if needSyncMeta && metaScanLen > maxMetaSortCandidates {
+			metaScanLen = maxMetaSortCandidates
+		}
+		if metaScanLen <= 64 {
+			for i := 0; i < metaScanLen; i++ {
 				if ctx != nil && ctx.Err() != nil {
 					break
 				}
@@ -1781,8 +1893,8 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 						metaMu.Lock()
 						startIdx := nextIdx
 						endIdx := startIdx + 32
-						if endIdx > len(results) {
-							endIdx = len(results)
+						if endIdx > metaScanLen {
+							endIdx = metaScanLen
 						}
 						nextIdx = endIdx
 						metaMu.Unlock()
@@ -1806,6 +1918,10 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 		}
 	}
 
+	if ctx != nil && ctx.Err() != nil {
+		return SearchResponse{Elapsed: time.Since(start)}
+	}
+
 	if pq.NeedsMeta() {
 		filtered := results[:0]
 		for _, r := range results {
@@ -1827,86 +1943,113 @@ func (ix *Index) Search(ctx context.Context, req SearchRequest, enablePinyin boo
 }
 
 func sortResults(results []SearchResult, by SortField, desc bool) {
-	slices.SortFunc(results, func(a, b SearchResult) int {
+	if len(results) <= 1 {
+		return
+	}
+	type sortEntry struct {
+		res     SearchResult
+		nameLow string
+		dirLow  string
+		extLow  string
+		fullLow string
+	}
+	entries := make([]sortEntry, len(results))
+	for i := range results {
+		r := results[i]
+		nameLow := strings.ToLower(r.Name)
+		var dirLow, extLow string
+		switch by {
+		case SortPath:
+			dirLow = strings.ToLower(r.Dir)
+		case SortExt:
+			if !r.IsDir {
+				extLow = lowerExtOf(nameLow)
+			}
+		}
+		entries[i] = sortEntry{
+			res:     r,
+			nameLow: nameLow,
+			dirLow:  dirLow,
+			extLow:  extLow,
+			fullLow: strings.ToLower(r.FullPath),
+		}
+	}
+	slices.SortFunc(entries, func(a, b sortEntry) int {
 		var c int
 		switch by {
 		case SortName:
-			if a.IsDir != b.IsDir {
-				if a.IsDir {
+			if a.res.IsDir != b.res.IsDir {
+				if a.res.IsDir {
 					c = -1
 				} else {
 					c = 1
 				}
 			} else {
-				c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+				c = strings.Compare(a.nameLow, b.nameLow)
 			}
 			if desc {
 				c = -c
 			}
 		case SortPath:
-			c = strings.Compare(strings.ToLower(a.Dir), strings.ToLower(b.Dir))
+			c = strings.Compare(a.dirLow, b.dirLow)
 			if c == 0 {
-				c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+				c = strings.Compare(a.nameLow, b.nameLow)
 			}
 			if desc {
 				c = -c
 			}
 		case SortExt:
-			extA, extB := "", ""
-			if !a.IsDir {
-				extA = strings.ToLower(strings.TrimPrefix(filepath.Ext(a.Name), "."))
-			}
-			if !b.IsDir {
-				extB = strings.ToLower(strings.TrimPrefix(filepath.Ext(b.Name), "."))
-			}
-			if a.IsDir != b.IsDir {
-				if a.IsDir {
+			if a.res.IsDir != b.res.IsDir {
+				if a.res.IsDir {
 					c = -1
 				} else {
 					c = 1
 				}
 			} else {
-				c = strings.Compare(extA, extB)
+				c = strings.Compare(a.extLow, b.extLow)
 				if c == 0 {
-					c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+					c = strings.Compare(a.nameLow, b.nameLow)
 				}
 			}
 			if desc {
 				c = -c
 			}
 		case SortSize:
-			if a.IsDir != b.IsDir {
+			if a.res.IsDir != b.res.IsDir {
 				// Keep folders after files when sorting largest-first, and before files when smallest-first.
-				if a.IsDir {
+				if a.res.IsDir {
 					c = -1
 				} else {
 					c = 1
 				}
 			} else {
-				c = cmp.Compare(a.Size, b.Size)
+				c = cmp.Compare(a.res.Size, b.res.Size)
 			}
 			if desc {
 				c = -c
 			}
 		case SortModTime:
-			c = a.ModTime.Compare(b.ModTime)
+			c = a.res.ModTime.Compare(b.res.ModTime)
 			if desc {
 				c = -c
 			}
 		default:
 			// SortRelevance defaults descending regardless of SortDesc unless toggled.
-			c = cmp.Compare(b.Score, a.Score)
+			c = cmp.Compare(b.res.Score, a.res.Score)
 			if c == 0 {
-				c = cmp.Compare(len(a.FullPath), len(b.FullPath))
+				c = cmp.Compare(len(a.res.FullPath), len(b.res.FullPath))
 			}
 			if c == 0 {
-				c = strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+				c = strings.Compare(a.nameLow, b.nameLow)
 			}
 			return c
 		}
 		if c == 0 {
-			c = strings.Compare(strings.ToLower(a.FullPath), strings.ToLower(b.FullPath))
+			c = strings.Compare(a.fullLow, b.fullLow)
 		}
 		return c
 	})
+	for i := range entries {
+		results[i] = entries[i].res
+	}
 }

@@ -38,6 +38,7 @@ type Options struct {
 	MaxDeltaNodes           int
 	MaxDeltaBytes           int64
 	OnChanged               func()
+	OnMetaUpdated           func()
 }
 
 // Manager orchestrates Flat Arena indexing across:
@@ -113,7 +114,7 @@ func NewManager(opts Options) *Manager {
 		reindexReq: make(chan struct{}, 1),
 	}
 	m.nextFRN.Store(userFRNBase)
-	m.meta = NewMetaCache(opts.OnChanged)
+	m.meta = NewMetaCache(opts.OnMetaUpdated)
 	return m
 }
 
@@ -240,6 +241,9 @@ func (m *Manager) ApplyOptions(opts Options) {
 	if opts.OnChanged == nil {
 		opts.OnChanged = m.opts.OnChanged
 	}
+	if opts.OnMetaUpdated == nil {
+		opts.OnMetaUpdated = m.opts.OnMetaUpdated
+	}
 	opts.DisableDefaultUserRoots = m.opts.DisableDefaultUserRoots
 
 	changedScope := opts.EnableNTFS != m.opts.EnableNTFS ||
@@ -323,10 +327,7 @@ func (m *Manager) Search(ctx context.Context, req SearchRequest) SearchResponse 
 		if req.SortBy == SortSize || req.SortBy == SortModTime || pq.NeedsMeta() {
 			lookup = m.meta.LookupSync
 		} else {
-			lookup = func(p string) FileMeta {
-				meta, _ := m.meta.Lookup(p)
-				return meta
-			}
+			lookup = m.meta.LookupCached
 		}
 	}
 	return m.index.Search(ctx, req, enablePy, lookup)

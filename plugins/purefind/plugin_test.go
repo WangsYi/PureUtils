@@ -360,3 +360,73 @@ func TestRunHelperCLIArgs(t *testing.T) {
 		t.Fatalf("missing pipe = (%v, %d), want (true, 2)", handled, code)
 	}
 }
+
+func TestToggleColumnSortTwiceAndMetaUpdateNoLoop(t *testing.T) {
+	h := newTestFindHost(t)
+	p := NewPlugin()
+	recs := make([]usn.Record, 0, 250)
+	for i := 0; i < 250; i++ {
+		recs = append(recs, usn.Record{
+			FRN:       uint64(100 + i),
+			ParentFRN: 5,
+			Attrs:     0x20,
+			Name:      "note_" + string(rune('a'+(i%26))) + "_" + string(rune('0'+((i/26)%10))) + ".md",
+		})
+	}
+	src := &stubVolumeSource{
+		vols: []usn.VolumeInfo{{Letter: 'D', Label: "Work", Serial: 202, JournalID: 9, NextUsn: 64, RootFRN: 5}},
+		recs: map[byte][]usn.Record{'D': recs},
+	}
+	p.SetEngineOptionsForTest(engine.Options{
+		SourceOverride:          src,
+		DisableDefaultUserRoots: true,
+		EnableNTFS:              true,
+		USNPollInterval:         50 * time.Millisecond,
+	})
+	if err := p.Init(h); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if p.Stats().TotalFiles >= 250 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	p.OpenSearch("*.md")
+	v := p.view
+	if v == nil || len(v.items) != 250 {
+		t.Fatalf("expected 250 items, got %v", v)
+	}
+
+	// Simulate user clicking Name column header twice (ASC -> DESC).
+	v.selected = 42
+	v.toggleColumnSort(engine.SortName, false)
+	if v.sortBy != engine.SortName || v.sortDesc || v.selected != 0 {
+		t.Fatalf("first Name sort unexpected: sortBy=%d desc=%v selected=%d", v.sortBy, v.sortDesc, v.selected)
+	}
+	firstAsc := v.items[0].Name
+
+	v.selected = 37
+	v.toggleColumnSort(engine.SortName, false)
+	if v.sortBy != engine.SortName || !v.sortDesc || v.selected != 0 {
+		t.Fatalf("second Name sort unexpected: sortBy=%d desc=%v selected=%d", v.sortBy, v.sortDesc, v.selected)
+	}
+	firstDesc := v.items[0].Name
+	if firstAsc >= firstDesc {
+		t.Fatalf("expected ASC first (%q) < DESC first (%q)", firstAsc, firstDesc)
+	}
+
+	// onMetaUpdated must never re-run Search or mutate items.
+	beforeSlicePtr := &v.items[0]
+	p.onMetaUpdated()
+	if &v.items[0] != beforeSlicePtr {
+		t.Fatal("onMetaUpdated must only invalidate, never re-run Search")
+	}
+}

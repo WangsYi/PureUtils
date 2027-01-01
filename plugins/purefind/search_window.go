@@ -78,11 +78,14 @@ type searchView struct {
 	list           ui.ListState
 	focusSearch    bool
 
-	closed      bool
-	destroying  atomic.Bool
-	searchGen   atomic.Uint64
-	searchTimer *time.Timer
-	cancelPrev  context.CancelFunc
+	closed             bool
+	destroying         atomic.Bool
+	searchGen          atomic.Uint64
+	searchTimer        *time.Timer
+	refreshTimer       *time.Timer
+	lastRefreshAt      time.Time
+	pendingResetScroll bool
+	cancelPrev         context.CancelFunc
 
 	pendingAction string
 	pendingPath   string
@@ -258,6 +261,10 @@ func (v *searchView) hideWindow() {
 		v.searchTimer.Stop()
 		v.searchTimer = nil
 	}
+	if v.refreshTimer != nil {
+		v.refreshTimer.Stop()
+		v.refreshTimer = nil
+	}
 	if v.cancelPrev != nil {
 		v.cancelPrev()
 		v.cancelPrev = nil
@@ -289,6 +296,10 @@ func (v *searchView) close() {
 		v.searchTimer.Stop()
 		v.searchTimer = nil
 	}
+	if v.refreshTimer != nil {
+		v.refreshTimer.Stop()
+		v.refreshTimer = nil
+	}
 	if v.cancelPrev != nil {
 		v.cancelPrev()
 		v.cancelPrev = nil
@@ -305,18 +316,57 @@ func (v *searchView) refreshFromEngine() {
 	if v.closed {
 		return
 	}
-	v.runSearchSync()
-	v.invalidate()
+	if v.plugin == nil || v.plugin.headless() {
+		v.runSearchSync()
+		v.invalidate()
+		return
+	}
+	const minRefreshInterval = 500 * time.Millisecond
+	now := time.Now()
+	elapsed := now.Sub(v.lastRefreshAt)
+	if elapsed >= minRefreshInterval {
+		if v.refreshTimer != nil {
+			v.refreshTimer.Stop()
+			v.refreshTimer = nil
+		}
+		v.lastRefreshAt = now
+		v.pendingResetScroll = false
+		v.scheduleSearch(true)
+		return
+	}
+	if v.refreshTimer != nil {
+		return
+	}
+	wait := minRefreshInterval - elapsed
+	v.refreshTimer = time.AfterFunc(wait, func() {
+		if v.closed {
+			return
+		}
+		mygo.RunOnMain(func() {
+			v.refreshTimer = nil
+			if v.closed {
+				return
+			}
+			v.lastRefreshAt = time.Now()
+			v.pendingResetScroll = false
+			v.scheduleSearch(true)
+		})
+	})
 }
 
 func (v *searchView) scheduleSearch(immediate bool) {
-	if v.plugin == nil || v.plugin.headless() || immediate {
+	if v.plugin == nil || v.plugin.headless() {
 		v.runSearchSync()
 		return
 	}
 	gen := v.searchGen.Add(1)
 	if v.searchTimer != nil {
 		v.searchTimer.Stop()
+		v.searchTimer = nil
+	}
+	if immediate {
+		v.runSearchAsync(gen)
+		return
 	}
 	v.searchTimer = time.AfterFunc(24*time.Millisecond, func() {
 		if v.closed || v.searchGen.Load() != gen {
@@ -341,7 +391,7 @@ func (v *searchView) buildSearchRequest(cfg config.PureFindConfig) engine.Search
 		UseRegex:       v.useRegex,
 		SortBy:         v.sortBy,
 		SortDesc:       v.sortDesc,
-		MaxResults:     20000,
+		MaxResults:     5000,
 	}
 }
 
@@ -352,6 +402,7 @@ func (v *searchView) toggleColumnSort(field engine.SortField, defaultDesc bool) 
 		v.sortBy = field
 		v.sortDesc = defaultDesc
 	}
+	v.pendingResetScroll = true
 	v.scheduleSearch(true)
 	v.invalidate()
 }
@@ -367,7 +418,9 @@ func (v *searchView) runSearchSync() {
 	ctx, cancel := context.WithCancel(context.Background())
 	v.cancelPrev = cancel
 	resp := v.plugin.Search(ctx, v.buildSearchRequest(cfg))
-	v.applyResponse(resp)
+	reset := v.pendingResetScroll
+	v.pendingResetScroll = false
+	v.applyResponse(resp, reset)
 }
 
 func (v *searchView) runSearchAsync(gen uint64) {
@@ -383,6 +436,8 @@ func (v *searchView) runSearchAsync(gen uint64) {
 	}
 
 	req := v.buildSearchRequest(cfg)
+	reset := v.pendingResetScroll
+	v.pendingResetScroll = false
 	go func() {
 		resp := v.plugin.Search(ctx, req)
 		if ctx.Err() != nil || v.closed || v.searchGen.Load() != gen {
@@ -392,19 +447,24 @@ func (v *searchView) runSearchAsync(gen uint64) {
 			if v.closed || v.searchGen.Load() != gen {
 				return
 			}
-			v.applyResponse(resp)
+			v.applyResponse(resp, reset)
 			v.invalidate()
 		})
 	}()
 }
 
-func (v *searchView) applyResponse(resp engine.SearchResponse) {
+func (v *searchView) applyResponse(resp engine.SearchResponse, resetScroll bool) {
 	v.items = resp.Results
 	v.totalCount = resp.TotalMatches
 	v.elapsed = resp.Elapsed
 	v.queryErr = resp.QueryError
 	if len(v.items) == 0 {
 		v.selected = -1
+		return
+	}
+	if resetScroll {
+		v.selected = 0
+		v.list.ScrollTo(0, ui.Start)
 		return
 	}
 	if v.selected < 0 || v.selected >= len(v.items) {
@@ -507,6 +567,7 @@ func (v *searchView) handleShortcuts(c *ui.Context) {
 		if strings.TrimSpace(v.query) != "" {
 			v.query = ""
 			v.focusSearch = true
+			v.pendingResetScroll = true
 			v.scheduleSearch(true)
 			v.invalidate()
 		} else {
@@ -522,24 +583,28 @@ func (v *searchView) handleShortcuts(c *ui.Context) {
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyI) {
 		v.matchCase = !v.matchCase
+		v.pendingResetScroll = true
 		v.scheduleSearch(true)
 		v.invalidate()
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyB) {
 		v.matchWholeWord = !v.matchWholeWord
+		v.pendingResetScroll = true
 		v.scheduleSearch(true)
 		v.invalidate()
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyU) {
 		v.matchPath = !v.matchPath
+		v.pendingResetScroll = true
 		v.scheduleSearch(true)
 		v.invalidate()
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyR) {
 		v.useRegex = !v.useRegex
+		v.pendingResetScroll = true
 		v.scheduleSearch(true)
 		v.invalidate()
 		return
@@ -677,6 +742,7 @@ func (v *searchView) view(c *ui.Context) {
 				}
 				if field.Changed() {
 					v.status = ""
+					v.pendingResetScroll = true
 					v.scheduleSearch(false)
 				}
 				if field.Submitted() {
@@ -690,6 +756,7 @@ func (v *searchView) view(c *ui.Context) {
 						Size(22, 22).Radius(5).Clicked() {
 						v.query = ""
 						v.focusSearch = true
+						v.pendingResetScroll = true
 						v.scheduleSearch(true)
 						v.invalidate()
 					}
@@ -697,21 +764,25 @@ func (v *searchView) view(c *ui.Context) {
 
 				v.renderSearchToggle(c, pal, "opt-case", "Aa", i18n.S("区分大小写", "Match Case"), i18n.S("区分大小写 (Ctrl+I)", "Match Case (Ctrl+I)"), v.matchCase, func() {
 					v.matchCase = !v.matchCase
+					v.pendingResetScroll = true
 					v.scheduleSearch(true)
 					v.invalidate()
 				})
 				v.renderSearchToggle(c, pal, "opt-word", "W", i18n.S("全字匹配", "Match Whole Word"), i18n.S("全字匹配 (Ctrl+B)", "Match Whole Word (Ctrl+B)"), v.matchWholeWord, func() {
 					v.matchWholeWord = !v.matchWholeWord
+					v.pendingResetScroll = true
 					v.scheduleSearch(true)
 					v.invalidate()
 				})
 				v.renderSearchToggle(c, pal, "opt-path", `\`, i18n.S("匹配路径", "Match Path"), i18n.S("匹配完整路径 (Ctrl+U)", "Match Full Path (Ctrl+U)"), v.matchPath, func() {
 					v.matchPath = !v.matchPath
+					v.pendingResetScroll = true
 					v.scheduleSearch(true)
 					v.invalidate()
 				})
 				v.renderSearchToggle(c, pal, "opt-regex", ".*", i18n.S("正则表达式", "Regex"), i18n.S("正则表达式 (Ctrl+R)", "Regular Expressions (Ctrl+R)"), v.useRegex, func() {
 					v.useRegex = !v.useRegex
+					v.pendingResetScroll = true
 					v.scheduleSearch(true)
 					v.invalidate()
 				})
@@ -769,6 +840,7 @@ func (v *searchView) view(c *ui.Context) {
 					})
 					btn.OnClick(func() {
 						v.category = tab.cat
+						v.pendingResetScroll = true
 						v.scheduleSearch(true)
 						v.invalidate()
 					})
@@ -801,6 +873,7 @@ func (v *searchView) view(c *ui.Context) {
 				relBtn.OnClick(func() {
 					v.sortBy = engine.SortRelevance
 					v.sortDesc = true
+					v.pendingResetScroll = true
 					v.scheduleSearch(true)
 					v.invalidate()
 				})

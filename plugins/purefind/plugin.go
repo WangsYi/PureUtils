@@ -63,6 +63,9 @@ type Plugin struct {
 	usnOpBusy   bool
 	usnOpStatus string
 	usnOpErr    string
+
+	metaInvalidatePending atomic.Bool
+	indexRefreshPending   atomic.Bool
 }
 
 // NewPlugin constructs an uninitialized PureFind plugin instance.
@@ -121,6 +124,7 @@ func (p *Plugin) buildEngineOptions(host purekit.Host, cfg config.PureFindConfig
 		ExcludePatterns: append([]string(nil), cfg.ExcludePatterns...),
 		EnablePinyin:    cfg.EnablePinyin,
 		OnChanged:       p.onIndexUpdated,
+		OnMetaUpdated:   p.onMetaUpdated,
 	}
 	if host.Headless() {
 		opts.DisableDefaultUserRoots = true
@@ -265,6 +269,25 @@ func (p *Plugin) Reindex() {
 	}
 }
 
+func (p *Plugin) onMetaUpdated() {
+	p.mu.RLock()
+	win := p.win
+	headless := p.host == nil || p.host.Headless()
+	p.mu.RUnlock()
+	if headless || win == nil || win.IsDestroyed() || !win.IsVisible() {
+		return
+	}
+	if !p.metaInvalidatePending.CompareAndSwap(false, true) {
+		return
+	}
+	mygo.RunOnMain(func() {
+		p.metaInvalidatePending.Store(false)
+		if !win.IsDestroyed() && win.IsVisible() {
+			win.Invalidate()
+		}
+	})
+}
+
 func (p *Plugin) onIndexUpdated() {
 	p.mu.RLock()
 	v := p.view
@@ -277,7 +300,11 @@ func (p *Plugin) onIndexUpdated() {
 	if win == nil || win.IsDestroyed() || !win.IsVisible() {
 		return
 	}
+	if !p.indexRefreshPending.CompareAndSwap(false, true) {
+		return
+	}
 	mygo.RunOnMain(func() {
+		p.indexRefreshPending.Store(false)
 		if !v.closed && !win.IsDestroyed() && win.IsVisible() {
 			v.refreshFromEngine()
 		}
