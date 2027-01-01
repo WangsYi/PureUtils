@@ -13,6 +13,7 @@ import (
 
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/pureshot/ocr"
 )
@@ -101,6 +102,7 @@ func (p *Plugin) ShowOCRWindowForImage(img image.Image) {
 		TitleBarHeight: 40,
 		Content:        ui.View(w.view),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	w.win = win
 	win.OnClose(func(_ *mygo.CloseEvent) {
 		w.handleClosed()

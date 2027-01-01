@@ -131,14 +131,17 @@ func DecodeTurboJPEG(data []byte, maxDim int) (image.Image, int, int, error) {
 		return nil, 0, 0, fmt.Errorf("empty JPEG")
 	}
 
-	limit := maxDim * 13 / 10
-	m := 1
-	for _, cand := range []int{8, 4, 2, 1} {
-		dw := (int(w)*cand + 7) / 8
-		dh := (int(hgt)*cand + 7) / 8
-		if max(dw, dh) <= limit {
-			m = cand
-			break
+	m := 8
+	if maxDim > 0 {
+		limit := maxDim * 13 / 10
+		m = 1
+		for _, cand := range []int{8, 4, 2, 1} {
+			dw := (int(w)*cand + 7) / 8
+			dh := (int(hgt)*cand + 7) / 8
+			if max(dw, dh) <= limit {
+				m = cand
+				break
+			}
 		}
 	}
 	dw := (int(w)*m + 7) / 8

@@ -13,6 +13,7 @@ import (
 
 	"pureutils/pkg/purekit/core"
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 	"pureutils/pkg/purekit/qr"
 	pureui "pureutils/pkg/purekit/ui"
 )
@@ -110,6 +111,7 @@ func (p *Plugin) ShowQRWindowForRecord(rec *Record) {
 		TitleBarHeight: 40,
 		Content:        ui.View(w.view),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	w.win = win
 	win.OnClose(func(_ *mygo.CloseEvent) {
 		w.handleClosed()

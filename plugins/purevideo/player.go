@@ -19,6 +19,7 @@ import (
 	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 	pureui "pureutils/pkg/purekit/ui"
 )
 
@@ -319,6 +320,7 @@ func (p *Player) ensureWindow() {
 		BackgroundColor: "light-dark(#f5f5f7, #141416)",
 		Content:         ui.View(p.View),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	_ = win.SetIcon(videoIconPNG)
 	hwnd := win.NativeHandle()
 	applyVideoTaskbarIdentity(hwnd, videoIconPNG)

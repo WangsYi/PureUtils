@@ -20,10 +20,15 @@ import (
 	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 	pureui "pureutils/pkg/purekit/ui"
 )
 
-const hudDelay = 2600 * time.Millisecond
+const (
+	hudDelay               = 2600 * time.Millisecond
+	defaultFitReleaseDelay = 1500 * time.Millisecond
+	maxPreloadFileBytes    = 15 << 20
+)
 
 //go:embed icon.png
 var viewerIconPNG []byte
@@ -82,6 +87,8 @@ type Viewer struct {
 	displayName string
 
 	bmp        *ui.Bitmap
+	fullTiles  *tiledImage
+	previewImg image.Image // lightweight preview reference retained across full-res release
 	currentImg image.Image
 	baseImg    image.Image // used for in-memory OpenImage transforms
 	previewW   int
@@ -203,6 +210,12 @@ type Viewer struct {
 
 	idleReleaseMu    sync.Mutex
 	idleReleaseTimer *time.Timer
+
+	fitReleaseMu    sync.Mutex
+	fitReleaseTimer *time.Timer
+	fitReleaseGen   uint64
+	fitReleaseDelay time.Duration // defaults to defaultFitReleaseDelay when <= 0
+	fitReleaseDone  chan struct{}
 }
 
 // New creates a FreeImage Viewer module instance.
@@ -261,15 +274,18 @@ func (v *Viewer) OpenImage(title string, img image.Image) {
 		return
 	}
 	v.cancelIdleRelease()
+	v.cancelFitRelease()
 	v.idleReleasing.Store(false)
 	v.cancelPendingShow()
 	v.scanSeq.Add(1)
 	v.pendingDirScan = nil
 	v.stopAnimation()
+	v.clearFullTiles()
 	if v.bmp != nil {
 		v.bmp.ReleasePixels()
 		v.bmp = nil
 	}
+	v.previewImg = nil
 	v.clearPreload()
 	v.items = nil
 	v.idx = 0
@@ -284,11 +300,7 @@ func (v *Viewer) OpenImage(title string, img image.Image) {
 	v.flipV = false
 	v.animPaused = false
 	v.baseImg = img
-	v.currentImg = img
-	v.bmp = ui.NewBitmap(img)
-	b := img.Bounds()
-	v.srcW, v.srcH = b.Dx(), b.Dy()
-	v.previewW = v.srcW
+	v.setInMemoryImage(img)
 	v.full = true
 	v.fullLoad = false
 	v.loading = false
@@ -410,8 +422,146 @@ func (v *Viewer) finishCloakedReveal(gen int64) {
 	}
 }
 
+func (v *Viewer) clearFullTiles() {
+	if v.fullTiles != nil {
+		v.fullTiles.Release()
+		v.fullTiles = nil
+	}
+}
+
+func isOversizedImage(img image.Image) bool {
+	if img == nil {
+		return false
+	}
+	b := img.Bounds()
+	return b.Dx() > gpuMaxTextureDim || b.Dy() > gpuMaxTextureDim
+}
+
+func (v *Viewer) cancelFitRelease() {
+	v.fitReleaseMu.Lock()
+	v.fitReleaseGen++
+	if v.fitReleaseTimer != nil {
+		v.fitReleaseTimer.Stop()
+		v.fitReleaseTimer = nil
+	}
+	v.fitReleaseMu.Unlock()
+}
+
+func (v *Viewer) canAutoReleaseFullOnFit() bool {
+	if v.closed.Load() || v.path == "" || v.bmp == nil || !v.fit {
+		return false
+	}
+	return v.fullTiles != nil || isOversizedImage(v.currentImg)
+}
+
+func (v *Viewer) scheduleFitRelease() {
+	if !v.canAutoReleaseFullOnFit() {
+		return
+	}
+	seq := v.seq.Load()
+	path := v.path
+
+	v.fitReleaseMu.Lock()
+	v.fitReleaseGen++
+	gen := v.fitReleaseGen
+	if v.fitReleaseTimer != nil {
+		v.fitReleaseTimer.Stop()
+		v.fitReleaseTimer = nil
+	}
+	delay := v.fitReleaseDelay
+	if delay <= 0 {
+		delay = defaultFitReleaseDelay
+	}
+	done := make(chan struct{})
+	v.fitReleaseDone = done
+	v.fitReleaseTimer = time.AfterFunc(delay, func() {
+		if v.closed.Load() {
+			return
+		}
+		if v.cb.Headless {
+			v.fitReleaseMu.Lock()
+			if gen != v.fitReleaseGen || v.closed.Load() {
+				v.fitReleaseMu.Unlock()
+				return
+			}
+			v.fitReleaseTimer = nil
+			released := v.releaseFullOnFit(seq, path)
+			v.fitReleaseMu.Unlock()
+			if released {
+				platform.TrimWorkingSet()
+			}
+			close(done)
+			return
+		}
+		mygo.RunOnMain(func() {
+			v.fitReleaseMu.Lock()
+			if gen != v.fitReleaseGen || v.closed.Load() {
+				v.fitReleaseMu.Unlock()
+				return
+			}
+			v.fitReleaseTimer = nil
+			v.fitReleaseMu.Unlock()
+			if v.releaseFullOnFit(seq, path) {
+				go platform.TrimWorkingSet()
+			}
+			close(done)
+		})
+	})
+	v.fitReleaseMu.Unlock()
+}
+
+func (v *Viewer) releaseFullOnFit(seq int64, path string) bool {
+	if v.closed.Load() || !v.fit || v.seq.Load() != seq || v.path != path || v.bmp == nil {
+		return false
+	}
+	if v.fullTiles == nil && !isOversizedImage(v.currentImg) {
+		return false
+	}
+	v.clearFullTiles()
+	v.full = false
+	v.fullLoad = false
+	pw, _ := v.bmp.Size()
+	v.previewW = pw
+	v.currentImg = v.previewImg
+	v.updateInfo()
+	if v.win != nil {
+		v.win.Invalidate()
+	}
+	if v.previewWin != nil {
+		v.previewWin.Invalidate()
+	}
+	return true
+}
+
+func (v *Viewer) setInMemoryImage(img image.Image) {
+	v.cancelFitRelease()
+	v.clearFullTiles()
+	if v.bmp != nil {
+		v.bmp.ReleasePixels()
+		v.bmp = nil
+	}
+	v.previewImg = nil
+	v.currentImg = img
+	b := img.Bounds()
+	v.srcW, v.srcH = b.Dx(), b.Dy()
+	v.previewW = v.srcW
+	if v.srcW > gpuMaxTextureDim || v.srcH > gpuMaxTextureDim {
+		safeImg := clampForSingleTexture(img)
+		rgba, _ := prepareBitmapRGBA(safeImg, false)
+		v.bmp = ui.NewBitmap(rgba)
+		v.fullTiles = newTiledImage(img, viewerTileSize, false)
+		if v.fullTiles != nil {
+			v.fullTiles.SetFallbackBitmap(v.bmp)
+		}
+		return
+	}
+	v.bmp = ui.NewBitmap(img)
+}
+
 func (v *Viewer) clearStaleVisual() {
+	v.cancelFitRelease()
 	v.stopAnimation()
+	v.clearFullTiles()
 	v.releaseAmbientBackdrop()
 	v.releaseTransition()
 	v.sliderDragging = false
@@ -420,6 +570,7 @@ func (v *Viewer) clearStaleVisual() {
 		v.bmp.ReleasePixels()
 		v.bmp = nil
 	}
+	v.previewImg = nil
 	v.currentImg = nil
 	v.baseImg = nil
 	v.srcW = 0
@@ -474,6 +625,7 @@ func (v *Viewer) ensureWindow() {
 		BackgroundColor: "light-dark(#f5f5f7, #141416)",
 		Content:         ui.View(v.View),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	applyViewerTaskbarIdentity(win.NativeHandle(), viewerIconPNG)
 	_ = win.SetIcon(viewerIconPNG)
 	v.win = win
@@ -501,6 +653,7 @@ func (v *Viewer) ensureWindow() {
 	})
 	win.OnClosed(func() {
 		v.cancelIdleRelease()
+		v.cancelFitRelease()
 		v.idleReleasing.Store(false)
 		v.resetPan()
 		v.stopAnimation()
@@ -510,6 +663,7 @@ func (v *Viewer) ensureWindow() {
 			v.hudTimer = nil
 		}
 		v.clearPreload()
+		v.clearFullTiles()
 		v.releaseChecker()
 		v.releaseAmbientBackdrop()
 		v.releaseTransition()
@@ -539,6 +693,7 @@ func (v *Viewer) ensureWindow() {
 func (v *Viewer) hideWindow() {
 	v.winVisible = false
 	v.cancelPendingShow()
+	v.cancelFitRelease()
 	v.scanSeq.Add(1)
 	v.seq.Add(1)
 	v.pendingDirScan = nil
@@ -548,6 +703,7 @@ func (v *Viewer) hideWindow() {
 		v.hudTimer.Stop()
 	}
 	v.clearPreload()
+	v.clearFullTiles()
 	v.releaseChecker()
 	v.releaseAmbientBackdrop()
 	v.releaseTransition()
@@ -559,6 +715,7 @@ func (v *Viewer) hideWindow() {
 		v.bmp.ReleasePixels()
 		v.bmp = nil
 	}
+	v.previewImg = nil
 	v.currentImg = nil
 	v.baseImg = nil
 	v.srcW = 0
@@ -798,6 +955,7 @@ func (v *Viewer) Shutdown() {
 	v.shuttingDown.Store(true)
 	v.winVisible = false
 	v.cancelIdleRelease()
+	v.cancelFitRelease()
 	v.idleReleasing.Store(false)
 	v.cancelPendingShow()
 	v.cancelCloakedReveal()
@@ -812,6 +970,7 @@ func (v *Viewer) Shutdown() {
 		v.hudTimer = nil
 	}
 	v.clearPreload()
+	v.clearFullTiles()
 	v.releaseChecker()
 	v.releaseAmbientBackdrop()
 	v.releaseTransition()
@@ -975,9 +1134,12 @@ func (v *Viewer) OpenPath(path string) {
 		}
 	}
 	if len(items) == 0 {
+		v.cancelFitRelease()
+		v.clearFullTiles()
 		v.path = ""
 		v.displayName = ""
 		v.bmp = nil
+		v.previewImg = nil
 		v.currentImg = nil
 		v.baseImg = nil
 		v.info = tr(v.prefs.Language, "noImages")
@@ -1042,8 +1204,11 @@ func (v *Viewer) rescan() {
 		v.idx = found
 	}
 	if len(items) == 0 {
+		v.cancelFitRelease()
+		v.clearFullTiles()
 		v.path = ""
 		v.bmp = nil
+		v.previewImg = nil
 		v.currentImg = nil
 		v.info = tr(v.prefs.Language, "noImages")
 	} else {
@@ -1059,6 +1224,7 @@ func (v *Viewer) loadCurrent() {
 		return
 	}
 	path := v.items[v.idx]
+	v.cancelFitRelease()
 	v.path = path
 	v.displayName = filepath.Base(path)
 	v.baseImg = nil
@@ -1097,6 +1263,7 @@ func (v *Viewer) loadCurrent() {
 	}
 
 	seq := v.seq.Add(1)
+	v.cancelFitRelease()
 	v.loading = true
 	v.hudVisible = true
 	v.updateInfo()
@@ -1193,13 +1360,16 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 		}
 		return
 	}
+	v.cancelFitRelease()
 	v.stopAnimation()
+	v.clearFullTiles()
 	v.loading = false
 	if err != nil || bmp == nil {
 		if v.bmp != nil {
 			v.bmp.ReleasePixels()
 			v.bmp = nil
 		}
+		v.previewImg = nil
 		v.currentImg = nil
 		v.info = tr(v.prefs.Language, "cannotDecode") + " " + filepath.Base(path)
 		if v.win != nil {
@@ -1225,6 +1395,7 @@ func (v *Viewer) applyPreview(path string, seq int64, bmp *ui.Bitmap, raw image.
 	if oldBmp != nil && oldBmp != bmp && !capturedTrans {
 		oldBmp.ReleasePixels()
 	}
+	v.previewImg = raw
 	v.currentImg = raw
 	v.srcW = sw
 	v.srcH = sh
@@ -1270,13 +1441,16 @@ func (v *Viewer) applyAnimation(path string, seq int64, frames []*ui.Bitmap, fir
 		}
 		return
 	}
+	v.cancelFitRelease()
 	v.stopAnimation()
+	v.clearFullTiles()
 	v.loading = false
 	if err != nil || len(frames) == 0 {
 		if v.bmp != nil {
 			v.bmp.ReleasePixels()
 			v.bmp = nil
 		}
+		v.previewImg = nil
 		v.currentImg = nil
 		v.info = tr(v.prefs.Language, "cannotDecode") + " " + filepath.Base(path)
 		if v.win != nil {
@@ -1300,6 +1474,7 @@ func (v *Viewer) applyAnimation(path string, seq int64, frames []*ui.Bitmap, fir
 	if oldBmp != nil && oldBmp != frames[0] {
 		oldBmp.ReleasePixels()
 	}
+	v.previewImg = firstImg
 	v.currentImg = firstImg
 	v.srcW = sw
 	v.srcH = sh
@@ -1399,6 +1574,55 @@ func (v *Viewer) startAnimation() {
 	}()
 }
 
+func shouldPreloadFile(path string) (sizeBytes int64, modTime time.Time, ok bool) {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return 0, time.Time{}, false
+	}
+	if st.Size() > maxPreloadFileBytes {
+		return st.Size(), st.ModTime(), false
+	}
+	return st.Size(), st.ModTime(), true
+}
+
+func (v *Viewer) preloadFile(p string, targetDim int) bool {
+	sz, mt, ok := shouldPreloadFile(p)
+	if !ok {
+		return false
+	}
+	bmp, raw, sw, sh, ex, alpha, err := DecodePreview(p, targetDim, 0, false)
+	if err != nil || bmp == nil {
+		return false
+	}
+	v.preloadMu.Lock()
+	if v.closed.Load() {
+		v.preloadMu.Unlock()
+		bmp.ReleasePixels()
+		return false
+	}
+	if v.preload == nil {
+		v.preload = map[string]preloadEntry{}
+	}
+	if _, exists := v.preload[p]; exists {
+		v.preloadMu.Unlock()
+		bmp.ReleasePixels()
+		return false
+	}
+	v.preload[p] = preloadEntry{bmp: bmp, raw: raw, sw: sw, sh: sh, ex: ex, alpha: alpha, sizeBytes: sz, modTime: mt}
+	for len(v.preload) > v.prefs.PreloadCount {
+		for k, e := range v.preload {
+			if k == p {
+				continue
+			}
+			delete(v.preload, k)
+			e.bmp.ReleasePixels()
+			break
+		}
+	}
+	v.preloadMu.Unlock()
+	return true
+}
+
 func (v *Viewer) preloadNext() {
 	n := v.prefs.PreloadCount
 	if n <= 0 || len(v.items) <= 1 || v.cb.Headless {
@@ -1432,41 +1656,7 @@ func (v *Viewer) preloadNext() {
 			if v.closed.Load() || v.seq.Load() != seq {
 				return
 			}
-			var sz int64
-			var mt time.Time
-			if st, statErr := os.Stat(p); statErr == nil {
-				sz, mt = st.Size(), st.ModTime()
-			}
-			bmp, raw, sw, sh, ex, alpha, err := DecodePreview(p, targetDim, 0, false)
-			if err != nil || bmp == nil {
-				continue
-			}
-			v.preloadMu.Lock()
-			if v.closed.Load() {
-				v.preloadMu.Unlock()
-				bmp.ReleasePixels()
-				return
-			}
-			if v.preload == nil {
-				v.preload = map[string]preloadEntry{}
-			}
-			if _, ok := v.preload[p]; ok {
-				v.preloadMu.Unlock()
-				bmp.ReleasePixels()
-				continue
-			}
-			v.preload[p] = preloadEntry{bmp: bmp, raw: raw, sw: sw, sh: sh, ex: ex, alpha: alpha, sizeBytes: sz, modTime: mt}
-			for len(v.preload) > v.prefs.PreloadCount {
-				for k, e := range v.preload {
-					if k == p {
-						continue
-					}
-					delete(v.preload, k)
-					e.bmp.ReleasePixels()
-					break
-				}
-			}
-			v.preloadMu.Unlock()
+			v.preloadFile(p, targetDim)
 		}
 	}()
 }
@@ -1516,6 +1706,20 @@ func (v *Viewer) next() {
 	v.showHUD()
 }
 
+func (v *Viewer) shouldLoadFull(z float32) bool {
+	if v.path == "" || v.animPlaying || v.bmp == nil || v.full || v.fullLoad || v.srcW <= 0 || v.srcH <= 0 {
+		return false
+	}
+	if v.previewW >= v.srcW {
+		return false
+	}
+	previewScale := float32(v.previewW) / float32(v.srcW)
+	if v.fit {
+		return z > 1.25
+	}
+	return z >= 0.99 || z > previewScale*0.85
+}
+
 func (v *Viewer) maybeLoadFull(z float32) {
 	if v.cb.Headless || v.path == "" || v.animPlaying || v.bmp == nil || v.full || v.fullLoad || v.srcW <= 0 || v.srcH <= 0 {
 		return
@@ -1524,9 +1728,10 @@ func (v *Viewer) maybeLoadFull(z float32) {
 		v.full = true
 		return
 	}
-	if z <= 1.25 && v.fit {
+	if !v.shouldLoadFull(z) {
 		return
 	}
+	v.cancelFitRelease()
 	v.fullLoad = true
 	path := v.path
 	seq := v.seq.Load()
@@ -1534,10 +1739,13 @@ func (v *Viewer) maybeLoadFull(z float32) {
 	flip := v.flipH
 	flipV := v.flipV
 	go func() {
-		bmp, raw, sw, sh, ex, alpha, err := decodeFullEx(path, rot, flip, flipV)
+		bmp, tiles, raw, sw, sh, ex, alpha, err := decodeFullForViewer(path, rot, flip, flipV, true)
 		if v.closed.Load() {
 			if bmp != nil {
 				bmp.ReleasePixels()
+			}
+			if tiles != nil {
+				tiles.Release()
 			}
 			return
 		}
@@ -1546,25 +1754,47 @@ func (v *Viewer) maybeLoadFull(z float32) {
 				if bmp != nil {
 					bmp.ReleasePixels()
 				}
+				if tiles != nil {
+					tiles.Release()
+				}
 				return
 			}
 			v.fullLoad = false
-			if err != nil || bmp == nil {
+			if err != nil || (bmp == nil && tiles == nil) {
+				if bmp != nil {
+					bmp.ReleasePixels()
+				}
+				if tiles != nil {
+					tiles.Release()
+				}
 				return
 			}
-			old := v.bmp
-			v.bmp = bmp
-			v.currentImg = raw
+			v.clearFullTiles()
+			if tiles != nil {
+				// Oversized image (>16384px): keep safe preview v.bmp for thumbnails/transitions
+				// and render crisp 1:1 visible tiles through v.fullTiles.
+				tiles.SetFallbackBitmap(v.bmp)
+				v.fullTiles = tiles
+			} else if bmp != nil {
+				old := v.bmp
+				v.bmp = bmp
+				if old != nil && old != bmp {
+					old.ReleasePixels()
+				}
+			}
+			if raw != nil {
+				v.currentImg = raw
+			}
 			v.srcW = sw
 			v.srcH = sh
 			v.exif = ex
 			v.hasAlpha = alpha
 			v.previewW = sw
 			v.full = true
-			if old != nil && old != bmp {
-				old.ReleasePixels()
-			}
 			v.updateInfo()
+			if v.fit && v.fullTiles != nil {
+				v.scheduleFitRelease()
+			}
 			if v.win != nil {
 				v.win.Invalidate()
 			}
@@ -1644,10 +1874,12 @@ func (v *Viewer) fitView() {
 	v.zoom = 0
 	v.off = ui.Point{}
 	v.resetPan()
+	v.scheduleFitRelease()
 	v.showHUD()
 }
 
 func (v *Viewer) actual() {
+	v.cancelFitRelease()
 	v.fit = false
 	v.zoom = 1
 	v.off = ui.Point{}
@@ -1733,21 +1965,23 @@ func (v *Viewer) zoomCentered(f float32) {
 	if old <= 0 {
 		return
 	}
-	nz := max(0.05, min(32, old*f))
+	fit := v.fitScale()
+	minZoom := min(float32(0.05), max(float32(0.005), fit*0.5))
+	nz := max(minZoom, min(32, old*f))
 	if nz == old {
 		return
 	}
-	fit := v.fitScale()
 	nz = snapViewerZoom(old, nz)
 	// One-shot snap back to fitView() when crossing or landing near fitScale()
 	// (distinct from 100%), restoring adaptive resizing and exact centering.
-	if fit > 0.05 && float32(math.Abs(float64(fit-1.0))) > viewerZoomSnapTolerance &&
+	if fit > 0.005 && float32(math.Abs(float64(fit-1.0))) > viewerZoomSnapTolerance &&
 		((old > fit && nz <= fit) || (old < fit && nz >= fit) || float32(math.Abs(float64(nz-fit)))/fit <= viewerFitSnapRatio) {
 		v.fitView()
 		return
 	}
 	oldOff := v.targetOffset()
 	scaleRatio := nz / old
+	v.cancelFitRelease()
 	v.fit = false
 	v.zoom = nz
 	v.off.X = oldOff.X * scaleRatio
@@ -1893,6 +2127,7 @@ func (v *Viewer) handleCanvasInput(ev ui.InputEvent) bool {
 		}
 		dx, dy := ev.X-v.panStartPointer.X, ev.Y-v.panStartPointer.Y
 		if !v.panMoved && (math.Abs(float64(dx)) > 2 || math.Abs(float64(dy)) > 2) {
+			v.cancelFitRelease()
 			v.panMoved = true
 			v.fit = false
 			v.zoom = v.panStartZoom
@@ -1951,11 +2186,7 @@ func (v *Viewer) reloadTransformed() {
 			return
 		}
 		img := TransformImageEx(v.baseImg, 1, v.userRotate, v.flipH, v.flipV)
-		b := img.Bounds()
-		v.currentImg = img
-		v.bmp = ui.NewBitmap(img)
-		v.srcW, v.srcH = b.Dx(), b.Dy()
-		v.previewW = v.srcW
+		v.setInMemoryImage(img)
 		v.bumpAmbientGen()
 		v.resetMotionForNewImage(false)
 		if v.pendingRotAnimDeg != 0 {
@@ -1969,6 +2200,7 @@ func (v *Viewer) reloadTransformed() {
 		return
 	}
 	seq := v.seq.Add(1)
+	v.cancelFitRelease()
 	v.loading = true
 	v.full = false
 	v.fullLoad = false
@@ -2145,6 +2377,9 @@ func (v *Viewer) View(c *ui.Context) {
 	}
 
 	if v.bmp != nil {
+		if !v.fit {
+			v.cancelFitRelease()
+		}
 		z := v.currentZoom()
 		v.maybeLoadFull(z)
 		v.updateInfo()
@@ -2964,10 +3199,16 @@ func (v *Viewer) deleteCurrent() {
 	}
 	v.showToast(tr(lang, "deleted"))
 	if len(v.items) <= 1 {
+		v.cancelFitRelease()
+		v.clearFullTiles()
 		v.scanSeq.Add(1)
 		v.items = nil
 		v.path = ""
-		v.bmp = nil
+		if v.bmp != nil {
+			v.bmp.ReleasePixels()
+			v.bmp = nil
+		}
+		v.previewImg = nil
 		v.currentImg = nil
 		v.info = tr(lang, "noImages")
 		if v.win != nil {

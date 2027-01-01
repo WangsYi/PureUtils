@@ -37,11 +37,12 @@ const (
 	PicFmtHEIC uint32 = 4
 	PicFmtJXL  uint32 = 5
 
-	PicCapJPEG uint32 = 1 << 0
-	PicCapWebP uint32 = 1 << 1
-	PicCapAVIF uint32 = 1 << 2
-	PicCapHEIC uint32 = 1 << 3
-	PicCapJXL  uint32 = 1 << 4
+	PicCapJPEG       uint32 = 1 << 0
+	PicCapWebP       uint32 = 1 << 1
+	PicCapAVIF       uint32 = 1 << 2
+	PicCapHEIC       uint32 = 1 << 3
+	PicCapJXL        uint32 = 1 << 4
+	PicCapJPEGRegion uint32 = 1 << 5
 
 	PicFlagAutoRotated uint32 = 1 << 0
 
@@ -56,6 +57,7 @@ type codecsProcs struct {
 	capabilities     uintptr
 	decodeImage      uintptr
 	decodeAnimation  uintptr
+	decodeJPEGRegion uintptr
 	resultFrameCount uintptr
 	resultOrigWidth  uintptr
 	resultOrigHeight uintptr
@@ -292,6 +294,10 @@ func loadCodecsLocked() error {
 			lastErr = fmt.Errorf("pureimage_codecs API mismatch: 0x%08X", uint32(verRet))
 			continue
 		}
+		// Optional export: older pureimage_codecs.dll builds without pic_decode_jpeg_region still load cleanly.
+		if addr, gerr := windows.GetProcAddress(h, "pic_decode_jpeg_region"); gerr == nil && addr != 0 {
+			p.decodeJPEGRegion = addr
+		}
 		codecsHandle = h
 		codecsP = p
 		codecsLoaded = true
@@ -372,6 +378,21 @@ func CodecsCapabilities() uint32 {
 	defer releaseCodecs()
 	v, _, _ := syscall.SyscallN(p.capabilities)
 	return uint32(v)
+}
+
+// CodecsSupportsJPEGRegion reports whether pureimage_codecs.dll is loaded,
+// exports pic_decode_jpeg_region, and advertises PicCapJPEGRegion.
+func CodecsSupportsJPEGRegion() bool {
+	p, err := acquireCodecs()
+	if err != nil {
+		return false
+	}
+	defer releaseCodecs()
+	if p.decodeJPEGRegion == 0 {
+		return false
+	}
+	v, _, _ := syscall.SyscallN(p.capabilities)
+	return uint32(v)&PicCapJPEGRegion != 0
 }
 
 func codecErrorFromResult(p codecsProcs, res uintptr, fallbackCode int32) error {
@@ -472,6 +493,74 @@ func DecodeCodecImage(format uint32, data []byte, maxDim int) (image.Image, Exif
 		origW, origH = b.Dx(), b.Dy()
 	}
 	return img, ex, origW, origH, nil
+}
+
+// DecodeCodecJPEGRegion decodes the sub-rectangle rect of a JPEG image directly
+// into dst.Pix (using dst.Stride) via libjpeg-turbo's cropped scanline decoder
+// without allocating a full-image buffer.
+func DecodeCodecJPEGRegion(data []byte, rect image.Rectangle, dst *image.RGBA) error {
+	if len(data) == 0 {
+		return errors.New("empty JPEG buffer")
+	}
+	if dst == nil {
+		return errors.New("nil destination RGBA image")
+	}
+	if rect.Min.X < 0 || rect.Min.Y < 0 || rect.Dx() <= 0 || rect.Dy() <= 0 {
+		return fmt.Errorf("invalid JPEG region rectangle: %v", rect)
+	}
+	w, h := rect.Dx(), rect.Dy()
+	if int64(rect.Min.X) > 0x7FFFFFFF || int64(rect.Min.Y) > 0x7FFFFFFF || int64(w) > 0x7FFFFFFF || int64(h) > 0x7FFFFFFF {
+		return fmt.Errorf("JPEG region rectangle out of int32 range: %v", rect)
+	}
+	if dst.Bounds().Dx() < w || dst.Bounds().Dy() < h {
+		return fmt.Errorf("destination RGBA bounds %v smaller than region %dx%d", dst.Bounds(), w, h)
+	}
+	rowBytes := int64(w) * 4
+	if int64(dst.Stride) < rowBytes {
+		return fmt.Errorf("destination RGBA stride %d smaller than region row bytes %d", dst.Stride, rowBytes)
+	}
+	minBytes := int64(h-1)*int64(dst.Stride) + rowBytes
+	if int64(len(dst.Pix)) < minBytes {
+		return fmt.Errorf("destination RGBA buffer len %d smaller than required %d", len(dst.Pix), minBytes)
+	}
+
+	p, err := acquireCodecs()
+	if err != nil {
+		return err
+	}
+	defer releaseCodecs()
+	if p.decodeJPEGRegion == 0 {
+		return errors.New("pureimage_codecs.dll does not export pic_decode_jpeg_region")
+	}
+
+	var errBuf [256]byte
+	rc, _, _ := syscall.SyscallN(
+		p.decodeJPEGRegion,
+		uintptr(unsafe.Pointer(&data[0])),
+		uintptr(len(data)),
+		uintptr(uint32(rect.Min.X)),
+		uintptr(uint32(rect.Min.Y)),
+		uintptr(uint32(w)),
+		uintptr(uint32(h)),
+		uintptr(unsafe.Pointer(&dst.Pix[0])),
+		uintptr(dst.Stride),
+		uintptr(len(dst.Pix)),
+		uintptr(unsafe.Pointer(&errBuf[0])),
+		uintptr(len(errBuf)),
+	)
+	runtime.KeepAlive(data)
+	runtime.KeepAlive(dst)
+	runtime.KeepAlive(dst.Pix)
+	runtime.KeepAlive(&errBuf)
+
+	if int32(rc) != 0 {
+		msg := strings.TrimSpace(windows.ByteSliceToString(errBuf[:]))
+		if msg != "" {
+			return errors.New(msg)
+		}
+		return fmt.Errorf("pureimage_codecs jpeg region error %d", int32(rc))
+	}
+	return nil
 }
 
 // DecodeCodecAnimation decodes all animation frames via pureimage_codecs.dll.

@@ -639,6 +639,7 @@ func (p *Plugin) OpenZipManager(path string) {
 		TitleBarHeight: 38,
 		Content:        zipViewContent(v),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	p.applyZipWindowIdentity(win)
 	v.win = win
 	win.OnClose(func(_ *mygo.CloseEvent) {

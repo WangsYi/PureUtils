@@ -183,6 +183,7 @@ func (a *App) ShowSettings(tabID string) {
 		TitleBarHeight: 44,
 		Content:        ui.View(h.view),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	_ = win.SetIcon(iconPNG)
 	h.win = win
 	win.OnClose(func(_ *mygo.CloseEvent) {

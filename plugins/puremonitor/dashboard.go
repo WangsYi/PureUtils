@@ -15,6 +15,7 @@ import (
 	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/config"
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/puremonitor/collector"
 	"pureutils/plugins/puremonitor/fps"
@@ -82,6 +83,7 @@ func (d *Dashboard) Open() {
 		TitleBarHeight: 40,
 		Content:        ui.View(d.View),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	_ = win.SetIcon(monitorIconPNG)
 	win.OnClose(func(_ *mygo.CloseEvent) {
 		d.mu.Lock()

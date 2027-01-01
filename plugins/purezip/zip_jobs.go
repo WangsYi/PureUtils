@@ -15,6 +15,7 @@ import (
 
 	"pureutils/pkg/purekit"
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/purezip/archive"
 )
@@ -435,6 +436,7 @@ func (j *zipJob) createWindow() {
 		TitleBarHeight:    36,
 		Content:           ui.View(j.view),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	j.plugin.applyZipWindowIdentity(win)
 	win.OnClose(func(_ *mygo.CloseEvent) {
 		_, _, _, state, _, _, _ := j.snapshot()

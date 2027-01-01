@@ -177,3 +177,149 @@ func TestCodecsDiskPresenceChecksDoNotLoadDLL(t *testing.T) {
 		t.Fatal("HasCodecsDLLFile/HasTurboDLLFile must not load pureimage_codecs.dll")
 	}
 }
+
+func TestCodecsJPEGRegionCapabilityBit(t *testing.T) {
+	if PicCapJPEGRegion != 1<<5 {
+		t.Fatalf("PicCapJPEGRegion = 0x%X, want 0x%X", PicCapJPEGRegion, uint32(1<<5))
+	}
+	otherCaps := PicCapJPEG | PicCapWebP | PicCapAVIF | PicCapHEIC | PicCapJXL
+	if otherCaps&PicCapJPEGRegion != 0 {
+		t.Fatalf("PicCapJPEGRegion overlaps existing capability bits: 0x%X", otherCaps)
+	}
+}
+
+func TestDecodeCodecJPEGRegionValidation(t *testing.T) {
+	validJPG := encodeJPEGWithExif(t, renderShowcaseLandscape(64, 48))
+	dst := image.NewRGBA(image.Rect(0, 0, 32, 24))
+
+	cases := []struct {
+		name string
+		data []byte
+		rect image.Rectangle
+		dst  *image.RGBA
+	}{
+		{"empty_data", nil, image.Rect(0, 0, 16, 16), dst},
+		{"nil_dst", validJPG, image.Rect(0, 0, 16, 16), nil},
+		{"negative_x", validJPG, image.Rect(-1, 0, 16, 16), dst},
+		{"negative_y", validJPG, image.Rect(0, -1, 16, 16), dst},
+		{"empty_rect", validJPG, image.Rect(10, 10, 10, 20), dst},
+		{"inverted_rect", validJPG, image.Rect(20, 10, 10, 20), dst},
+		{"dst_width_too_small", validJPG, image.Rect(0, 0, 40, 16), dst},
+		{"dst_height_too_small", validJPG, image.Rect(0, 0, 16, 30), dst},
+		{
+			"dst_stride_too_small",
+			validJPG,
+			image.Rect(0, 0, 16, 16),
+			&image.RGBA{Pix: make([]byte, 16*16*4), Stride: 16*4 - 4, Rect: image.Rect(0, 0, 16, 16)},
+		},
+		{
+			"dst_pix_too_short",
+			validJPG,
+			image.Rect(0, 0, 16, 16),
+			&image.RGBA{Pix: make([]byte, 16*16*4-1), Stride: 16 * 4, Rect: image.Rect(0, 0, 16, 16)},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := DecodeCodecJPEGRegion(tc.data, tc.rect, tc.dst); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestCodecsJPEGRegionOptionalSymbolHandling(t *testing.T) {
+	// Ensure we restore clean unloaded state afterward.
+	t.Cleanup(func() {
+		codecsMu.Lock()
+		if codecsHandle == 0 {
+			codecsLoaded = false
+			codecsTried = false
+			codecsErr = nil
+			codecsP = codecsProcs{}
+		}
+		codecsMu.Unlock()
+		_ = UnloadCodecs()
+	})
+
+	_ = UnloadCodecs()
+
+	// Simulate an older DLL that loaded cleanly without pic_decode_jpeg_region.
+	codecsMu.Lock()
+	codecsLoaded = true
+	codecsTried = true
+	codecsErr = nil
+	codecsHandle = 0
+	codecsP = codecsProcs{decodeJPEGRegion: 0}
+	codecsMu.Unlock()
+
+	if CodecsSupportsJPEGRegion() {
+		t.Fatal("CodecsSupportsJPEGRegion() must return false when pic_decode_jpeg_region proc is missing")
+	}
+
+	jpg := encodeJPEGWithExif(t, renderShowcaseLandscape(64, 48))
+	dst := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	err := DecodeCodecJPEGRegion(jpg, image.Rect(0, 0, 16, 16), dst)
+	if err == nil || !strings.Contains(err.Error(), "pic_decode_jpeg_region") {
+		t.Fatalf("expected missing-export error, got %v", err)
+	}
+
+	// Reset synthetic state and verify real DLL behavior when staged on disk.
+	codecsMu.Lock()
+	codecsLoaded = false
+	codecsTried = false
+	codecsErr = nil
+	codecsP = codecsProcs{}
+	codecsMu.Unlock()
+
+	if !CodecsAvailable() {
+		t.Skip("pureimage_codecs.dll not staged locally")
+	}
+	if !CodecsSupportsJPEGRegion() {
+		// Older staged DLL must still load cleanly and return a clean error on ROI decode.
+		if err := DecodeCodecJPEGRegion(jpg, image.Rect(0, 0, 16, 16), dst); err == nil {
+			t.Fatal("expected error calling DecodeCodecJPEGRegion on older DLL without export")
+		}
+		return
+	}
+
+	// Newer DLL supporting PIC_CAP_JPEG_REGION: verify pixel accuracy on aligned & unaligned ROIs.
+	fullImg, _, ow, oh, err := DecodeCodecImage(PicFmtJPEG, jpg, 0)
+	if err != nil {
+		t.Fatalf("DecodeCodecImage full: %v", err)
+	}
+	fullRGBA, ok := fullImg.(*image.RGBA)
+	if !ok || ow != 64 || oh != 48 {
+		t.Fatalf("unexpected full decoded image %T %dx%d", fullImg, ow, oh)
+	}
+	for _, rect := range []image.Rectangle{
+		image.Rect(16, 16, 48, 32), // MCU-aligned fast path
+		image.Rect(5, 7, 42, 30),   // unaligned crop_x + vertical skip
+	} {
+		roiDst := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
+		if err := DecodeCodecJPEGRegion(jpg, rect, roiDst); err != nil {
+			t.Fatalf("DecodeCodecJPEGRegion(%v): %v", rect, err)
+		}
+		for y := 0; y < rect.Dy(); y++ {
+			for x := 0; x < rect.Dx(); x++ {
+				got := roiDst.RGBAAt(x, y)
+				want := fullRGBA.RGBAAt(rect.Min.X+x, rect.Min.Y+y)
+				absDiff := func(a, b uint8) int {
+					if a > b {
+						return int(a - b)
+					}
+					return int(b - a)
+				}
+				if absDiff(got.R, want.R) > 2 || absDiff(got.G, want.G) > 2 || absDiff(got.B, want.B) > 2 || got.A != 255 {
+					t.Fatalf("ROI %v pixel (%d,%d) got=%+v want=%+v", rect, x, y, got, want)
+				}
+			}
+		}
+	}
+
+	// Corrupt JPEG must return clean error without crashing.
+	if err := DecodeCodecJPEGRegion([]byte("not-a-jpeg"), image.Rect(0, 0, 16, 16), dst); err == nil {
+		t.Fatal("expected error decoding corrupt JPEG region")
+	}
+}

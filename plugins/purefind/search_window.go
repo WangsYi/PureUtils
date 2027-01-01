@@ -230,6 +230,7 @@ func (p *Plugin) openSearchOnMain(initialQuery string) {
 		TitleBarHeight: 40,
 		Content:        ui.View(v.view),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	_ = win.SetIcon(findIconPNG)
 	win.OnClose(func(e *mygo.CloseEvent) {
 		if !v.destroying.Load() {

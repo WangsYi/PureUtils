@@ -992,23 +992,29 @@ func (v *Viewer) paintCanvas(p *ui.Painter, r ui.Rect, pal pureui.Palette) {
 		slideIn = v.motion.transDir * 28 * (1 - transT)
 	}
 	dst := ui.Rect{X: x0 + slideIn, Y: y0, W: iw, H: ih}
-	bw, bh := v.bmp.Size()
-	if bw <= 0 || bh <= 0 {
-		return
-	}
-	src := ui.Rect{X: 0, Y: 0, W: float32(bw), H: float32(bh)}
 	opts := ui.ImageOptions{}
 	if inAlpha < 0.999 {
 		opts.Tint = ui.RGBA(255, 255, 255, inAlpha)
 	}
 
+	drawActive := func() {
+		if v.fullTiles != nil {
+			v.fullTiles.paint(p, r, dst, v.motion.rotAnimDeg, opts)
+			return
+		}
+		bw, bh := v.bmp.Size()
+		if bw <= 0 || bh <= 0 {
+			return
+		}
+		src := ui.Rect{X: 0, Y: 0, W: float32(bw), H: float32(bh)}
+		p.ImageRegion(v.bmp, src, dst, opts)
+	}
+
 	if math.Abs(float64(v.motion.rotAnimDeg)) > motionRotEps {
 		cx := dst.X + dst.W/2
 		cy := dst.Y + dst.H/2
-		p.Transform(ui.Rotation(v.motion.rotAnimDeg), cx, cy, func() {
-			p.ImageRegion(v.bmp, src, dst, opts)
-		})
+		p.Transform(ui.Rotation(v.motion.rotAnimDeg), cx, cy, drawActive)
 	} else {
-		p.ImageRegion(v.bmp, src, dst, opts)
+		drawActive()
 	}
 }

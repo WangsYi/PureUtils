@@ -182,6 +182,7 @@ func (a *App) ShowOnboardingStep(stepID string) {
 		TitleBarHeight: 40,
 		Content:        ui.View(v.view),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	_ = win.SetIcon(iconPNG)
 	v.win = win
 	win.OnClose(func(_ *mygo.CloseEvent) {

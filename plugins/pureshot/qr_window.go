@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"pureutils/pkg/purekit/i18n"
+	"pureutils/pkg/purekit/platform"
 	"pureutils/pkg/purekit/qr"
 	pureui "pureutils/pkg/purekit/ui"
 	"pureutils/plugins/pureshot/ocr"
@@ -86,6 +87,7 @@ func (p *Plugin) ShowQRWindowForImage(img image.Image) {
 		TitleBarHeight: 40,
 		Content:        ui.View(w.view),
 	})
+	platform.ApplyWin10HiddenTitleBarFrameFix(platform.HWND(win.NativeHandle()))
 	w.win = win
 	win.OnClose(func(_ *mygo.CloseEvent) {
 		w.handleClosed()

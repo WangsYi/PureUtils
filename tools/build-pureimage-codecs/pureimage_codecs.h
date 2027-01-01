@@ -14,6 +14,10 @@ extern "C" {
 #define PIC_API
 #endif
 
+#ifndef PIC_CALL
+#define PIC_CALL
+#endif
+
 #define PIC_API_VERSION 0x00010000u
 
 /* Container / codec format selector */
@@ -25,11 +29,12 @@ extern "C" {
 #define PIC_FMT_JXL  5u
 
 /* Capability bitmask returned by pic_capabilities() */
-#define PIC_CAP_JPEG (1u << 0)
-#define PIC_CAP_WEBP (1u << 1)
-#define PIC_CAP_AVIF (1u << 2)
-#define PIC_CAP_HEIC (1u << 3)
-#define PIC_CAP_JXL  (1u << 4)
+#define PIC_CAP_JPEG        (1u << 0)
+#define PIC_CAP_WEBP        (1u << 1)
+#define PIC_CAP_AVIF        (1u << 2)
+#define PIC_CAP_HEIC        (1u << 3)
+#define PIC_CAP_JXL         (1u << 4)
+#define PIC_CAP_JPEG_REGION (1u << 5)
 
 /* Status codes */
 #define PIC_OK              0
@@ -65,6 +70,23 @@ PIC_API int32_t pic_decode_animation(
     const uint8_t* data,
     size_t data_len,
     pic_result** out_res);
+
+/* Decodes a sub-rectangle [x, x+w) x [y, y+h) of a JPEG image directly into a
+ * caller-provided RGBA8888 buffer (row pitch = out_stride, total capacity = out_len)
+ * using libjpeg-turbo cropped scanline decoding with no full-image allocation.
+ * On error, if err_buf != NULL and err_buf_len > 0, writes a NUL-terminated message. */
+PIC_API int32_t PIC_CALL pic_decode_jpeg_region(
+    const uint8_t* data,
+    size_t data_len,
+    int32_t x,
+    int32_t y,
+    int32_t w,
+    int32_t h,
+    uint8_t* out_rgba,
+    size_t out_stride,
+    size_t out_len,
+    char* err_buf,
+    size_t err_buf_len);
 
 PIC_API int32_t        pic_result_frame_count(const pic_result* res);
 PIC_API int32_t        pic_result_orig_width(const pic_result* res);

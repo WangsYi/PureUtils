@@ -142,3 +142,31 @@ func TestNoSystemNotifications(t *testing.T) {
 		})
 	}
 }
+
+func TestTitleBarHiddenWindowsApplyWin10FrameFix(t *testing.T) {
+	root := repoRoot(t)
+	checked := 0
+	for _, sub := range []string{filepath.Join("internal", "host"), "plugins"} {
+		dir := filepath.Join(root, sub)
+		walkGoFiles(t, dir, func(path string) {
+			if strings.HasSuffix(path, "_test.go") {
+				return
+			}
+			src, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			text := string(src)
+			if !strings.Contains(text, "TitleBarHidden") {
+				return
+			}
+			checked++
+			if !strings.Contains(text, "ApplyWin10HiddenTitleBarFrameFix") {
+				t.Errorf("TitleBarHidden window file %s must call platform.ApplyWin10HiddenTitleBarFrameFix to prevent Win10 3-sided focus border (#2)", path)
+			}
+		})
+	}
+	if checked == 0 {
+		t.Fatal("expected at least one TitleBarHidden window file")
+	}
+}

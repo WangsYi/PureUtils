@@ -359,6 +359,7 @@ REQUIRED_EXPORTS=(
   pic_capabilities
   pic_decode_image
   pic_decode_animation
+  pic_decode_jpeg_region
   pic_result_frame_count
   pic_result_orig_width
   pic_result_orig_height

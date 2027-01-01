@@ -1,9 +1,18 @@
 #define PUREIMAGE_CODECS_EXPORTS
 #include "pureimage_codecs.h"
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include <avif/avif.h>
+#include <jpeglib.h>
 #include <jxl/decode.h>
 #include <jxl/thread_parallel_runner.h>
 #include <libheif/heif.h>
@@ -12,11 +21,8 @@
 #include <webp/decode.h>
 #include <webp/demux.h>
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#define PIC_MAX_PIXELS (128ULL * 1024ULL * 1024ULL)
+#define PIC_MAX_PIXELS (512ULL * 1024ULL * 1024ULL)
+#define PIC_MAX_INPUT_DIM 262144
 #define PIC_MAX_FRAMES 2048
 
 typedef struct pic_frame {
@@ -253,7 +259,7 @@ static int32_t pic_decode_jpeg(const uint8_t* data, size_t data_len, int32_t max
         tjDestroy(h);
         return PIC_ERR_DECODE;
     }
-    if (!pic_valid_dims(orig_w, orig_h, NULL)) {
+    if (orig_w <= 0 || orig_h <= 0 || orig_w > PIC_MAX_INPUT_DIM || orig_h > PIC_MAX_INPUT_DIM) {
         pic_set_error(res, "invalid JPEG dimensions");
         tjDestroy(h);
         return PIC_ERR_DECODE;
@@ -330,6 +336,233 @@ static int32_t pic_decode_jpeg(const uint8_t* data, size_t data_len, int32_t max
         return PIC_ERR_OOM;
     }
     return PIC_OK;
+}
+
+typedef struct pic_jpeg_error_mgr {
+    struct jpeg_error_mgr pub;
+    jmp_buf jmp;
+    char msg[JMSG_LENGTH_MAX];
+} pic_jpeg_error_mgr;
+
+static void pic_jpeg_error_exit(j_common_ptr cinfo) {
+    pic_jpeg_error_mgr* err = (pic_jpeg_error_mgr*)cinfo->err;
+    (*cinfo->err->format_message)(cinfo, err->msg);
+    longjmp(err->jmp, 1);
+}
+
+static void pic_jpeg_output_message(j_common_ptr cinfo) {
+    (void)cinfo;
+}
+
+static void pic_write_err(char* err_buf, size_t err_buf_len, const char* msg) {
+    if (!err_buf || err_buf_len == 0) return;
+    snprintf(err_buf, err_buf_len, "%s", msg ? msg : "");
+}
+
+PIC_API int32_t PIC_CALL pic_decode_jpeg_region(
+    const uint8_t* data,
+    size_t data_len,
+    int32_t x,
+    int32_t y,
+    int32_t w,
+    int32_t h,
+    uint8_t* out_rgba,
+    size_t out_stride,
+    size_t out_len,
+    char* err_buf,
+    size_t err_buf_len) {
+    if (err_buf && err_buf_len > 0) {
+        err_buf[0] = '\0';
+    }
+    if (!data || data_len == 0) {
+        pic_write_err(err_buf, err_buf_len, "empty JPEG input");
+        return PIC_ERR_INVALID_ARG;
+    }
+    if (data_len > 0x7FFFFFFFUL) {
+        pic_write_err(err_buf, err_buf_len, "JPEG input too large");
+        return PIC_ERR_INVALID_ARG;
+    }
+    if (!out_rgba) {
+        pic_write_err(err_buf, err_buf_len, "null output RGBA buffer");
+        return PIC_ERR_INVALID_ARG;
+    }
+    if (x < 0 || y < 0 || w <= 0 || h <= 0) {
+        pic_write_err(err_buf, err_buf_len, "invalid JPEG region rectangle");
+        return PIC_ERR_INVALID_ARG;
+    }
+    if (w > PIC_MAX_INPUT_DIM || h > PIC_MAX_INPUT_DIM || !pic_valid_dims(w, h, NULL)) {
+        pic_write_err(err_buf, err_buf_len, "JPEG region dimensions out of range");
+        return PIC_ERR_INVALID_ARG;
+    }
+
+    uint64_t row_bytes = (uint64_t)w * 4ULL;
+    if ((uint64_t)out_stride < row_bytes) {
+        pic_write_err(err_buf, err_buf_len, "output stride smaller than region width");
+        return PIC_ERR_INVALID_ARG;
+    }
+    uint64_t rows_minus_one = (uint64_t)(h - 1);
+    if (rows_minus_one > 0 && rows_minus_one > (UINT64_MAX - row_bytes) / (uint64_t)out_stride) {
+        pic_write_err(err_buf, err_buf_len, "output buffer size overflow");
+        return PIC_ERR_INVALID_ARG;
+    }
+    uint64_t min_bytes = rows_minus_one * (uint64_t)out_stride + row_bytes;
+    if (min_bytes > (uint64_t)out_len) {
+        pic_write_err(err_buf, err_buf_len, "output buffer too small for region");
+        return PIC_ERR_INVALID_ARG;
+    }
+
+    struct jpeg_decompress_struct cinfo;
+    pic_jpeg_error_mgr jerr;
+    uint8_t* volatile row_buf = NULL;
+    volatile int cinfo_created = 0;
+    volatile int32_t status = PIC_OK;
+
+    memset(&cinfo, 0, sizeof(cinfo));
+    memset(&jerr, 0, sizeof(jerr));
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = pic_jpeg_error_exit;
+    jerr.pub.output_message = pic_jpeg_output_message;
+
+    if (setjmp(jerr.jmp) != 0) {
+        pic_write_err(err_buf, err_buf_len, jerr.msg[0] ? jerr.msg : "JPEG region decode error");
+        status = PIC_ERR_DECODE;
+        goto cleanup;
+    }
+
+    jpeg_create_decompress(&cinfo);
+    cinfo_created = 1;
+    jpeg_mem_src(&cinfo, data, (unsigned long)data_len);
+
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
+        pic_write_err(err_buf, err_buf_len, "failed to read JPEG header");
+        status = PIC_ERR_DECODE;
+        goto cleanup;
+    }
+    if (cinfo.image_width == 0 || cinfo.image_height == 0 ||
+        cinfo.image_width > (JDIMENSION)PIC_MAX_INPUT_DIM ||
+        cinfo.image_height > (JDIMENSION)PIC_MAX_INPUT_DIM) {
+        pic_write_err(err_buf, err_buf_len, "invalid JPEG dimensions");
+        status = PIC_ERR_DECODE;
+        goto cleanup;
+    }
+    if (cinfo.data_precision != 8) {
+        pic_write_err(err_buf, err_buf_len, "only 8-bit JPEG region decode is supported");
+        status = PIC_ERR_UNSUPPORTED;
+        goto cleanup;
+    }
+    if (cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK) {
+        pic_write_err(err_buf, err_buf_len, "CMYK/YCCK JPEG region decode is not supported");
+        status = PIC_ERR_UNSUPPORTED;
+        goto cleanup;
+    }
+    if ((uint64_t)x + (uint64_t)w > (uint64_t)cinfo.image_width ||
+        (uint64_t)y + (uint64_t)h > (uint64_t)cinfo.image_height) {
+        pic_write_err(err_buf, err_buf_len, "JPEG region out of image bounds");
+        status = PIC_ERR_INVALID_ARG;
+        goto cleanup;
+    }
+
+    cinfo.out_color_space = JCS_EXT_RGBA;
+    cinfo.dct_method = JDCT_FASTEST;
+    cinfo.do_fancy_upsampling = FALSE;
+    cinfo.do_block_smoothing = FALSE;
+
+    if (!jpeg_start_decompress(&cinfo)) {
+        pic_write_err(err_buf, err_buf_len, "jpeg_start_decompress failed");
+        status = PIC_ERR_DECODE;
+        goto cleanup;
+    }
+    if (cinfo.output_components != 4) {
+        pic_write_err(err_buf, err_buf_len, "unexpected JPEG RGBA output components");
+        status = PIC_ERR_DECODE;
+        goto cleanup;
+    }
+    if ((uint64_t)x + (uint64_t)w > (uint64_t)cinfo.output_width ||
+        (uint64_t)y + (uint64_t)h > (uint64_t)cinfo.output_height) {
+        pic_write_err(err_buf, err_buf_len, "JPEG region out of output bounds");
+        status = PIC_ERR_INVALID_ARG;
+        goto cleanup;
+    }
+
+    JDIMENSION crop_x = (JDIMENSION)x;
+    JDIMENSION crop_w = (JDIMENSION)w;
+    jpeg_crop_scanline(&cinfo, &crop_x, &crop_w);
+    if (crop_x > (JDIMENSION)x) {
+        pic_write_err(err_buf, err_buf_len, "unexpected jpeg_crop_scanline offset");
+        status = PIC_ERR_DECODE;
+        goto cleanup;
+    }
+    JDIMENSION left_trim = (JDIMENSION)x - crop_x;
+    if (crop_w < left_trim + (JDIMENSION)w || cinfo.output_width < left_trim + (JDIMENSION)w) {
+        pic_write_err(err_buf, err_buf_len, "unexpected jpeg_crop_scanline width");
+        status = PIC_ERR_DECODE;
+        goto cleanup;
+    }
+
+    if (y > 0) {
+        JDIMENSION target_y = (JDIMENSION)y;
+        while (cinfo.output_scanline < target_y) {
+            JDIMENSION skipped = jpeg_skip_scanlines(&cinfo, target_y - cinfo.output_scanline);
+            if (skipped == 0) {
+                pic_write_err(err_buf, err_buf_len, "jpeg_skip_scanlines failed");
+                status = PIC_ERR_DECODE;
+                goto cleanup;
+            }
+        }
+    }
+
+    if (left_trim == 0 && cinfo.output_width == (JDIMENSION)w) {
+        int32_t row = 0;
+        while (row < h) {
+            JSAMPROW ptrs[16];
+            int32_t batch = h - row;
+            if (batch > 16) batch = 16;
+            for (int32_t i = 0; i < batch; i++) {
+                ptrs[i] = (JSAMPROW)(out_rgba + (size_t)(row + i) * out_stride);
+            }
+            JDIMENSION got = jpeg_read_scanlines(&cinfo, ptrs, (JDIMENSION)batch);
+            if (got == 0) {
+                pic_write_err(err_buf, err_buf_len, "unexpected end of JPEG scanlines");
+                status = PIC_ERR_DECODE;
+                goto cleanup;
+            }
+            row += (int32_t)got;
+        }
+    } else {
+        uint64_t scratch_bytes = (uint64_t)cinfo.output_width * 4ULL;
+        if (scratch_bytes == 0 || scratch_bytes > (uint64_t)SIZE_MAX) {
+            pic_write_err(err_buf, err_buf_len, "JPEG scanline buffer overflow");
+            status = PIC_ERR_OOM;
+            goto cleanup;
+        }
+        row_buf = (uint8_t*)malloc((size_t)scratch_bytes);
+        if (!row_buf) {
+            pic_write_err(err_buf, err_buf_len, "out of memory");
+            status = PIC_ERR_OOM;
+            goto cleanup;
+        }
+        size_t copy_bytes = (size_t)w * 4;
+        size_t trim_bytes = (size_t)left_trim * 4;
+        int32_t row = 0;
+        while (row < h) {
+            JSAMPROW ptr = (JSAMPROW)row_buf;
+            JDIMENSION got = jpeg_read_scanlines(&cinfo, &ptr, 1);
+            if (got != 1) {
+                pic_write_err(err_buf, err_buf_len, "unexpected end of JPEG scanlines");
+                status = PIC_ERR_DECODE;
+                goto cleanup;
+            }
+            memcpy(out_rgba + (size_t)row * out_stride, row_buf + trim_bytes, copy_bytes);
+            row++;
+        }
+    }
+
+cleanup:
+    free(row_buf);
+    if (cinfo_created) {
+        jpeg_destroy_decompress(&cinfo);
+    }
+    return status;
 }
 
 static void pic_extract_webp_exif(const uint8_t* data, size_t data_len, uint32_t* out_demux_flags, pic_result* res) {
@@ -936,7 +1169,7 @@ PIC_API uint32_t pic_api_version(void) {
 }
 
 PIC_API uint32_t pic_capabilities(void) {
-    return PIC_CAP_JPEG | PIC_CAP_WEBP | PIC_CAP_AVIF | PIC_CAP_HEIC | PIC_CAP_JXL;
+    return PIC_CAP_JPEG | PIC_CAP_WEBP | PIC_CAP_AVIF | PIC_CAP_HEIC | PIC_CAP_JXL | PIC_CAP_JPEG_REGION;
 }
 
 PIC_API int32_t pic_decode_image(uint32_t format, const uint8_t* data, size_t data_len, int32_t max_dim, pic_result** out_res) {

@@ -8,9 +8,12 @@ import (
 	"image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -24,9 +27,10 @@ import (
 )
 
 const (
-	previewDim        = 2048
-	reducedPreviewDim = 1280
-	animationDim      = 1000
+	previewDim            = 2048
+	reducedPreviewDim     = 1280
+	maxPanoramaPreviewDim = 8192
+	animationDim          = 1000
 )
 
 func viewerPreviewDim() int {
@@ -34,6 +38,88 @@ func viewerPreviewDim() int {
 		return reducedPreviewDim
 	}
 	return previewDim
+}
+
+// panoramaMaxDim preserves normal preview sizing for standard aspect ratios
+// (<= 2.5:1) while expanding the long-edge budget for ultra-wide/tall panoramas
+// (e.g. 20:1 scrolls like Qingming Festival) within a baseMaxDim*baseMaxDim
+// pixel budget and <= maxPanoramaPreviewDim so initial previews stay crisp.
+func panoramaMaxDim(srcW, srcH, baseMaxDim int) int {
+	if baseMaxDim <= 0 || srcW <= 0 || srcH <= 0 {
+		return baseMaxDim
+	}
+	longSide := max(srcW, srcH)
+	shortSide := min(srcW, srcH)
+	if longSide <= baseMaxDim || shortSide <= 0 {
+		return baseMaxDim
+	}
+	ar := float64(longSide) / float64(shortSide)
+	if ar <= 2.5 {
+		return baseMaxDim
+	}
+	budget := float64(baseMaxDim) * float64(baseMaxDim)
+	target := int(math.Round(math.Sqrt(budget * ar)))
+	capDim := min(maxPanoramaPreviewDim, gpuMaxTextureDim)
+	if target > capDim {
+		target = capDim
+	}
+	if target > longSide {
+		target = longSide
+	}
+	if target < baseMaxDim {
+		return baseMaxDim
+	}
+	return target
+}
+
+func scaleImageParallel(src image.Image, nw, nh int) *image.RGBA {
+	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	b := src.Bounds()
+	workers := min(runtime.GOMAXPROCS(0), 8)
+	if workers <= 1 || nh < workers*4 || nw*nh < 512*512 {
+		xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, stddraw.Src, nil)
+		return dst
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		y0 := (i * nh) / workers
+		y1 := ((i + 1) * nh) / workers
+		if y1 <= y0 {
+			continue
+		}
+		wg.Add(1)
+		go func(dy0, dy1 int) {
+			defer wg.Done()
+			sy0 := b.Min.Y + (dy0*b.Dy())/nh
+			sy1 := b.Min.Y + (dy1*b.Dy()+nh-1)/nh
+			if sy1 <= sy0 {
+				sy1 = min(b.Max.Y, sy0+1)
+			}
+			if sy1 > b.Max.Y {
+				sy1 = b.Max.Y
+			}
+			subDst := image.Rect(0, dy0, nw, dy1)
+			subSrc := image.Rect(b.Min.X, sy0, b.Max.X, sy1)
+			xdraw.ApproxBiLinear.Scale(dst, subDst, src, subSrc, stddraw.Src, nil)
+		}(y0, y1)
+	}
+	wg.Wait()
+	return dst
+}
+
+// clampForSingleTexture ensures any single *ui.Bitmap stays within D3D11's
+// 16384x16384 texture limit so CreateTexture2D never fails silently.
+func clampForSingleTexture(img image.Image) image.Image {
+	if img == nil {
+		return nil
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= gpuMaxTextureDim && h <= gpuMaxTextureDim {
+		return img
+	}
+	nw, nh := FitWithin(w, h, gpuMaxTextureDim)
+	return scaleImageParallel(img, nw, nh)
 }
 
 type animationError struct{ s string }
@@ -62,32 +148,73 @@ func decodePreviewEx(path string, maxDim, rotate int, flipH, flipV bool) (*ui.Bi
 	if sw <= 0 || sh <= 0 {
 		return nil, nil, 0, 0, ex, false, fmt.Errorf("empty image")
 	}
-	rgba, alpha := prepareBitmapRGBA(img, IsJPEGExt(filepath.Ext(path)))
+	bmpImg := clampForSingleTexture(img)
+	rgba, alpha := prepareBitmapRGBA(bmpImg, IsJPEGExt(filepath.Ext(path)))
 	return ui.NewBitmap(rgba), img, sw, sh, ex, alpha, nil
 }
 
 // DecodeFull decodes path at full native resolution and transforms it.
+// If the native image exceeds D3D11's single-texture limit (16384px), the
+// returned bitmap is safely clamped while raw/sw/sh preserve full resolution.
 func DecodeFull(path string, rotate int, flip bool) (*ui.Bitmap, image.Image, int, int, ExifData, bool, error) {
 	return decodeFullEx(path, rotate, flip, false)
 }
 
 func decodeFullEx(path string, rotate int, flipH, flipV bool) (*ui.Bitmap, image.Image, int, int, ExifData, bool, error) {
+	bmp, _, raw, sw, sh, ex, alpha, err := decodeFullForViewer(path, rotate, flipH, flipV, false)
+	return bmp, raw, sw, sh, ex, alpha, err
+}
+
+var codecsSupportsJPEGRegionFn = CodecsSupportsJPEGRegion
+
+// decodeFullForViewer decodes path at native 1:1 resolution. When allowTiles is
+// true and the image exceeds gpuMaxTextureDim on either axis, it returns a lazy
+// tiledImage (tiles != nil, bmp == nil) instead of uploading an oversized texture.
+// For untransformed oversized JPEGs when native ROI decoding is available, it
+// peeks header dimensions and returns an on-demand JPEG-ROI tiledImage directly
+// without decoding the full image into RAM.
+func decodeFullForViewer(path string, rotate int, flipH, flipV, allowTiles bool) (*ui.Bitmap, *tiledImage, image.Image, int, int, ExifData, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, 0, 0, ExifData{}, false, err
+		return nil, nil, nil, 0, 0, ExifData{}, false, err
+	}
+	return decodeFullBytesForViewer(data, path, rotate, flipH, flipV, allowTiles)
+}
+
+func decodeFullBytesForViewer(data []byte, path string, rotate int, flipH, flipV, allowTiles bool) (*ui.Bitmap, *tiledImage, image.Image, int, int, ExifData, bool, error) {
+	isJPEG := IsJPEGExt(filepath.Ext(path))
+	if isJPEG && allowTiles && rotate == 0 && !flipH && !flipV && codecsSupportsJPEGRegionFn() {
+		ex := ParseExif(data)
+		if ex.Orientation == 1 {
+			if cfg, fmtName, cerr := image.DecodeConfig(bytes.NewReader(data)); cerr == nil &&
+				fmtName == "jpeg" && cfg.Width > 0 && cfg.Height > 0 &&
+				(cfg.Width > gpuMaxTextureDim || cfg.Height > gpuMaxTextureDim) {
+				if ti := newJPEGRegionTiledImage(data, cfg.Width, cfg.Height, viewerTileSize, nil); ti != nil {
+					return nil, ti, nil, cfg.Width, cfg.Height, ex, false, nil
+				}
+			}
+		}
 	}
 	img, ex, _, _, err := DecodeSource(data, path, 0)
 	if err != nil {
-		return nil, nil, 0, 0, ex, false, err
+		return nil, nil, nil, 0, 0, ex, false, err
 	}
 	img = TransformImageEx(img, ex.Orientation, rotate, flipH, flipV)
 	b := img.Bounds()
 	sw, sh := b.Dx(), b.Dy()
 	if sw <= 0 || sh <= 0 {
-		return nil, nil, 0, 0, ex, false, fmt.Errorf("empty image")
+		return nil, nil, nil, 0, 0, ex, false, fmt.Errorf("empty image")
 	}
-	rgba, alpha := prepareBitmapRGBA(img, IsJPEGExt(filepath.Ext(path)))
-	return ui.NewBitmap(rgba), img, sw, sh, ex, alpha, nil
+	if allowTiles && (sw > gpuMaxTextureDim || sh > gpuMaxTextureDim) {
+		alpha := false
+		if !isJPEG {
+			alpha = ImageHasAlpha(img)
+		}
+		return nil, newTiledImage(img, viewerTileSize, isJPEG), img, sw, sh, ex, alpha, nil
+	}
+	bmpImg := clampForSingleTexture(img)
+	rgba, alpha := prepareBitmapRGBA(bmpImg, isJPEG)
+	return ui.NewBitmap(rgba), nil, img, sw, sh, ex, alpha, nil
 }
 
 // prepareBitmapRGBA converts img to a tight-stride premultiplied *image.RGBA
@@ -152,7 +279,25 @@ func prepareBitmapRGBA(img image.Image, skipAlpha bool) (*image.RGBA, bool) {
 			alpha = ImageHasAlpha(img)
 		}
 		dst := image.NewRGBA(image.Rect(0, 0, w, h))
-		stddraw.Draw(dst, dst.Bounds(), img, b.Min, stddraw.Src)
+		workers := min(runtime.GOMAXPROCS(0), 8)
+		if workers <= 1 || h < workers*4 || w*h < 1<<20 {
+			stddraw.Draw(dst, dst.Bounds(), img, b.Min, stddraw.Src)
+			return dst, alpha
+		}
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			y0 := (i * h) / workers
+			y1 := ((i + 1) * h) / workers
+			if y1 <= y0 {
+				continue
+			}
+			wg.Add(1)
+			go func(dy0, dy1 int) {
+				defer wg.Done()
+				stddraw.Draw(dst, image.Rect(0, dy0, w, dy1), img, image.Pt(b.Min.X, b.Min.Y+dy0), stddraw.Src)
+			}(y0, y1)
+		}
+		wg.Wait()
 		return dst, alpha
 	}
 }
@@ -164,8 +309,14 @@ func DecodeSource(data []byte, path string, maxDim int) (image.Image, ExifData, 
 	var img image.Image
 	var srcW, srcH int
 
-	if IsJPEGExt(ext) && maxDim > 0 && LoadTurboJPEG() == nil {
-		if timg, w, h, err := DecodeTurboJPEG(data, maxDim); err == nil {
+	if IsJPEGExt(ext) && LoadTurboJPEG() == nil {
+		turboMaxDim := maxDim
+		if maxDim > 0 {
+			if cfg, _, cerr := image.DecodeConfig(bytes.NewReader(data)); cerr == nil && cfg.Width > 0 && cfg.Height > 0 {
+				turboMaxDim = panoramaMaxDim(cfg.Width, cfg.Height, maxDim)
+			}
+		}
+		if timg, w, h, err := DecodeTurboJPEG(data, turboMaxDim); err == nil {
 			img, srcW, srcH = timg, w, h
 		}
 	}
@@ -196,20 +347,22 @@ func DecodeSource(data []byte, path string, maxDim int) (image.Image, ExifData, 
 		if srcW <= 0 || srcH <= 0 {
 			return nil, ex, 0, 0, fmt.Errorf("empty image")
 		}
-		if maxDim > 0 && max(srcW, srcH) > maxDim {
-			nw, nh := FitWithin(srcW, srcH, maxDim)
-			dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
-			xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, stddraw.Src, nil)
-			img = dst
+		effMaxDim := panoramaMaxDim(srcW, srcH, maxDim)
+		if effMaxDim > 0 && max(srcW, srcH) > effMaxDim {
+			nw, nh := FitWithin(srcW, srcH, effMaxDim)
+			img = scaleImageParallel(img, nw, nh)
 		}
 	} else {
 		b := img.Bounds()
-		if maxDim > 0 && ext == ".webp" && max(b.Dx(), b.Dy()) > maxDim {
+		if maxDim > 0 && ext == ".webp" {
 			srcW, srcH = b.Dx(), b.Dy()
-			nw, nh := FitWithin(srcW, srcH, maxDim)
-			dst := image.NewNRGBA(image.Rect(0, 0, nw, nh))
-			xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, stddraw.Src, nil)
-			img = dst
+			effMaxDim := panoramaMaxDim(srcW, srcH, maxDim)
+			if max(srcW, srcH) > effMaxDim {
+				nw, nh := FitWithin(srcW, srcH, effMaxDim)
+				dst := image.NewNRGBA(image.Rect(0, 0, nw, nh))
+				xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, b, stddraw.Src, nil)
+				img = dst
+			}
 		}
 		if srcW <= 0 || srcH <= 0 {
 			srcW, srcH = b.Dx(), b.Dy()
