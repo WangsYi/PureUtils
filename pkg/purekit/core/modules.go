@@ -20,6 +20,7 @@ const (
 	ModuleMonitor ModuleID = "monitor"
 	ModuleFind    ModuleID = "find"
 	ModuleTune    ModuleID = "tune"
+	ModuleEdit    ModuleID = "edit"
 )
 
 // ModuleConfig describes which optional modules are enabled for the
@@ -35,6 +36,7 @@ type ModuleConfig struct {
 	Monitor bool `json:"monitor"`
 	Find    bool `json:"find"`
 	Tune    bool `json:"tune"`
+	Edit    bool `json:"edit"`
 }
 
 // DefaultModules returns the default enabled modules for the current build.
@@ -49,6 +51,7 @@ func DefaultModules(viewerCompiled bool) ModuleConfig {
 		Monitor: true,
 		Find:    true,
 		Tune:    true,
+		Edit:    true,
 	}
 }
 
@@ -73,6 +76,8 @@ func (m ModuleConfig) Enabled(id ModuleID) bool {
 		return m.Find
 	case ModuleTune:
 		return m.Tune
+	case ModuleEdit:
+		return m.Edit
 	default:
 		return false
 	}
@@ -80,7 +85,7 @@ func (m ModuleConfig) Enabled(id ModuleID) bool {
 
 // Any reports whether at least one module is enabled.
 func (m ModuleConfig) Any() bool {
-	return m.Capture || m.Record || m.History || m.Viewer || m.Zip || m.Video || m.Monitor || m.Find || m.Tune
+	return m.Capture || m.Record || m.History || m.Viewer || m.Zip || m.Video || m.Monitor || m.Find || m.Tune || m.Edit
 }
 
 // Normalize enforces compile-time constraints and falls back to defaults if a

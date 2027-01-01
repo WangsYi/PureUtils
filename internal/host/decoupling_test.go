@@ -272,9 +272,31 @@ func TestDecouplingAllCompiledPluginsAndShutdown(t *testing.T) {
 	if compiled.Video && !a.Bus().Has(purekit.CapVideoPreview) {
 		t.Error("missing CapVideoPreview")
 	}
+	if compiled.Edit && !a.Bus().Has(purekit.CapTextEdit) {
+		t.Error("missing CapTextEdit")
+	}
 
 	a.Shutdown()
 	if caps := a.Bus().List(); len(caps) != 0 {
 		t.Fatalf("expected Shutdown() to unregister all capabilities, still have: %v", caps)
 	}
+}
+
+func TestDecouplingPureEditAlone(t *testing.T) {
+	if !CompiledModules().Edit {
+		t.Skip("requires PureEdit compiled")
+	}
+	a := testHostWithModules(t, core.ModuleConfig{Edit: true}, nil, nil)
+	a.Start([]string{"--background"})
+
+	if !a.Bus().Has(purekit.CapTextEdit) {
+		t.Fatal("expected CapTextEdit registered when PureEdit enabled")
+	}
+	if a.Bus().Has(purekit.CapImagePreview) || a.Bus().Has(purekit.CapImagePin) || a.Bus().Has(purekit.CapClipboardHistory) || a.Bus().Has(purekit.CapVideoPreview) || a.Bus().Has(purekit.CapScreenRecord) {
+		t.Fatalf("unexpected sibling capabilities when running PureEdit alone: %v", a.Bus().List())
+	}
+	if a.ShouldStayInTray() {
+		t.Error("expected ShouldStayInTray=false for PureEdit alone")
+	}
+	a.Shutdown()
 }

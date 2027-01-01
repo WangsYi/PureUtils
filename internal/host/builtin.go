@@ -26,6 +26,7 @@ func CompiledModules() core.ModuleConfig {
 		Monitor: puremonitorCompiled,
 		Find:    purefindCompiled,
 		Tune:    puretuneCompiled,
+		Edit:    pureeditCompiled,
 	}
 }
 
@@ -63,6 +64,9 @@ func BuiltinPlugins() []PluginFactory {
 		out = append(out, f)
 	}
 	if f, ok := builtinPureTune(); ok {
+		out = append(out, f)
+	}
+	if f, ok := builtinPureEdit(); ok {
 		out = append(out, f)
 	}
 	return out

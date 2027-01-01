@@ -28,6 +28,9 @@ const (
 	CapArchiveOpen = "archive.open"
 	// CapImageOCR is registered by PureShot to recognize text from images.
 	CapImageOCR = "image.ocr"
+	// CapTextEdit is registered by PureEdit to open files or text buffers in
+	// the lightweight code and Markdown editor.
+	CapTextEdit = "text.edit"
 )
 
 // ClipboardHistoryRequest is the typed request envelope for CapClipboardHistory.
@@ -308,4 +311,48 @@ func CallImageOCRShowWindow(ctx context.Context, b *Bus, img image.Image) error 
 		Image:  img,
 	})
 	return err
+}
+
+// TextEditRequest is the typed request envelope for CapTextEdit.
+type TextEditRequest struct {
+	Action   string `json:"action"` // "open_path" | "open_text" | "supported_exts"
+	Path     string `json:"path,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Language string `json:"language,omitempty"`
+}
+
+// TextEditResponse is returned by CapTextEdit handlers.
+type TextEditResponse struct {
+	Extensions []string `json:"extensions,omitempty"`
+}
+
+// CallTextEditPath opens a file path in PureEdit.
+func CallTextEditPath(ctx context.Context, b *Bus, path string) error {
+	_, err := b.Call(ctx, CapTextEdit, TextEditRequest{Action: "open_path", Path: path})
+	return err
+}
+
+// CallTextEditText opens in-memory text in a new PureEdit tab.
+func CallTextEditText(ctx context.Context, b *Bus, title, text, language string) error {
+	_, err := b.Call(ctx, CapTextEdit, TextEditRequest{
+		Action:   "open_text",
+		Title:    title,
+		Text:     text,
+		Language: language,
+	})
+	return err
+}
+
+// CallTextEditSupportedExts queries supported text/code/Markdown extensions from PureEdit.
+func CallTextEditSupportedExts(ctx context.Context, b *Bus) ([]string, error) {
+	raw, err := b.Call(ctx, CapTextEdit, TextEditRequest{Action: "supported_exts"})
+	if err != nil {
+		return nil, err
+	}
+	res, ok := raw.(TextEditResponse)
+	if !ok {
+		return nil, fmt.Errorf("purekit: unexpected %s response type %T", CapTextEdit, raw)
+	}
+	return res.Extensions, nil
 }

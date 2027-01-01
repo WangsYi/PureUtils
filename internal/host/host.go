@@ -433,6 +433,9 @@ func applyDisabledModules(installed core.ModuleConfig, hc config.HostConfig) cor
 	if hc.IsModuleDisabled(core.ModuleTune) {
 		out.Tune = false
 	}
+	if hc.IsModuleDisabled(core.ModuleEdit) {
+		out.Edit = false
+	}
 	return out
 }
 
@@ -574,6 +577,8 @@ func (a *App) applyPluginModules(hc config.HostConfig) (bool, error) {
 				actualMods.Find = false
 			case core.ModuleTune:
 				actualMods.Tune = false
+			case core.ModuleEdit:
+				actualMods.Edit = false
 			}
 			continue
 		}
@@ -961,7 +966,7 @@ func (a *App) HasOpenWindows() bool {
 func (a *App) Start(args []string) {
 	startAt := time.Now()
 	if a.log != nil {
-		a.log.Infof("PureUtils 启动，数据目录 %s，模块 shot=%v record=%v clip=%v image=%v video=%v zip=%v monitor=%v find=%v tune=%v",
+		a.log.Infof("PureUtils 启动，数据目录 %s，模块 shot=%v record=%v clip=%v image=%v video=%v zip=%v monitor=%v find=%v tune=%v edit=%v",
 			a.paths.Home,
 			a.ModuleEnabled(core.ModuleCapture),
 			a.ModuleEnabled(core.ModuleRecord),
@@ -972,6 +977,7 @@ func (a *App) Start(args []string) {
 			a.ModuleEnabled(core.ModuleMonitor),
 			a.ModuleEnabled(core.ModuleFind),
 			a.ModuleEnabled(core.ModuleTune),
+			a.ModuleEnabled(core.ModuleEdit),
 		)
 	}
 
@@ -1040,6 +1046,8 @@ func (a *App) Start(args []string) {
 			a.ExecuteCommand(core.CmdOpenFind)
 		case a.ModuleEnabled(core.ModuleTune):
 			a.ExecuteCommand(core.CmdOpenTune)
+		case a.ModuleEnabled(core.ModuleEdit):
+			a.ExecuteCommand(core.CmdOpenEdit)
 		case len(a.snapshotPlugins()) == 0:
 			a.ExecuteCommand(core.CmdShowSettings)
 		}
@@ -1163,6 +1171,8 @@ func (a *App) HandleArgs(args []string) {
 		a.ExecuteCommand(core.CmdOpenFind)
 	case a.ModuleEnabled(core.ModuleTune):
 		a.ExecuteCommand(core.CmdOpenTune)
+	case a.ModuleEnabled(core.ModuleEdit):
+		a.ExecuteCommand(core.CmdOpenEdit)
 	default:
 		a.ExecuteCommand(core.CmdShowSettings)
 	}
@@ -1189,6 +1199,15 @@ func (a *App) routeLaunch(req core.LaunchRequest) bool {
 			a.pluginMu.RUnlock()
 			if hasVideo {
 				a.dispatch(core.CmdOpenVideo, dispatchPaths)
+				return true
+			}
+		}
+		if !a.isImageByMatchers(req.Paths[0]) && a.isTextEditByMatchers(req.Paths[0]) {
+			a.pluginMu.RLock()
+			_, hasEdit := a.cliHandlers[core.CmdOpenEdit]
+			a.pluginMu.RUnlock()
+			if hasEdit {
+				a.dispatch(core.CmdOpenEdit, dispatchPaths)
 				return true
 			}
 		}
@@ -1225,6 +1244,10 @@ func (a *App) isVideoByMatchers(path string) bool {
 
 func (a *App) isArchiveByMatchers(path string) bool {
 	return a.matchFeatureByPath("purezip", path, "purezip.open")
+}
+
+func (a *App) isTextEditByMatchers(path string) bool {
+	return a.matchFeatureByPath("pureedit", path, "pureedit.open")
 }
 
 func (a *App) matchFeatureByPath(pluginID, path, featureID string) bool {
@@ -1383,7 +1406,7 @@ func (a *App) applyStartupSetting(interactive bool) error {
 	hc := a.HostConfig()
 	args := ""
 	if !a.ModuleEnabled(core.ModuleCapture) && !a.ModuleEnabled(core.ModuleRecord) && !a.ModuleEnabled(core.ModuleHistory) && !a.ModuleEnabled(core.ModuleFind) &&
-		(a.ModuleEnabled(core.ModuleViewer) || a.ModuleEnabled(core.ModuleVideo) || a.ModuleEnabled(core.ModuleZip) || a.ModuleEnabled(core.ModuleMonitor) || a.ModuleEnabled(core.ModuleTune)) {
+		(a.ModuleEnabled(core.ModuleViewer) || a.ModuleEnabled(core.ModuleVideo) || a.ModuleEnabled(core.ModuleZip) || a.ModuleEnabled(core.ModuleMonitor) || a.ModuleEnabled(core.ModuleTune) || a.ModuleEnabled(core.ModuleEdit)) {
 		args = "--background"
 	}
 	if hc.Advanced.RunOnStartup && hc.Advanced.RunElevatedOnStartup {

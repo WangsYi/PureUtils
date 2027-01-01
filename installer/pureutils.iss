@@ -161,6 +161,8 @@ chinesesimplified.CompFind=PureFind 极速全局搜索
 chinesesimplified.LaunchFind=启动 PureFind
 chinesesimplified.CompTune=PureTune 系统与 Edge 优化
 chinesesimplified.LaunchTune=启动 PureTune
+chinesesimplified.CompEdit=PureEdit 轻量代码与 Markdown 编辑器
+chinesesimplified.LaunchEdit=启动 PureEdit
 chinesesimplified.TaskDesktopIcon=创建桌面快捷方式
 chinesesimplified.TaskAutostart=开机自动启动
 chinesesimplified.LaunchMain=启动 PureUtils
@@ -173,7 +175,7 @@ english.HeroTagline=A lightweight, native 9-in-1 Windows utility suite
 #if BundleAll == "1"
 english.HeroStatusNew=Version {#AppVersion} · All-in-One Offline Bundle (PP-OCRv5 & Sensors)
 #else
-english.HeroStatusNew=Version {#AppVersion} · Shot · Record · Clip · Image · Video · Zip · Monitor · Find · Tune
+english.HeroStatusNew=Version {#AppVersion} · Shot · Record · Clip · Image · Video · Zip · Monitor · Find · Tune · Edit
 #endif
 english.HeroStatusUpgrade=Upgrading from %1 to {#AppVersion}
 english.HeroStatusSame=Version %1 installed · Reinstall or modify components
@@ -220,6 +222,8 @@ english.CompFind=PureFind — Instant File & App Search
 english.LaunchFind=Launch PureFind
 english.CompTune=PureTune — System & Edge Optimizer
 english.LaunchTune=Launch PureTune
+english.CompEdit=PureEdit — Code & Markdown Editor
+english.LaunchEdit=Launch PureEdit
 english.TaskDesktopIcon=Create desktop shortcut
 english.TaskAutostart=Run at sign-in
 english.LaunchMain=Launch PureUtils
@@ -244,6 +248,7 @@ Name: "history"; Description: "{cm:CompHistory}"; Types: full shotclip custom
 Name: "monitor"; Description: "{cm:CompMonitor}"; Types: full custom
 Name: "find"; Description: "{cm:CompFind}"; Types: full custom
 Name: "tune"; Description: "{cm:CompTune}"; Types: full custom
+Name: "edit"; Description: "{cm:CompEdit}"; Types: full custom
 Name: "viewer"; Description: "{cm:CompViewer}"; Types: full viewer custom
 Name: "viewer\assoc"; Description: "{cm:CompAssoc}"; Types: full viewer custom
 Name: "video"; Description: "{cm:CompVideo}"; Types: full video custom
@@ -276,6 +281,8 @@ Type: files; Name: "{app}\resources\find.ico"
 Type: files; Name: "{app}\resources\find.png"
 Type: files; Name: "{app}\resources\tune.ico"
 Type: files; Name: "{app}\resources\tune.png"
+Type: files; Name: "{app}\resources\edit.ico"
+Type: files; Name: "{app}\resources\edit.png"
 Type: files; Name: "{app}\ShotClip.exe"
 Type: files; Name: "{app}\ynm3000.exe"
 #if BundleAll == "1"
@@ -309,6 +316,8 @@ Source: "{#StageDir}\resources\find.ico"; DestDir: "{app}\resources"; Components
 Source: "{#StageDir}\resources\find.png"; DestDir: "{app}\resources"; Components: find; Flags: ignoreversion
 Source: "{#StageDir}\resources\tune.ico"; DestDir: "{app}\resources"; Components: tune; Flags: ignoreversion
 Source: "{#StageDir}\resources\tune.png"; DestDir: "{app}\resources"; Components: tune; Flags: ignoreversion
+Source: "{#StageDir}\resources\edit.ico"; DestDir: "{app}\resources"; Components: edit; Flags: ignoreversion
+Source: "{#StageDir}\resources\edit.png"; DestDir: "{app}\resources"; Components: edit; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\PureUtils"; Filename: "{app}\PureUtils.exe"; IconFilename: "{app}\resources\icon.ico"; Components: capture or record or history or find
@@ -318,6 +327,7 @@ Name: "{group}\PureZip"; Filename: "{app}\PureUtils.exe"; Parameters: "--zip"; I
 Name: "{group}\PureMonitor"; Filename: "{app}\PureUtils.exe"; Parameters: "--monitor"; IconFilename: "{app}\resources\monitor.ico"; AppUserModelID: "PureUtils.PureMonitor"; Components: monitor
 Name: "{group}\PureFind"; Filename: "{app}\PureUtils.exe"; Parameters: "--find"; IconFilename: "{app}\resources\find.ico"; AppUserModelID: "PureUtils.PureFind"; Components: find
 Name: "{group}\PureTune"; Filename: "{app}\PureUtils.exe"; Parameters: "--tune"; IconFilename: "{app}\resources\tune.ico"; AppUserModelID: "PureUtils.PureTune"; Components: tune
+Name: "{group}\PureEdit"; Filename: "{app}\PureUtils.exe"; Parameters: "--edit"; IconFilename: "{app}\resources\edit.ico"; AppUserModelID: "PureUtils.PureEdit"; Components: edit
 Name: "{autodesktop}\PureUtils"; Filename: "{app}\PureUtils.exe"; IconFilename: "{app}\resources\icon.ico"; Tasks: desktopicon; Components: capture or record or history or find
 Name: "{autodesktop}\PureImage"; Filename: "{app}\PureUtils.exe"; Parameters: "--view"; IconFilename: "{app}\resources\image.ico"; AppUserModelID: "PureUtils.PureImage"; Tasks: desktopicon; Components: viewer and (not capture) and (not record) and (not history) and (not find)
 Name: "{autodesktop}\PureVideo"; Filename: "{app}\PureUtils.exe"; Parameters: "--video"; IconFilename: "{app}\resources\video.ico"; AppUserModelID: "PureUtils.PureVideo"; Tasks: desktopicon; Components: video and (not capture) and (not record) and (not history) and (not viewer) and (not find)
@@ -326,7 +336,7 @@ Name: "{autodesktop}\PureZip"; Filename: "{app}\PureUtils.exe"; Parameters: "--z
 [Registry]
 ; Optional autostart (standalone PureImage/PureVideo/PureZip/PureMonitor installs launch to background tray without popping an empty window)
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PureUtils"; ValueData: """{app}\PureUtils.exe"""; Flags: uninsdeletevalue; Tasks: autostart; Components: capture or record or history or find
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PureUtils"; ValueData: """{app}\PureUtils.exe"" --background"; Flags: uninsdeletevalue; Tasks: autostart; Components: (viewer or video or zip or monitor or tune) and (not capture) and (not record) and (not history) and (not find)
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PureUtils"; ValueData: """{app}\PureUtils.exe"" --background"; Flags: uninsdeletevalue; Tasks: autostart; Components: (viewer or video or zip or monitor or tune or edit) and (not capture) and (not record) and (not history) and (not find)
 
 ; Image file associations (HKCU) when viewer\assoc is checked
 Root: HKCU; Subkey: "Software\Classes\PureUtils.Image"; ValueType: string; ValueName: ""; ValueData: "PureImage"; Flags: uninsdeletekey; Components: viewer\assoc
@@ -1697,7 +1707,8 @@ begin
        (not WizardIsComponentSelected('zip')) and
        (not WizardIsComponentSelected('monitor')) and
        (not WizardIsComponentSelected('find')) and
-       (not WizardIsComponentSelected('tune')) then
+       (not WizardIsComponentSelected('tune')) and
+       (not WizardIsComponentSelected('edit')) then
     begin
       MsgBox(CustomMessage('NeedModule'), mbError, MB_OK);
       NavPending := False;
@@ -1721,7 +1732,8 @@ begin
       '  "zip": ' + BoolToJson(WizardIsComponentSelected('zip')) + ',' + #13#10 +
       '  "monitor": ' + BoolToJson(WizardIsComponentSelected('monitor')) + ',' + #13#10 +
       '  "find": ' + BoolToJson(WizardIsComponentSelected('find')) + ',' + #13#10 +
-      '  "tune": ' + BoolToJson(WizardIsComponentSelected('tune')) + #13#10 +
+      '  "tune": ' + BoolToJson(WizardIsComponentSelected('tune')) + ',' + #13#10 +
+      '  "edit": ' + BoolToJson(WizardIsComponentSelected('edit')) + #13#10 +
       '}' + #13#10;
     SaveStringToFile(ExpandConstant('{app}\modules.json'), Manifest, False);
     CleanupLegacyAssociations;

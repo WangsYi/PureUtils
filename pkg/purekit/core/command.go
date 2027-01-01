@@ -37,6 +37,7 @@ const (
 	CmdToggleGameHUD         Command = "toggle-game-hud"
 	CmdOpenFind              Command = "open-find"
 	CmdOpenTune              Command = "open-tune"
+	CmdOpenEdit              Command = "open-edit"
 	CmdOpenZip               Command = "open-zip"
 	CmdExtractSmart          Command = "extract-smart"
 	CmdExtractHere           Command = "extract-here"
@@ -83,6 +84,7 @@ var Verbs = []Verb{
 	{"--toggle-space-preview", CmdToggleSpacePreview, "Toggle Explorer spacebar preview"},
 	{"--find", CmdOpenFind, "Open PureFind instant global search"},
 	{"--tune", CmdOpenTune, "Open PureTune system and Edge optimizer"},
+	{"--edit", CmdOpenEdit, "Open PureEdit lightweight code & Markdown editor (optional file paths)"},
 	{"--zip", CmdOpenZip, "Open PureZip archive manager (optional archive path)"},
 	{"--extract-smart", CmdExtractSmart, "Smart extract: auto-detect root folder"},
 	{"--extract-here", CmdExtractHere, "Extract to current archive directory"},
@@ -146,6 +148,8 @@ func (v Verb) LocalizedDescription() string {
 		return i18n.S("打开 PureFind 极速全局搜索（可后接初始关键词）", "Open PureFind instant global search (optional initial query)")
 	case CmdOpenTune:
 		return i18n.S("打开 PureTune 系统与 Edge 清理优化", "Open PureTune system and Edge optimizer")
+	case CmdOpenEdit:
+		return i18n.S("打开 PureEdit 轻量代码与 Markdown 编辑器（可后接文件路径）", "Open PureEdit lightweight code & Markdown editor (optional file paths)")
 	case CmdOpenZip:
 		return i18n.S("打开 PureZip 压缩管理器（可后接压缩文件路径）", "Open PureZip archive manager (optional archive path)")
 	case CmdExtractSmart:
@@ -250,6 +254,12 @@ func ParseArgs(args []string) LaunchRequest {
 			req.Paths = append(req.Paths, strings.TrimSpace(arg[len("--find="):]))
 			continue
 		}
+		if len(arg) > len("--edit=") && strings.EqualFold(arg[:len("--edit=")], "--edit=") {
+			req.Command = CmdOpenEdit
+			req.HasCommand = true
+			req.Paths = append(req.Paths, strings.TrimSpace(arg[len("--edit="):]))
+			continue
+		}
 		if len(arg) > len("--onboarding=") && strings.EqualFold(arg[:len("--onboarding=")], "--onboarding=") {
 			req.Command = CmdShowOnboarding
 			req.HasCommand = true
@@ -288,7 +298,7 @@ func ParseArgs(args []string) LaunchRequest {
 // TakesPaths reports whether cmd consumes the request's positional paths.
 func (c Command) TakesPaths() bool {
 	switch c {
-	case CmdOpenViewer, CmdOpenVideo, CmdOpenFind, CmdOpenZip, CmdExtractSmart, CmdExtractHere, CmdExtractTo,
+	case CmdOpenViewer, CmdOpenVideo, CmdOpenFind, CmdOpenEdit, CmdOpenZip, CmdExtractSmart, CmdExtractHere, CmdExtractTo,
 		CmdExtractDialog, CmdCompress, CmdCompressZip, CmdCompress7z, CmdTestArchive:
 		return true
 	}

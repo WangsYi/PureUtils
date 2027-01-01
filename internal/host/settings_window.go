@@ -67,6 +67,8 @@ func settingsSidebarLabel(id, fallback string) string {
 		return i18n.S("文件搜索", "Search")
 	case "puretune":
 		return i18n.S("系统优化", "Optimizer")
+	case "pureedit":
+		return i18n.S("文本编辑", "Editor")
 	default:
 		return fallback
 	}
@@ -92,6 +94,8 @@ func settingsPluginBrand(id string) string {
 		return "PureFind"
 	case "puretune":
 		return "PureTune"
+	case "pureedit":
+		return "PureEdit"
 	default:
 		return ""
 	}
@@ -331,6 +335,7 @@ var settingsPluginSearchTable = map[string]pluginSearchSpec{
 	"puremonitor": {Keywords: []string{"puremonitor", "monitor", "hardware", "cpu", "gpu", "ram", "fps", "hud", "taskbar", "temp", "硬件监控", "任务栏", "帧率", "温度", "内存"}},
 	"purefind":    {Keywords: []string{"purefind", "find", "search", "file", "ntfs", "usn", "pinyin", "index", "文件搜索", "搜索", "全盘", "索引", "拼音"}},
 	"puretune":    {Keywords: []string{"puretune", "tune", "optimizer", "edge", "policy", "cleanup", "snapshot", "rollback", "系统优化", "优化", "精简", "策略", "快照"}},
+	"pureedit":    {Keywords: []string{"pureedit", "edit", "editor", "notepad", "markdown", "md", "text", "code", "diff", "syntax", "编辑器", "文本", "记事本", "代码", "对比", "高亮"}},
 }
 
 func settingsPluginSearchKeywords(id string) []string {
@@ -1332,6 +1337,7 @@ func (h *settingsView) advanced(c *ui.Context, pal pureui.Palette) {
 		{"puremonitor", "PureMonitor", core.ModuleMonitor, "PureMonitor", i18n.S("任务栏/悬浮窗系统状态监控、硬件配置详情与游戏帧率 HUD", "Taskbar/floating system monitor, hardware specs & game FPS HUD"), h.app.compiled.Monitor, &h.modDraft.Monitor},
 		{"purefind", "PureFind", core.ModuleFind, "PureFind", i18n.S("全盘文件与应用极速搜索（自研 NTFS USN 引擎与拼音检索）", "Instant global file & app search with native NTFS USN engine & Pinyin"), h.app.compiled.Find, &h.modDraft.Find},
 		{"puretune", "PureTune", core.ModuleTune, "PureTune", i18n.S("系统与 Edge 优化精简（预配置清理、按需提权与快照还原）", "System & Edge optimizer (presets, on-demand elevation & snapshot rollback)"), h.app.compiled.Tune, &h.modDraft.Tune},
+		{"pureedit", "PureEdit", core.ModuleEdit, "PureEdit", i18n.S("轻量代码与 Markdown 编辑器（语法高亮、分栏/专注写作、草稿恢复与文本对比）", "Lightweight code & Markdown editor (highlighting, split/focus writing, session restore & diff)"), h.app.compiled.Edit, &h.modDraft.Edit},
 	}
 	installed := h.app.InstalledModules()
 	enabledCount := 0
@@ -1930,7 +1936,7 @@ func (h *settingsView) save(c *ui.Context) {
 	nextHost.Update.DownloadSource = h.hostDraft.Update.DownloadSource
 	if !h.app.custom {
 		installed := h.app.InstalledModules()
-		for _, mod := range []core.ModuleID{core.ModuleCapture, core.ModuleRecord, core.ModuleHistory, core.ModuleViewer, core.ModuleVideo, core.ModuleZip, core.ModuleMonitor, core.ModuleFind, core.ModuleTune} {
+		for _, mod := range []core.ModuleID{core.ModuleCapture, core.ModuleRecord, core.ModuleHistory, core.ModuleViewer, core.ModuleVideo, core.ModuleZip, core.ModuleMonitor, core.ModuleFind, core.ModuleTune, core.ModuleEdit} {
 			if installed.Enabled(mod) {
 				nextHost.SetModuleDisabled(mod, !h.modDraft.Enabled(mod))
 			}

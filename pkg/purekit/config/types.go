@@ -64,6 +64,7 @@ type HotkeyConfig struct {
 	OpenZip         string            `json:"openZip,omitempty"`
 	OpenFind        string            `json:"openFind"`
 	OpenTune        string            `json:"openTune,omitempty"`
+	OpenEdit        string            `json:"openEdit,omitempty"`
 	Launcher        string            `json:"launcher,omitempty"`
 	TakeoverWinKeys bool              `json:"takeoverWinKeys"`
 	Plugins         map[string]string `json:"plugins,omitempty"`
@@ -1456,6 +1457,182 @@ func LoadPureTune(sec Section) PureTuneConfig {
 
 // SavePureTune normalizes and persists PureTuneConfig into sec.
 func SavePureTune(sec Section, cfg PureTuneConfig) error {
+	cfg.Normalize()
+	return sec.Save(cfg)
+}
+
+// PureEditConfig stores settings for the PureEdit code and Markdown editor.
+type PureEditConfig struct {
+	FontFamily           string   `json:"fontFamily,omitempty"`
+	FontSize             float32  `json:"fontSize"`
+	TabSize              int      `json:"tabSize"`
+	UseSpaces            bool     `json:"useSpaces"`
+	SoftWrap             bool     `json:"softWrap"`
+	LineNumbers          bool     `json:"lineNumbers"`
+	ShowWhitespace       bool     `json:"showWhitespace"`
+	RestoreSession       bool     `json:"restoreSession"`
+	DefaultMarkdownMode  string   `json:"defaultMarkdownMode"`  // "split" | "source" | "preview" | "focus"
+	DefaultEncoding      string   `json:"defaultEncoding"`      // "utf-8" | "utf-8-bom" | "gb18030" | "utf-16le"
+	DefaultEOL           string   `json:"defaultEol"`           // "crlf" | "lf"
+	LargeFileThresholdMB int      `json:"largeFileThresholdMb"` // default 10, clamped 1..50
+	RecentFiles          []string `json:"recentFiles,omitempty"`
+	WindowWidth          int      `json:"windowWidth,omitempty"`
+	WindowHeight         int      `json:"windowHeight,omitempty"`
+}
+
+// MaxRecentEditFiles caps the persisted recent-files list in PureEdit.
+const MaxRecentEditFiles = 16
+
+// DefaultPureEditConfig returns recommended defaults for PureEdit.
+func DefaultPureEditConfig() PureEditConfig {
+	return PureEditConfig{
+		FontSize:             13.5,
+		TabSize:              4,
+		UseSpaces:            true,
+		SoftWrap:             true,
+		LineNumbers:          true,
+		ShowWhitespace:       false,
+		RestoreSession:       true,
+		DefaultMarkdownMode:  "split",
+		DefaultEncoding:      "utf-8",
+		DefaultEOL:           "crlf",
+		LargeFileThresholdMB: 10,
+		WindowWidth:          1120,
+		WindowHeight:         740,
+	}
+}
+
+// Clone returns a deep copy of PureEditConfig.
+func (c PureEditConfig) Clone() PureEditConfig {
+	out := c
+	if c.RecentFiles != nil {
+		out.RecentFiles = append([]string(nil), c.RecentFiles...)
+	}
+	return out
+}
+
+// Equal reports whether two PureEditConfig values are identical.
+func (c PureEditConfig) Equal(other PureEditConfig) bool {
+	if c.FontFamily != other.FontFamily ||
+		c.FontSize != other.FontSize ||
+		c.TabSize != other.TabSize ||
+		c.UseSpaces != other.UseSpaces ||
+		c.SoftWrap != other.SoftWrap ||
+		c.LineNumbers != other.LineNumbers ||
+		c.ShowWhitespace != other.ShowWhitespace ||
+		c.RestoreSession != other.RestoreSession ||
+		c.DefaultMarkdownMode != other.DefaultMarkdownMode ||
+		c.DefaultEncoding != other.DefaultEncoding ||
+		c.DefaultEOL != other.DefaultEOL ||
+		c.LargeFileThresholdMB != other.LargeFileThresholdMB ||
+		c.WindowWidth != other.WindowWidth ||
+		c.WindowHeight != other.WindowHeight {
+		return false
+	}
+	return slices.Equal(c.RecentFiles, other.RecentFiles)
+}
+
+// Normalize clamps PureEditConfig fields into valid ranges.
+func (c *PureEditConfig) Normalize() {
+	d := DefaultPureEditConfig()
+	c.FontFamily = strings.TrimSpace(c.FontFamily)
+	if c.FontSize <= 0 {
+		c.FontSize = d.FontSize
+	}
+	if c.FontSize < 10 {
+		c.FontSize = 10
+	}
+	if c.FontSize > 28 {
+		c.FontSize = 28
+	}
+	if c.TabSize <= 0 {
+		c.TabSize = d.TabSize
+	}
+	if c.TabSize < 2 {
+		c.TabSize = 2
+	}
+	if c.TabSize > 8 {
+		c.TabSize = 8
+	}
+	switch strings.ToLower(strings.TrimSpace(c.DefaultMarkdownMode)) {
+	case "split", "source", "preview", "focus":
+		c.DefaultMarkdownMode = strings.ToLower(strings.TrimSpace(c.DefaultMarkdownMode))
+	default:
+		c.DefaultMarkdownMode = d.DefaultMarkdownMode
+	}
+	switch strings.ToLower(strings.TrimSpace(c.DefaultEncoding)) {
+	case "utf-8", "utf-8-bom", "gb18030", "utf-16le", "utf-16be":
+		c.DefaultEncoding = strings.ToLower(strings.TrimSpace(c.DefaultEncoding))
+	default:
+		c.DefaultEncoding = d.DefaultEncoding
+	}
+	switch strings.ToLower(strings.TrimSpace(c.DefaultEOL)) {
+	case "crlf", "lf":
+		c.DefaultEOL = strings.ToLower(strings.TrimSpace(c.DefaultEOL))
+	default:
+		c.DefaultEOL = d.DefaultEOL
+	}
+	if c.LargeFileThresholdMB <= 0 {
+		c.LargeFileThresholdMB = d.LargeFileThresholdMB
+	}
+	if c.LargeFileThresholdMB < 1 {
+		c.LargeFileThresholdMB = 1
+	}
+	if c.LargeFileThresholdMB > 50 {
+		c.LargeFileThresholdMB = 50
+	}
+	if len(c.RecentFiles) > 0 {
+		seen := make(map[string]bool, len(c.RecentFiles))
+		clean := make([]string, 0, min(len(c.RecentFiles), MaxRecentEditFiles))
+		for _, p := range c.RecentFiles {
+			trimmed := strings.TrimSpace(p)
+			if trimmed == "" {
+				continue
+			}
+			key := strings.ToLower(filepath.Clean(trimmed))
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			clean = append(clean, trimmed)
+			if len(clean) >= MaxRecentEditFiles {
+				break
+			}
+		}
+		c.RecentFiles = clean
+	}
+	if c.WindowWidth <= 0 {
+		c.WindowWidth = d.WindowWidth
+	}
+	if c.WindowWidth < 680 {
+		c.WindowWidth = 680
+	}
+	if c.WindowWidth > 2560 {
+		c.WindowWidth = 2560
+	}
+	if c.WindowHeight <= 0 {
+		c.WindowHeight = d.WindowHeight
+	}
+	if c.WindowHeight < 460 {
+		c.WindowHeight = 460
+	}
+	if c.WindowHeight > 1600 {
+		c.WindowHeight = 1600
+	}
+}
+
+// LoadPureEdit reads PureEditConfig from sec or returns normalized defaults.
+func LoadPureEdit(sec Section) PureEditConfig {
+	cfg := DefaultPureEditConfig()
+	if sec != nil {
+		_ = sec.Load(&cfg)
+	}
+	cfg.Normalize()
+	return cfg
+}
+
+// SavePureEdit normalizes and persists PureEditConfig into sec.
+func SavePureEdit(sec Section, cfg PureEditConfig) error {
 	cfg.Normalize()
 	return sec.Save(cfg)
 }

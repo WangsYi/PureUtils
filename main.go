@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 
 	"pureutils/internal/host"
 	"pureutils/pkg/purekit/config"
@@ -24,8 +25,8 @@ func main() {
 	if core.HasHelp(args) {
 		i18n.SetPreference(i18n.PrefAuto)
 		fmt.Println(i18n.S(
-			"PureUtils — PureShot 截图贴图 / PureRecord 录屏转码 / PureClip 剪贴板历史 / PureImage 看图 / PureVideo 视频 / PureZip 压缩管理 / PureMonitor 系统监控 / PureFind 极速搜索 / PureTune 系统优化",
-			"PureUtils — PureShot Capture / PureRecord Recorder / PureClip Clipboard / PureImage Viewer / PureVideo Player / PureZip Archive / PureMonitor Monitor / PureFind Search / PureTune Optimizer",
+			"PureUtils — PureShot 截图贴图 / PureRecord 录屏转码 / PureClip 剪贴板历史 / PureImage 看图 / PureVideo 视频 / PureZip 压缩管理 / PureMonitor 系统监控 / PureFind 极速搜索 / PureTune 系统优化 / PureEdit 文本编辑",
+			"PureUtils — PureShot Capture / PureRecord Recorder / PureClip Clipboard / PureImage Viewer / PureVideo Player / PureZip Archive / PureMonitor Monitor / PureFind Search / PureTune Optimizer / PureEdit Editor",
 		))
 		fmt.Println(i18n.S(
 			"用法: PureUtils [命令 | 图片或视频路径 | 压缩文件路径 | 目录路径]",

@@ -21,6 +21,7 @@ const (
 	PluginPureMonitor = "puremonitor"
 	PluginPureFind    = "purefind"
 	PluginPureTune    = "puretune"
+	PluginPureEdit    = "pureedit"
 
 	CurrentSchemaVersion = 2
 )
