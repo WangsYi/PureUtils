@@ -446,8 +446,9 @@ func (ew *editorWindow) renderActivePopover(c *ui.Context, pal pureui.Palette, a
 		}) != (ui.Element{}) {
 		}
 		card := ui.Column(c).Absolute().Width(240).MaxHeight(380).Padding(6, 6).Gap(2).Radius(10).
-			Background(pal.BgElevated).Border(1, pal.BorderStrong).
-			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.30)).Transition(pureui.PopoverTransition)
+			Background(pal.BgSolid).Border(1, pal.BorderStrong).
+			InsetShadow(0, 1, 0, 0, pal.SpecularStrong).
+			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.30)).Clip().Transition(pureui.PopoverTransition)
 		switch pop {
 		case popTools:
 			card.Top(42).Right(42)

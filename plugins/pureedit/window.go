@@ -1282,9 +1282,9 @@ func (ew *editorWindow) render(c *ui.Context) {
 	// Floating popovers & subtle toast overlay.
 	ew.renderActivePopover(c, pal, active)
 	if ew.toastText != "" && time.Now().Before(ew.toastUntil) {
-		fg, bg, br := pal.Text, pal.BgElevated, pal.BorderStrong
+		fg, bg, br := pal.Text, pal.BgSolid, pal.BorderStrong
 		if ew.toastIsError {
-			fg, bg, br = pal.Danger, pal.DangerSoft, pal.Danger.Alpha(0.35)
+			fg, bg, br = pal.Danger, pal.BgSolid, pal.Danger.Alpha(0.45)
 		}
 		ui.Overlay(c, func() {
 			ui.Row(c).Absolute().Right(14).Bottom(34).Padding(6, 12).Radius(8).
